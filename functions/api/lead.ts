@@ -1,3 +1,4 @@
+import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import { wrapNative } from '../../src/lib/forms/native-post.ts';
 import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
@@ -384,7 +385,7 @@ type LeadContext = {
     waitUntil?: (promise: Promise<unknown>) => void;
 };
 
-export const onRequest = (context: LeadContext): Promise<Response> =>
+const originalRequest = (context: LeadContext): Promise<Response> =>
     wrapNative(context.request, request => handleLead(request, context));
 
 async function handleLead(request: Request, context: LeadContext): Promise<Response> {
@@ -508,3 +509,5 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         },
     });
 }
+
+export const onRequest = guardIntake(originalRequest);
