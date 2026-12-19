@@ -160,7 +160,8 @@ const unknownCheckout = await checkoutRequest({
   },
 });
 const unknownCheckoutJson = await unknownCheckout.json();
-assert.equal(unknownCheckout.status, 409, 'checkout refuses unknown availability');
+assert.equal(unknownCheckout.status, 503, 'Phase 2A quarantine rejects even configured test checkout');
+assert.equal(unknownCheckoutJson.code, 'checkout_unavailable');
 assert.equal(unknownCheckoutJson.checkoutUrl, undefined, 'checkout returns no checkout URL when availability is unknown');
 
 console.log('R13-R4 D1 availability controlled implementation tests passed');
