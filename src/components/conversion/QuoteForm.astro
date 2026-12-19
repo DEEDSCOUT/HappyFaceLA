@@ -29,7 +29,7 @@ const packageInterestOptions = packageOptions.length
 const hiddenLeadSource = leadSource || currentPath;
 ---
 
-<form data-quote-form data-source-page={currentPath} class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+<form method="post" action="/api/lead" data-quote-form data-source-page={currentPath} class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
   <h2 class="text-2xl font-bold text-slate-900">{title}</h2>
   <p class="mt-2 text-sm text-slate-600">{description}</p>
 
@@ -165,14 +165,17 @@ const hiddenLeadSource = leadSource || currentPath;
   <button type="submit" data-submit-button class="mt-5 rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600">
     Request My Quote
   </button>
-  <p data-form-success class="mt-3 hidden text-sm font-medium text-emerald-700">
+  <p data-form-success role="status" class="mt-3 hidden text-sm font-medium text-emerald-700">
     Thanks. Your request was received and we will follow up shortly.
   </p>
-  <p data-form-error class="mt-3 hidden text-sm font-medium text-rose-700"></p>
+  <p data-form-error role="alert" class="mt-3 hidden text-sm font-medium text-rose-700"></p>
 </form>
 
 <script>
   import { submitOutcomeMeasurementBrowserRoute } from "../../lib/outcome-measurement/browser-route.ts";
+  import { directFields } from "../../lib/forms/payload.ts";
+  import { requestAttempt, submitWithTimeout } from "../../lib/forms/client.ts";
+  import { validReceipt } from "../../lib/forms/receipt.ts";
 
   (() => {
     type GoogleClickKey = "gclid" | "gbraid" | "wbraid";
@@ -289,7 +292,7 @@ const hiddenLeadSource = leadSource || currentPath;
       return out;
     }
 
-    function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
+    function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
       window.dataLayer = window.dataLayer || [];
       window.dataLayer.push({ event: eventName, ...params });
       if (typeof window.gtag === "function") {
@@ -297,55 +300,10 @@ const hiddenLeadSource = leadSource || currentPath;
       }
     }
 
-    function getPayload(form: HTMLFormElement): Record<string, unknown> {
-      const fd = new FormData(form);
-      const payload: Record<string, unknown> = {
-        first_name: String(fd.get("first_name") || "").trim(),
-        last_name: String(fd.get("last_name") || "").trim(),
-        phone: String(fd.get("phone") || "").trim(),
-        email: String(fd.get("email") || "").trim(),
-        event_date: String(fd.get("event_date") || "").trim(),
-        event_start_time: String(fd.get("event_start_time") || "").trim(),
-        event_city: String(fd.get("event_city") || "").trim(),
-        event_address_or_cross_streets_optional: String(fd.get("event_address_or_cross_streets_optional") || "").trim(),
-        event_type: String(fd.get("event_type") || "").trim(),
-        estimated_guest_count: String(fd.get("estimated_guest_count") || "").trim(),
-        children_count_optional: String(fd.get("children_count_optional") || "").trim(),
-        services_requested: fd.getAll("services_requested[]").map((value) => String(value).trim()).filter(Boolean),
-        budget_range: String(fd.get("budget_range") || "").trim(),
-        message: String(fd.get("message") || "").trim(),
-        landing_page: String(fd.get("landing_page") || "").trim(),
-        source_page: String(fd.get("source_page") || "").trim(),
-        utm_source: String(fd.get("utm_source") || "").trim(),
-        utm_medium: String(fd.get("utm_medium") || "").trim(),
-        utm_campaign: String(fd.get("utm_campaign") || "").trim(),
-        utm_term: String(fd.get("utm_term") || "").trim(),
-        utm_content: String(fd.get("utm_content") || "").trim(),
-        gclid: String(fd.get("gclid") || ""),
-        gbraid: String(fd.get("gbraid") || ""),
-        wbraid: String(fd.get("wbraid") || ""),
-        fbclid: String(fd.get("fbclid") || "").trim(),
-        msclkid: String(fd.get("msclkid") || "").trim(),
-        consent_to_contact: Boolean(fd.get("consent_to_contact")),
-        honeypot: String(fd.get("honeypot") || "")
-      };
-
-      const addIfPresent = (name: string, value: FormDataEntryValue | null = fd.get(name)) => {
-        if (form.querySelector(`[name="${name}"]`)) {
-          payload[name] = String(value || "").trim();
-        }
-      };
-
-      addIfPresent("lead_source");
-      addIfPresent("campaign");
-      addIfPresent("selected_package", fd.get("selected_package") || fd.get("package_interest"));
-      addIfPresent("organization_venue_name");
-      addIfPresent("package_interest");
-      addIfPresent("painting_window");
-      addIfPresent("venue_permission_confirmed");
-      addIfPresent("need_invoice_coi");
-
-      return payload;
+    function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
+      try { emitExistingEvent(eventName, params); } catch {
+        // A tracking failure cannot invalidate a persisted receipt.
+      }
     }
 
     function hydrateAttribution(form: HTMLFormElement): GoogleClickTouch | null {
@@ -457,6 +415,7 @@ const hiddenLeadSource = leadSource || currentPath;
       const successNode = form.querySelector("[data-form-success]");
       const errorNode = form.querySelector("[data-form-error]");
 
+      const attempt = requestAttempt();
       let hasStarted = false;
       const startTracking = () => {
         if (hasStarted) {
@@ -471,6 +430,8 @@ const hiddenLeadSource = leadSource || currentPath;
 
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
+        if (submitButton instanceof HTMLButtonElement && submitButton.disabled) return;
+        if (String(new FormData(form).get("honeypot") || "").trim()) return;
 
         if (submitButton instanceof HTMLButtonElement) {
           submitButton.disabled = true;
@@ -488,32 +449,26 @@ const hiddenLeadSource = leadSource || currentPath;
 
         // Refresh attribution at submit time so hidden fields reflect the current
         // URL/storage regardless of initial page-load script order.
-        const googleTouch = hydrateAttribution(form);
-        const landingInput = form.querySelector('input[name="landing_page"]');
-        if (landingInput instanceof HTMLInputElement) {
-          landingInput.value = window.location.pathname;
-        }
-        const payload = getPayload(form);
-
         try {
+          const googleTouch = hydrateAttribution(form);
+          const payload = directFields(new FormData(form));
           const { response, payload: submittedPayload } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "QUOTE_FORM",
-            basePayload: payload,
+            basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload) },
+            fetchImpl: submitWithTimeout,
             selectedGoogleTouch: googleTouch,
           });
 
           const result = await response.json().catch(() => ({ ok: false }));
-          if (!response.ok || !result.ok) {
-            const details = result?.errors ? ` ${Object.values(result.errors).join(" ")}` : "";
-            throw new Error(`We could not submit your request.${details}`.trim());
+          if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
+          attempt.complete();
+          if (result.duplicate !== true) {
+            const source_page = submittedPayload.source_page || window.location.pathname;
+            trackEvent("quote_form_submit", { source_page });
+            trackEvent("generate_lead", { source_page, lead_id: result.leadId });
           }
 
-          trackEvent("quote_form_submit", { source_page: submittedPayload.source_page || window.location.pathname });
-          trackEvent("generate_lead", {
-            source_page: submittedPayload.source_page || window.location.pathname,
-            lead_id: result.leadId || ""
-          });
-
+          hasStarted = false;
           form.reset();
           hydrateAttribution(form);
           syncSelectedPackage(form);
@@ -530,9 +485,9 @@ const hiddenLeadSource = leadSource || currentPath;
           if (successNode instanceof HTMLElement) {
             successNode.classList.remove("hidden");
           }
-        } catch (error) {
+        } catch {
           if (errorNode instanceof HTMLElement) {
-            errorNode.textContent = error instanceof Error ? error.message : "We could not submit your request. Please try again.";
+            errorNode.textContent = "We could not confirm your request. Check your entries and try again, or contact us.";
             errorNode.classList.remove("hidden");
           }
         } finally {
