@@ -27,8 +27,7 @@ const featuredGallery = galleryItems
 			item.featured &&
 			!item.src.endsWith(".svg"),
 	)
-	.slice(0, 6)
-	.map((item) => ({ src: item.src, alt: item.alt }));
+	.slice(0, 6);
 ---
 
 <BaseLayout

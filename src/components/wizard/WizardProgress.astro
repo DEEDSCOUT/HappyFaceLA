@@ -3,6 +3,7 @@ interface Props {
   totalSteps?: number;
 }
 const { totalSteps = 8 } = Astro.props;
+const firstPercent = Math.round(100 / totalSteps);
 ---
 
 <div
@@ -19,9 +20,9 @@ const { totalSteps = 8 } = Astro.props;
     <span class="text-xs font-medium text-slate-500" id="wizard-progress-label">
       Step 1 of {totalSteps}
     </span>
-    <span class="text-xs text-slate-400" id="wizard-progress-pct">12%</span>
+    <span class="text-xs text-slate-400" id="wizard-progress-pct">{firstPercent}%</span>
   </div>
   <div class="wizard-progress-track" aria-hidden="true">
-    <div class="wizard-progress-fill" id="wizard-progress-fill" style="width: 12%"></div>
+    <div class="wizard-progress-fill" id="wizard-progress-fill" style={`width: ${firstPercent}%`}></div>
   </div>
 </div>

@@ -5,9 +5,21 @@
 /* ── Step visibility ────────────────────────────────────────── */
 .wizard-step {
   display: none;
+  scroll-margin-block-start: 6rem;
 }
 .wizard-step.active {
   display: block;
+}
+
+#wizard-nav[aria-busy="true"] #btn-next {
+  cursor: progress;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-progress-fill,
+  .wizard-option {
+    transition: none !important;
+  }
 }
 
 /* ── Option cards (radio / checkbox selections) ─────────────── */

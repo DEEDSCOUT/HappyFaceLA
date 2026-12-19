@@ -131,6 +131,8 @@ const faqs = [
         <div class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
           <img
             src="/images/services/happy-faces-la-face-painting-service.webp"
+            width="1400"
+            height="2489"
             alt="Happy Faces LA face painting at a birthday party in Los Angeles"
             class="aspect-[4/3] w-full object-cover"
             loading="eager"
@@ -326,12 +328,14 @@ const faqs = [
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
           {[
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp",
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp",
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp",
-          ].map((src, index) => (
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp", height: 1365 },
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp", height: 1820 },
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp", height: 1821 },
+          ].map(({ src, height }, index) => (
             <img
               src={src}
+              width="1024"
+              height={height}
               alt={`Happy Faces LA face painting lookbook example ${index + 1}`}
               class="aspect-square w-full rounded-lg border border-slate-200 object-cover"
               loading="lazy"
