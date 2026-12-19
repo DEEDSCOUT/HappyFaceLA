@@ -1,0 +1,207 @@
+import type { D1Database } from '../booking/availability-types.ts';
+import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
+import { makeCandidate } from './intake-effects.ts';
+import {
+  validateLeadNotificationPayload,
+  type CanonicalPlanMyPartyLead,
+} from './canonical-lead.ts';
+
+export type IntakeEnv = {
+  QUOTE_REQUESTS_D1?: D1Database;
+  AVAILABILITY_D1?: D1Database;
+  PHASE2A_DISPATCH_ENABLED?: string;
+  MAKE_WEBHOOK_API_KEY?: string;
+  QUOTE_REQUEST_MAKE_WEBHOOK_URL?: string;
+  QUOTE_REQUEST_MAKE_SHARED_SECRET?: string;
+};
+
+type Receipt = { website_lead_id: string; request_fingerprint: string };
+type Dispatch = 'disabled' | 'dispatching' | 'accepted' | 'failed' | 'unknown';
+type DeliveryCode = 'configuration' | 'http_error' | 'ack_unknown' | null;
+type IntakeRequest = {
+  route: '/api/lead' | '/api/quote-request';
+  raw: object;
+  clientKey: unknown;
+  canonical: CanonicalPlanMyPartyLead;
+  onStored?: () => Promise<void>;
+};
+
+const DAY = 86_400_000;
+const iso = () => new Date().toISOString();
+
+async function digest(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Compare submitted inquiry fields, including adapter-specific details and full
+// notes. Attribution belongs to the first receipt and can drift on a retry.
+async function fingerprint(input: IntakeRequest): Promise<string> {
+  const fields = Object.fromEntries(Object.entries(input.raw).filter(([key]) =>
+    !/^(quoteRequestIdempotencyKey|submittedAt|submitted_at|sourcePage|source_page|lead_source|(?:first_|submit_)?(?:utm_.*|gclid|gbraid|wbraid|fbclid|msclkid|landing_page|source_path|referrer))$/.test(key)));
+  const content = JSON.stringify([input.route, input.canonical.sourcePage, fields], (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
+  });
+  return digest(content);
+}
+
+export function pathOnly(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value, 'https://origin.invalid');
+    return /^https?:$/.test(url.protocol) ? attributionPathOnly(url.pathname) : null;
+  } catch {
+    return null;
+  }
+}
+
+function response(body: object, status = 200): Response {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+export function intakeFailure(status = 503): Response {
+  const message = status === 409 ? 'Request changed. Please start a new inquiry.'
+    : status === 400 ? 'Please check your request.' : 'We could not save your request. Please retry.';
+  return response({
+    ok: false, received: false, persisted: false, ownerNotificationQueued: false,
+    ownerNotificationSent: false, sheetWritten: false, crmPosted: false, message, error: message,
+  }, status);
+}
+
+async function signature(secret: string, body: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signed = await crypto.subtle.sign('HMAC', key, encoder.encode(body));
+  return Array.from(new Uint8Array(signed), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function dispatchOnce(env: IntakeEnv, candidate: Record<string, unknown>):
+Promise<[Dispatch, DeliveryCode]> {
+  let target: URL;
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'x-lead-source': candidate.source_endpoint === 'lead-adapter'
+      ? 'happyfacesla-cloudflare-pages' : 'happyfacesla-plan-my-party',
+  };
+  const body = JSON.stringify(candidate);
+  try {
+    target = new URL(env.QUOTE_REQUEST_MAKE_WEBHOOK_URL ?? '');
+    if (target.protocol !== 'https:' || target.username || target.password) return ['failed', 'configuration'];
+    // Require native auth at cutover even if the key binding disappears.
+    // Missing dispatch setting disables transport. Only explicit 'true' is legacy.
+    const apiKey = env.MAKE_WEBHOOK_API_KEY;
+    if (env.PHASE2A_DISPATCH_ENABLED === 'native' || apiKey !== undefined) {
+      if (typeof apiKey !== 'string' || !/^[!-~]{1,512}$/.test(apiKey) ||
+        !/^hook(?:\.[a-z0-9-]+)?\.make\.com$/.test(target.hostname) ||
+        target.port || target.search || target.hash || !/^\/[a-zA-Z0-9_-]+$/.test(target.pathname)) {
+        return ['failed', 'configuration'];
+      }
+      headers['x-make-apikey'] = apiKey;
+    } else if (env.QUOTE_REQUEST_MAKE_SHARED_SECRET) {
+      headers['x-signature-sha256'] = await signature(env.QUOTE_REQUEST_MAKE_SHARED_SECRET, body);
+    }
+  } catch {
+    return ['failed', 'configuration'];
+  }
+  try {
+    const result = await fetch(target.href, {
+      method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    return result.ok ? ['accepted', null] : ['failed', 'http_error'];
+  } catch {
+    return ['unknown', 'ack_unknown'];
+  }
+}
+
+async function duplicateReceipt(db: D1Database, id: string): Promise<Response> {
+  const snapshot = await db.prepare(
+    "SELECT effect FROM website_intake_effects WHERE website_lead_id = ? AND state = 'confirmed'",
+  ).bind(id).all<{ effect: string }>();
+  return success(id, true, new Set((snapshot.results ?? []).map(row => row.effect)));
+}
+
+function success(id: string, duplicate: boolean, confirmed = new Set<string>()): Response {
+  return response({
+    ok: true, received: true, persisted: true, leadId: id, website_lead_id: id, duplicate,
+    ownerNotificationQueued: true, ownerNotificationSent: confirmed.has('owner'),
+    sheetWritten: confirmed.has('sheet'), crmPosted: confirmed.has('crm'),
+    message: 'Your request was received.',
+  });
+}
+
+export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promise<Response> {
+  const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
+  if (!db) return intakeFailure();
+  const { canonical, clientKey, route } = input;
+  const candidate = makeCandidate(canonical);
+  if (!validateLeadNotificationPayload(candidate).ok) return intakeFailure(400);
+  if (clientKey !== undefined && clientKey !== null && clientKey !== '' &&
+      (typeof clientKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(clientKey))) {
+    return intakeFailure(400);
+  }
+  const id = canonical.leadId;
+  const enabled = env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true';
+  try {
+    const hash = await fingerprint(input);
+    const keyed = typeof clientKey === 'string' && clientKey.length > 0;
+    const key = keyed ? 'request_' + await digest(clientKey) : 'content_' + id;
+    const cutoff = new Date(Date.parse(canonical.createdAt) - DAY).toISOString();
+    if (keyed && route === '/api/quote-request') {
+      // A pre-migration receipt lacks a request fingerprint. Do not resend it
+      // or claim a content match that cannot be proved.
+      const legacy = await db.prepare('SELECT 1 FROM quote_requests WHERE idempotency_key = ?')
+        .bind(clientKey).first();
+      if (legacy) return intakeFailure(409);
+    }
+
+    // A single SQLite write arbitrates simultaneous submissions. The INSERT
+    // trigger creates every effect and any legacy projection atomically. Only
+    // the writer that received RETURNING may invoke the initial transport.
+    const inserted = await db.prepare(
+      "INSERT INTO website_intake (website_lead_id, route, source_page, received_at, " +
+      "idempotency_key, key_kind, request_fingerprint, canonical_payload_json, dispatch_state, dispatch_updated_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ? = 1 OR NOT EXISTS (" +
+      "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?) " +
+      "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
+    ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
+      hash, JSON.stringify(canonical), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
+      keyed ? 1 : 0, hash, cutoff).first<Receipt>();
+
+    if (!inserted) {
+      const prior = keyed
+        ? await db.prepare('SELECT website_lead_id, request_fingerprint FROM website_intake WHERE idempotency_key=?')
+          .bind(key).first<Receipt>()
+        : await db.prepare(
+          "SELECT website_lead_id, request_fingerprint FROM website_intake WHERE key_kind='content' " +
+          "AND request_fingerprint=? AND received_at>=? ORDER BY received_at DESC LIMIT 1",
+        ).bind(hash, cutoff).first<Receipt>();
+      if (!prior?.website_lead_id) return intakeFailure();
+      if (prior.request_fingerprint !== hash) return intakeFailure(409);
+      return await duplicateReceipt(db, prior.website_lead_id);
+    }
+    if (inserted.website_lead_id !== id || inserted.request_fingerprint !== hash) return intakeFailure();
+  } catch {
+    // A lost database acknowledgement can follow a commit. The same key can
+    // recover the original receipt without authorizing another fan-out.
+    return intakeFailure();
+  }
+
+  try { await input.onStored?.(); } catch { /* Attribution is independent of the receipt. */ }
+  if (enabled) {
+    const [state, reason] = await dispatchOnce(env, candidate);
+    try {
+      await db.prepare(
+        "UPDATE website_intake SET dispatch_state=?, dispatch_updated_at=?, dispatch_failure_code=? " +
+        "WHERE website_lead_id=? AND dispatch_state='dispatching'",
+      ).bind(state, iso(), reason, id).run();
+    } catch {
+      // The durable dispatching marker stays visible to the age monitor.
+      // An ambiguous outcome never grants permission to repeat a full send.
+    }
+  }
+  return success(id, false);
+}
+
+export { makeCandidate, reconcileEffect, retryEffect } from './intake-effects.ts';

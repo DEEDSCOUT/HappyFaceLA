@@ -13,44 +13,24 @@ const originalFetch = globalThis.fetch;
 const tests = [];
 let fetchCalls = [];
 
-class MockD1 {
-  constructor() {
-    this.byIdempotency = new Map();
-    this.byLeadId = new Map();
-    this.outbox = [];
-  }
+// Exercise the same SQL and triggers as the browser rehearsal. Only the
+// independent advertising outbox and attribution sidecar remain mocked.
+import { createDb } from '../../scripts/phase2a-db.mjs';
 
-  prepare(sql) {
-    const db = this;
-    return {
-      bind(...args) {
+class MockD1 {
+  core = createDb();
+  outbox = [];
+  get byLeadId() {
+    const rows = this.core.sql.prepare('SELECT * FROM quote_requests').all();
+    return new Map(rows.map(row => [row.lead_id, row]));
+  }
+  prepare(query) {
+    if (query.trim().startsWith('INSERT INTO google_ads_offline_conversion_outbox')) {
+      const db = this;
+      const sql = query;
+      return {bind(...args) {
         return {
-          async first() {
-            if (sql.includes('WHERE idempotency_key')) {
-              return db.byIdempotency.get(args[0]) ?? null;
-            }
-            return null;
-          },
           async run() {
-            if (sql.trim().startsWith('INSERT INTO quote_requests')) {
-              const columns = sql
-                .slice(sql.indexOf('(') + 1, sql.indexOf(') VALUES'))
-                .split(',')
-                .map((column) => column.trim());
-              const row = Object.fromEntries(columns.map((column, index) => [column, args[index]]));
-              row.owner_notification_queued = row.owner_notification_queued ?? 1;
-              row.owner_notification_sent = row.owner_notification_sent ?? 0;
-              row.sheet_written = row.sheet_written ?? 0;
-              row.crm_posted = row.crm_posted ?? 0;
-              db.byIdempotency.set(row.idempotency_key, {
-                lead_id: row.lead_id,
-                owner_notification_queued: row.owner_notification_queued,
-                owner_notification_sent: row.owner_notification_sent,
-                sheet_written: row.sheet_written,
-                crm_posted: row.crm_posted,
-              });
-              db.byLeadId.set(row.lead_id, row);
-            }
             if (sql.trim().startsWith('INSERT INTO google_ads_offline_conversion_outbox')) {
               const columns = sql
                 .slice(sql.indexOf('(') + 1, sql.indexOf(') VALUES'))
@@ -63,19 +43,12 @@ class MockD1 {
                 db.outbox.push(row);
               }
             }
-            if (sql.trim().startsWith('UPDATE quote_requests')) {
-              const row = db.byLeadId.get(args[5]);
-              if (row) {
-                row.owner_notification_sent = args[2];
-                row.sheet_written = args[3];
-                row.crm_posted = args[4];
-              }
-            }
-            return { success: true };
-          },
+            return {success:true};
+          }
         };
-      },
-    };
+      }};
+    }
+    return this.core.prepare(query);
   }
 }
 
@@ -110,6 +83,7 @@ function jsonRequest(path, payload) {
 function quoteEnv(db = new MockD1()) {
   return {
     AVAILABILITY_D1: db,
+    PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
   };
 }
@@ -124,6 +98,8 @@ async function callLead(payload) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
+      AVAILABILITY_D1: createDb(),
+      PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
     },
   });
@@ -406,8 +382,10 @@ test('bot/honeypot payload does not send customer lead email', async () => {
     source_page: '/pricing/',
     honeypot: 'filled',
   });
-  assert.equal(response.status, 200);
-  assert.equal(body.ok, true);
+  assert.equal(response.status, 400);
+  assert.equal(body.ok, false);
+  assert.equal(body.persisted, false);
+  assert.equal(body.leadId, undefined);
   assert.equal(fetchCalls.length, 0);
 });
 

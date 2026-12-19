@@ -67,8 +67,10 @@ const BLOCKED_PHONES = [
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.svg', '.ico'];
 const IMAGE_MANIFEST_PATH = join(ROOT, 'scripts', 'owner-baseline', 'image-inventory.json');
 
+/** @type {{ check:string, detail:string }[]} */
 const failures = [];
 const notes = [];
+/** @param {string} check @param {string} detail */
 function fail(check, detail) {
   failures.push({ check, detail });
 }
@@ -83,18 +85,20 @@ try {
     stdio: 'pipe',
   });
 } catch (error) {
-  const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : '';
-  const stdout = typeof error?.stdout === 'string' ? error.stdout.trim() : '';
+  const stderr = typeof (/** @type {{stderr?:unknown}|null} */ (error))?.stderr === 'string' ? (/** @type {{stderr:string}} */ (error)).stderr.trim() : '';
+  const stdout = typeof (/** @type {{stdout?:unknown}|null} */ (error))?.stdout === 'string' ? (/** @type {{stdout:string}} */ (error)).stdout.trim() : '';
   fail('stripe-secret-guard', stderr || stdout || 'Stripe secret guard failed closed.');
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+/** @param {string} relPath */
 function readIfExists(relPath) {
   const abs = join(ROOT, relPath);
   return existsSync(abs) ? readFileSync(abs, 'utf8') : null;
 }
 
 /** Recursively list files under a dir (absolute paths). */
+/** @param {string} absDir @param {string[]} acc */
 function walk(absDir, acc = []) {
   if (!existsSync(absDir)) return acc;
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
@@ -119,6 +123,7 @@ const businessSrc = readIfExists('src/data/business.ts');
 if (businessSrc == null) {
   fail('business-source', 'src/data/business.ts is missing — it is the single source of truth for owner facts.');
 } else {
+  /** @type {(field:string,value:string)=>void} */
   const assertField = (field, value) => {
     // matches:  field: "value"   (value escaped for regex)
     const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -340,6 +345,7 @@ function buildImageInventory() {
   }
   if (shas.length !== paths.length) return null;
 
+  /** @type {Record<string,string>} */
   const files = {};
   paths.forEach((p, i) => {
     files[p] = shas[i];
@@ -347,6 +353,7 @@ function buildImageInventory() {
   return { count: paths.length, files };
 }
 
+/** @param {{count:number,files:Record<string,string>}} inv */
 function writeImageManifest(inv) {
   mkdirSync(dirname(IMAGE_MANIFEST_PATH), { recursive: true });
   const payload = {
@@ -358,6 +365,7 @@ function writeImageManifest(inv) {
   writeFileSync(IMAGE_MANIFEST_PATH, JSON.stringify(payload, null, 2) + '\n');
 }
 
+/** @param {Record<string,string>} baseFiles @param {Record<string,string>} curFiles */
 function diffInventory(baseFiles, curFiles) {
   const added = [];
   const removed = [];

@@ -1,3 +1,4 @@
+import { wrapNative } from '../../src/lib/forms/native-post.ts';
 // Cloudflare Pages Function - POST /api/quote-request
 //
 // Minimal audited production wrapper for the accepted durable quote-request
@@ -21,5 +22,5 @@ export const onRequest = async (context: PagesFunctionContext): Promise<Response
         },
       }
     : undefined;
-  return handleQuoteRequest(context.request, context.env, execution);
+  return wrapNative(context.request, request => handleQuoteRequest(request, context.env, execution));
 };

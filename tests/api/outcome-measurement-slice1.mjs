@@ -119,51 +119,19 @@ class AttributionMockD1 {
   }
 }
 
-class QuoteCoreMockD1 {
-  constructor() {
-    this.byIdempotency = new Map();
-    this.byLeadId = new Map();
-  }
+// Exercise the same SQL and triggers as the browser rehearsal. Only the
+// independent advertising outbox and attribution sidecar remain mocked.
+import { createDb } from '../../scripts/phase2a-db.mjs';
 
-  prepare(sql) {
-    const db = this;
-    return {
-      bind(...args) {
-        return {
-          async first() {
-            if (sql.includes('WHERE idempotency_key')) {
-              return db.byIdempotency.get(args[0]) ?? null;
-            }
-            return null;
-          },
-          async run() {
-            if (sql.trim().startsWith('INSERT INTO quote_requests')) {
-              const row = parseInsert(sql, args);
-              row.owner_notification_queued = row.owner_notification_queued ?? 1;
-              row.owner_notification_sent = row.owner_notification_sent ?? 0;
-              row.sheet_written = row.sheet_written ?? 0;
-              row.crm_posted = row.crm_posted ?? 0;
-              db.byLeadId.set(row.lead_id, row);
-              db.byIdempotency.set(row.idempotency_key, {
-                lead_id: row.lead_id,
-                owner_notification_queued: row.owner_notification_queued,
-                owner_notification_sent: row.owner_notification_sent,
-                sheet_written: row.sheet_written,
-                crm_posted: row.crm_posted,
-              });
-            } else if (sql.trim().startsWith('UPDATE quote_requests')) {
-              const row = db.byLeadId.get(args[5]);
-              if (row) {
-                row.owner_notification_sent = args[2];
-                row.sheet_written = args[3];
-                row.crm_posted = args[4];
-              }
-            }
-            return { success: true, meta: { changes: 1 } };
-          },
-        };
-      },
-    };
+class QuoteCoreMockD1 {
+  core = createDb();
+  outbox = [];
+  get byLeadId() {
+    const rows = this.core.sql.prepare('SELECT * FROM quote_requests').all();
+    return new Map(rows.map(row => [row.lead_id, row]));
+  }
+  prepare(query) {
+    return this.core.prepare(query);
   }
 }
 
@@ -204,6 +172,8 @@ async function callLead(payload, env = {}, execution = {}) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
+      AVAILABILITY_D1: createDb(),
+      PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
       ...env,
     },
@@ -247,6 +217,7 @@ function planMyPartyPayload(overrides = {}) {
 async function callQuote(payload, coreDb, measurementEnv = {}, execution) {
   const response = await handleQuoteRequest(jsonRequest('/api/quote-request', payload), {
     AVAILABILITY_D1: coreDb,
+    PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
     ...measurementEnv,
   }, execution);
@@ -262,6 +233,8 @@ async function exercisePresentBindingFailure(stage) {
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: rawClickId })),
     env: {
+      AVAILABILITY_D1: createDb(),
+      PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
       OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true',
       OUTCOME_MEASUREMENT_D1: measurementDb,
@@ -678,6 +651,8 @@ test('generic lead handler invokes Cloudflare waitUntil with its context receive
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: 'TEST-GCLID-BOUND-CONTEXT' })),
     env: {
+      AVAILABILITY_D1: createDb(),
+      PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
       OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true',
       OUTCOME_MEASUREMENT_D1: hangingDb,
@@ -853,6 +828,7 @@ test('Plan My Party wrapper delivers after a present sidecar binding rejects its
     })),
     env: {
       AVAILABILITY_D1: coreDb,
+      PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
       OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true',
       OUTCOME_MEASUREMENT_D1: measurementDb,
@@ -956,6 +932,7 @@ test('Cloudflare Pages wrapper preserves the waitUntil receiver for every sideca
       request: jsonRequest('/api/quote-request', planMyPartyPayload(scenario.payload)),
       env: {
         AVAILABILITY_D1: coreDb,
+        PHASE2A_DISPATCH_ENABLED: 'true',
         QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
         OUTCOME_MEASUREMENT_CAPTURE_ENABLED: scenario.enabled,
         OUTCOME_MEASUREMENT_D1: scenario.db,

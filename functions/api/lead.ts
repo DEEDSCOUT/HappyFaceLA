@@ -1,8 +1,7 @@
+import { wrapNative } from '../../src/lib/forms/native-post.ts';
+import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
-  assertLeadNotificationPayloadCanSend,
   buildCanonicalLead,
-  buildCanonicalNotificationPayload,
-  validateLeadNotificationPayload,
   type CanonicalPlanMyPartyLead,
 } from '../../src/lib/quote-request/canonical-lead.ts';
 import {
@@ -14,18 +13,10 @@ import type {
     OutcomeMeasurementEnv,
 } from '../../src/lib/outcome-measurement/contracts.ts';
 
-type Env = OutcomeMeasurementEnv & {
-    OWNER_NOTIFICATION_EMAIL?: string;
-    CRM_WEBHOOK_URL?: string;
-    CRM_WEBHOOK_SECRET?: string;
-    QUOTE_REQUEST_MAKE_WEBHOOK_URL?: string;
-    QUOTE_REQUEST_MAKE_SHARED_SECRET?: string;
-    SHEETS_WEBHOOK_URL?: string;
-    SHEETS_WEBHOOK_SECRET?: string;
-    CF_PAGES_BRANCH?: string;
-};
+type Env = OutcomeMeasurementEnv & IntakeEnv;
 
 type LeadPayload = {
+    quoteRequestIdempotencyKey?: string;
     first_name?: string;
     last_name?: string;
     phone?: string;
@@ -200,11 +191,6 @@ function hasLegitimateCustomerField(payload: LeadPayload): boolean {
     );
 }
 
-function payloadKeys(input: LeadPayload | null): string[] {
-    if (!input || typeof input !== "object") return [];
-    return Object.keys(input).sort();
-}
-
 function deriveSafeSourcePage(input: LeadPayload, request: Request): string {
     const explicit = normalizeString(input.source_page);
     if (explicit) {
@@ -243,40 +229,12 @@ function logLeadValidationFailure(
         endpoint: "lead",
         method: request.method,
         sourcePagePresent: Boolean(input && (input.source_page || input.source_path)),
-        payloadKeysPresent: payloadKeys(input),
+        payloadFieldCount: input ? Object.keys(input).length : 0,
         missingRequiredFields: missingFields,
         userAgentPresent: Boolean(request.headers.get("user-agent")),
         requestIdPresent: Boolean(request.headers.get("cf-ray") || request.headers.get("x-request-id")),
         validationErrorCode: code
     });
-}
-
-function parseWebhookResult(body: string): { ok: true } | { ok: false; reason: string } {
-    const trimmed = body.trim();
-    if (!trimmed) {
-        return { ok: false, reason: "empty response body" };
-    }
-
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(trimmed);
-    } catch {
-        return { ok: false, reason: "non-json response body" };
-    }
-
-    if (!parsed || typeof parsed !== "object" || !("ok" in parsed)) {
-        return { ok: false, reason: "missing ok field" };
-    }
-
-    const ok = (parsed as { ok?: unknown }).ok;
-    if (ok === true) {
-        return { ok: true };
-    }
-    if (ok === false) {
-        return { ok: false, reason: "webhook returned ok:false" };
-    }
-
-    return { ok: false, reason: "invalid ok field" };
 }
 
 function deriveLeadSource(input: Pick<LeadPayload, "lead_source" | "utm_source">): string {
@@ -343,18 +301,6 @@ function validateLead(payload: LeadPayload): Record<string, string> {
     return errors;
 }
 
-async function hashHmac(secret: string, body: string): Promise<string> {
-    const key = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(secret),
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign"]
-    );
-    const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
-    return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function isRateLimited(ip: string): boolean {
     const now = Date.now();
     const existing = rateLimitMap.get(ip);
@@ -388,6 +334,10 @@ function legacyLeadToCanonical(p: LeadPayload, leadId: string, now: string): Can
         leadId,
         createdAt: now,
         sourcePage: String(p.source_page ?? "") || null,
+        landingPage: p.landing_page || null,
+        sourcePath: p.source_path || null,
+        gbraid: p.gbraid || null,
+        wbraid: p.wbraid || null,
         firstName: String(p.first_name ?? ""),
         lastName: String(p.last_name ?? ""),
         email: String(p.email ?? ""),
@@ -427,13 +377,17 @@ function legacyLeadToCanonical(p: LeadPayload, leadId: string, now: string): Can
     });
 }
 
-export const onRequest = async (context: any): Promise<Response> => {
-    const { request, env } = context as {
-        request: Request;
-        env: Env;
-        waitUntil?: (promise: Promise<unknown>) => void;
-    };
+type LeadContext = {
+    request: Request;
+    env: Env;
+    waitUntil?: (promise: Promise<unknown>) => void;
+};
 
+export const onRequest = (context: LeadContext): Promise<Response> =>
+    wrapNative(context.request, request => handleLead(request, context));
+
+async function handleLead(request: Request, context: LeadContext): Promise<Response> {
+    const { env } = context;
     if (request.method !== "POST") {
         return json({ ok: false, error: "Method not allowed" }, 405);
     }
@@ -456,14 +410,13 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: false, error: "Invalid JSON payload" }, 400);
     }
 
-    if (normalizeString(input.honeypot)) {
-        return json({ ok: true, leadId: crypto.randomUUID() });
+    if (!input || Array.isArray(input) || typeof input !== "object" || normalizeString(input.honeypot)) {
+        return intakeFailure(400);
     }
 
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
     const normalized: LeadPayload = {
-        ...input,
         first_name: normalizeString(input.first_name),
         last_name: normalizeString(input.last_name),
         phone: normalizeString(input.phone),
@@ -478,20 +431,20 @@ export const onRequest = async (context: any): Promise<Response> => {
         services_requested: normalizeStringArray(input.services_requested),
         budget_range: normalizeString(input.budget_range),
         message: normalizeString(input.message),
-        landing_page: undefined,
-        source_page: parsedAttribution.sourcePage || undefined,
+        landing_page: pathOnly(parsedAttribution.landingPage) || undefined,
+        source_page: parsedAttribution.sourcePage ? pathOnly(parsedAttribution.sourcePage) ?? '/unverified-source/' : undefined,
         utm_source: parsedAttribution.utmSource || undefined,
         utm_medium: parsedAttribution.utmMedium || undefined,
         utm_campaign: parsedAttribution.utmCampaign || undefined,
         utm_term: parsedAttribution.utmTerm || undefined,
         utm_content: parsedAttribution.utmContent || undefined,
         gclid: parsedAttribution.gclid || undefined,
-        gbraid: undefined,
-        wbraid: undefined,
+        gbraid: parsedAttribution.gbraid || undefined,
+        wbraid: parsedAttribution.wbraid || undefined,
         fbclid: normalizeString(input.fbclid),
         msclkid: normalizeString(input.msclkid),
         lead_source: deriveLeadSource(input),
-        source_path: deriveSourcePath(input),
+        source_path: pathOnly(deriveSourcePath(input)) || undefined,
         campaign: normalizeString(input.campaign),
         selected_package: normalizeString(input.selected_package || input.package_interest),
         organization_venue_name: normalizeString(input.organization_venue_name),
@@ -518,144 +471,37 @@ export const onRequest = async (context: any): Promise<Response> => {
         normalized.utm_campaign ? `utm_campaign=${normalized.utm_campaign}` : "",
     ].filter(Boolean).join("; ");
     const proofNotes = [attributionSummary, normalized.message].filter(Boolean).join("\n\n") || null;
-    const canonical = legacyLeadToCanonical({
-        ...normalized,
-        message: proofNotes || normalized.message || "",
-    }, leadId, submittedAt);
-    const notificationPayload: Record<string, unknown> = {
-        ...buildCanonicalNotificationPayload(canonical),
-        lead_source: normalized.lead_source || null,
-        source_path: normalized.source_path || null,
-        message: normalized.message || null,
-        proof_token_or_notes: proofNotes,
-        leadId,
-        submittedAt,
-        lead: normalized,
-        legacy_lead: normalized,
+    const canonical = {
+        ...legacyLeadToCanonical({
+            ...normalized,
+            message: proofNotes || normalized.message || "",
+        }, leadId, submittedAt),
+        // Preserve normalized adapter-specific fields on the private record.
+        leadSource: normalized.lead_source,
+        campaign: normalized.campaign,
+        selectedPackage: normalized.selected_package,
+        message: normalized.message,
+        organizationVenueName: normalized.organization_venue_name,
+        packageInterest: normalized.package_interest,
+        paintingWindow: normalized.painting_window,
+        venuePermissionConfirmed: normalized.venue_permission_confirmed,
+        needInvoiceCoi: normalized.need_invoice_coi,
+        consentAcknowledgement: [true, "true", "on", "yes", "1"].includes(normalized.consent_to_contact ?? false),
     };
-    const notificationValidation = validateLeadNotificationPayload(notificationPayload);
-    if (!notificationValidation.ok) {
-        console.error("BLANK_LEAD_EMAIL_BLOCKED", {
-            timestamp: new Date().toISOString(),
-            endpoint: "lead",
-            sourcePagePresent: Boolean(normalized.source_page),
-            payloadKeysPresent: Object.keys(notificationPayload).sort(),
-            missingRequiredFields: notificationValidation.missingFields,
-            validationErrorCode: notificationValidation.code,
-        });
-        return json({ ok: false, error: "Invalid lead payload" }, 400);
-    }
-
-    const crmPayload: Record<string, unknown> = {
-        leadId,
-        submittedAt,
-        lead: normalized,
-        canonical: notificationPayload,
-    };
-
-    const crmWebhookUrl = normalizeString(env.CRM_WEBHOOK_URL);
-    const makeWebhookUrl = normalizeString(env.QUOTE_REQUEST_MAKE_WEBHOOK_URL);
-    const sheetsWebhookUrl = normalizeString(env.SHEETS_WEBHOOK_URL);
-    const webhookUrl = crmWebhookUrl || makeWebhookUrl || sheetsWebhookUrl;
-    const webhookSecret = crmWebhookUrl
-        ? normalizeString(env.CRM_WEBHOOK_SECRET)
-        : makeWebhookUrl
-            ? normalizeString(env.QUOTE_REQUEST_MAKE_SHARED_SECRET)
-            : normalizeString(env.SHEETS_WEBHOOK_SECRET);
-    const shouldValidateWebhookJson = Boolean(crmWebhookUrl || (!makeWebhookUrl && sheetsWebhookUrl));
-    // NOTE: CF_PAGES_BRANCH is a build-time variable and is NOT available in Pages Functions
-    // runtime env bindings. Do not rely on it for production guards - always require
-    // an explicitly configured runtime webhook binding.
-
-    if (!webhookUrl) {
-        console.error("[lead] STUB MODE - no lead webhook is configured. Lead NOT forwarded.");
-        return json({ ok: false, error: "Lead capture backend is not configured" }, 500);
-    }
-
-    try {
-        console.log("[lead] webhook host:", new URL(webhookUrl).host);
-    } catch {
-        console.error("[lead] lead webhook URL is not valid");
-        return json({ ok: false, error: "Lead capture backend is misconfigured" }, 500);
-    }
-
-    try {
-        if ((makeWebhookUrl || sheetsWebhookUrl) && !crmWebhookUrl) {
-            try {
-                assertLeadNotificationPayloadCanSend(notificationPayload);
-            } catch (err) {
-                console.error("BLANK_LEAD_EMAIL_BLOCKED", {
-                    timestamp: new Date().toISOString(),
-                    endpoint: "lead",
-                    sourcePagePresent: Boolean(normalized.source_page),
-                    payloadKeysPresent: Object.keys(notificationPayload).sort(),
-                    missingRequiredFields: err instanceof Error
-                        ? (err as Error & { missingFields?: string[] }).missingFields ?? []
-                        : [],
-                    validationErrorCode: "BLANK_LEAD_EMAIL_BLOCKED",
-                });
-                return json({ ok: false, error: "Invalid lead payload" }, 400);
-            }
-        }
-
-        const body = JSON.stringify((makeWebhookUrl || sheetsWebhookUrl) && !crmWebhookUrl ? notificationPayload : crmPayload);
-        const headers: Record<string, string> = {
-            "content-type": "application/json",
-            "x-lead-source": "happyfacesla-cloudflare-pages"
-        };
-
-        if (webhookSecret) {
-            headers["x-signature-sha256"] = await hashHmac(webhookSecret, body);
-        }
-
-        const webhookResponse = await fetch(webhookUrl, {
-            method: "POST",
-            headers,
-            body
-        });
-
-        const webhookBody = await webhookResponse.text();
-        console.log("[lead] webhook response status:", webhookResponse.status);
-        console.log("[lead] webhook response received:", { hasBody: webhookBody.length > 0 });
-
-        if (!webhookResponse.ok) {
-            console.error("[lead] webhook returned non-2xx:", webhookResponse.status);
-            return json({ ok: false, error: "Failed to route lead" }, 502);
-        }
-
-        if (shouldValidateWebhookJson) {
-            const webhookResult = parseWebhookResult(webhookBody);
-            if (!webhookResult.ok) {
-                console.error("[lead] webhook response rejected:", webhookResult.reason);
-                return json({ ok: false, error: "Lead capture backend returned an invalid response" }, 502);
-            }
-        }
-
-        if (isOutcomeMeasurementCaptureEnabled(env)) {
-            const measurementCapture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
+    return persistIntake(env, {
+        route: "/api/lead",
+        raw: input,
+        clientKey: input.quoteRequestIdempotencyKey,
+        canonical,
+        onStored: async () => {
+            if (!isOutcomeMeasurementCaptureEnabled(env)) return;
+            const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
                 sourceLeadId: leadId,
                 submittedAt,
-                landingPage: parsedAttribution.landingPage,
-                sourcePage: parsedAttribution.sourcePage,
-                gclid: parsedAttribution.gclid,
-                gbraid: parsedAttribution.gbraid,
-                wbraid: parsedAttribution.wbraid,
-                utmSource: parsedAttribution.utmSource,
-                utmMedium: parsedAttribution.utmMedium,
-                utmCampaign: parsedAttribution.utmCampaign,
-                utmTerm: parsedAttribution.utmTerm,
-                utmContent: parsedAttribution.utmContent,
+                ...parsedAttribution,
             }));
-            if (typeof context.waitUntil === "function") {
-                context.waitUntil(measurementCapture);
-            } else {
-                await measurementCapture;
-            }
-        }
-
-        return json({ ok: true, leadId });
-    } catch (err) {
-        console.error("[lead] webhook fetch threw:", String(err));
-        return json({ ok: false, error: "Unexpected lead processing error" }, 500);
-    }
-};
+            if (typeof context.waitUntil === "function") context.waitUntil(capture);
+            else await capture;
+        },
+    });
+}

@@ -14,6 +14,7 @@ const secretPattern =
   `|${paymentIntentClientSecretPattern}`;
 const redactionPattern = new RegExp(secretPattern, 'g');
 
+/** @param {string} value */
 function safePath(value) {
   return String(value)
     .replace(redactionPattern, '[REDACTED_STRIPE_SECRET]')
@@ -22,6 +23,7 @@ function safePath(value) {
 
 let gitRoot = process.cwd();
 
+/** @param {string[]} args */
 function git(args) {
   return spawnSync('git', args, {
     cwd: gitRoot,
@@ -31,11 +33,14 @@ function git(args) {
   });
 }
 
+/** @param {string} value */
 function parseNullDelimited(value) {
   return String(value || '').split('\0').filter(Boolean);
 }
 
+/** @type {{ rule:string, path:string }[]} */
 const failures = [];
+/** @param {string} rule */
 function fail(rule, path = '') {
   failures.push({ rule, path: safePath(path) });
 }
@@ -58,10 +63,10 @@ if (root.status !== 0 || !root.stdout.trim()) {
     }
   }
 
-  for (const [scope, args] of [
+  for (const [scope, args] of /** @type {Array<[string, string[]]>} */ ([
     ['index', ['grep', '--cached', '-l', '-z', '-E', secretPattern, '--']],
     ['worktree', ['grep', '-l', '-z', '-E', secretPattern, '--']],
-  ]) {
+  ])) {
     const result = git(args);
     if (result.status === 0) {
       for (const path of parseNullDelimited(result.stdout)) {
