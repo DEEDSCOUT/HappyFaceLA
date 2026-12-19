@@ -1,3 +1,5 @@
+import { browserAttribution } from './marketing-fields.ts';
+
 export const OUTCOME_MEASUREMENT_BROWSER_ROUTES = [
   {
     id: 'QUOTE_FORM',
@@ -82,7 +84,15 @@ export function buildOutcomeMeasurementBrowserPayload(
   const route = routeDefinition(input.routeId);
   const selected = exactGoogleClickTouch(input.selectedGoogleTouch);
   const first = exactGoogleClickTouch(input.firstGoogleTouch) ?? selected;
-  const payload = { ...input.basePayload };
+  const payload = browserAttribution(input.basePayload);
+
+  // Hire collects only one marketing snapshot. Keep it with the selected
+  // submit click instead of giving the server a click-only submit touch.
+  if (route.id === 'HIRE_FACE_PAINTER' && !Object.keys(payload).some(key => key.startsWith('submit_'))) {
+    for (const key of ['landing_page', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']) {
+      payload['submit_' + key] = payload[key] ?? null;
+    }
+  }
 
   for (const field of CLICK_FIELDS) {
     delete payload[field];

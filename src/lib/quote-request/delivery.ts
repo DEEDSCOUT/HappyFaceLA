@@ -10,6 +10,7 @@ import {
   captureAttributionBestEffort,
   isOutcomeMeasurementCaptureEnabled,
 } from '../outcome-measurement/attribution-store.ts';
+import { filterMarketingFields } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
   OutcomeMeasurementEnv,
@@ -734,6 +735,8 @@ export async function handleQuoteRequest(
   }
 
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
+  const filtered = filterMarketingFields(raw);
+  raw = filtered.fields;
   const sourcePage = deriveSafeSourcePage(raw, request);
   const parsed = validatePayload(raw, sourcePage);
   if (!parsed.ok) {
@@ -761,7 +764,7 @@ export async function handleQuoteRequest(
       if (canonical.sourcePage === '/unverified-source/') {
         measurement.source_page = String(raw.sourcePage ?? raw.source_page);
       }
-      const capture = captureAttributionBestEffort(env, measurement);
+      const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
       if (execution) execution.waitUntil(capture);
       else await capture;
     },

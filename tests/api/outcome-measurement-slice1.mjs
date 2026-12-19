@@ -19,6 +19,8 @@ import {
   persistLeadAttributionRecord,
 } from '../../src/lib/outcome-measurement/attribution-store.ts';
 import { ATTRIBUTION_CAPTURE_VERSION } from '../../src/lib/outcome-measurement/contracts.ts';
+import { buildOutcomeMeasurementBrowserPayload } from '../../src/lib/outcome-measurement/browser-route.ts';
+import { browserAttribution } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import {
   buildQuoteAttributionCaptureInput,
   handleQuoteRequest,
@@ -396,21 +398,16 @@ test('landing and source paths discard arbitrary query strings and fragments', a
   assert(!record.landing_page.includes('gclid'));
 });
 
-test('UTM length and safety rules reject oversized, control, and contact-like values', async () => {
+test('canonical UTM length and safety rules reject oversized and control values', async () => {
   const allowed = await buildLeadAttributionRecord(attributionInput({ utm_campaign: 'x'.repeat(256) }));
   assert.equal(allowed.utm_campaign.length, 256);
-  for (const value of ['x'.repeat(257), 'bad\u0000value', 'customer@example.test', '+1 (310) 555-0100']) {
+  for (const value of ['x'.repeat(257), 'bad\u0000value']) {
     await assert.rejects(() => buildLeadAttributionRecord(attributionInput({ utm_campaign: value })), /invalid/i);
   }
 });
 
-test('raw, encoded, and double-encoded PII-like attribution is rejected', async () => {
+test('raw, encoded, and double-encoded PII in paths still fails closed', async () => {
   const invalidInputs = [
-    { utm_campaign: 'customer@example.test' },
-    { utm_campaign: 'customer%40example.test' },
-    { utm_campaign: 'customer%2540example.test' },
-    { utm_campaign: '3105550100' },
-    { utm_campaign: '310%252D555%252D0100' },
     { landing_page: 'https://www.happyfacesla.com/customer%40example.test/' },
     { landing_page: 'https://www.happyfacesla.com/customer%2540example.test/' },
     { landing_page: 'https://www.happyfacesla.com/310%252D555%252D0100/' },
@@ -421,6 +418,207 @@ test('raw, encoded, and double-encoded PII-like attribution is rejected', async 
   ];
   for (const override of invalidInputs) {
     await assert.rejects(() => buildLeadAttributionRecord(attributionInput(override)), /invalid/i);
+  }
+});
+
+function localSidecar() {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(readFileSync(resolve('migrations/d1/0006_outcome_measurement_sidecar.sql'), 'utf8'));
+  return {
+    sql,
+    prepare(query) {
+      const stmt = sql.prepare(query);
+      return { bind: (...args) => ({
+        first: async () => stmt.get(...args) ?? null,
+        run: async () => ({ success: stmt.run(...args).changes === 1 }),
+      }) };
+    },
+  };
+}
+
+test('optional PII becomes SQL NULL before the immutable digest and never discards adjacent fields', async () => {
+  const db = localSidecar();
+  const env = { OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true', OUTCOME_MEASUREMENT_D1: db };
+  const unsafe = [
+    '3105550100', 'creative_3105550100123', '+1 (310) 555-0100', '310%252D555%252D0100',
+    'customer@example.test', 'customer%40example.test', 'customer%2540example.test',
+    '３１０５５５０１００', '310|555|0100', '192.0.2.1',
+  ];
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args);
+  try {
+    let count = 0;
+    for (const field of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'campaign_content']) {
+      const cases = field.endsWith('_content') ? [
+        ...unsafe, 'Example Person', 'example_person', 'Example%2520Person', 'Example',
+        'first_name=Example', '310_555_0100', 'ad%00text', 'ad%ZZ', 'ad\uD800', 'ad'.repeat(129), {},
+      ] : unsafe;
+      for (const value of cases) {
+        const target = field === 'campaign_content' ? 'utm_content' : field;
+        const input = attributionInput({ source_lead_id: 'lead_redaction_' + ++count,
+          gclid: 'TEST-MiXeD-3105550100', gbraid: 'TEST-GBRAID-MiXeD', [target]: null, [field]: value });
+        const expected = await buildLeadAttributionRecord({ ...input, [field]: null });
+        const built = await buildLeadAttributionRecord(input);
+        assert.equal(built[target], null);
+        assert.equal(built.record_sha256, expected.record_sha256);
+        const result = await captureAttributionBestEffort(env, input);
+        assert.equal(result.code, 'INSERTED');
+        const row = db.sql.prepare('SELECT * FROM lead_attribution_v1 WHERE source_lead_id = ?').get(input.source_lead_id);
+        assert.deepEqual({ ...row }, { ...expected, created_at: row.created_at });
+        assert.equal((await captureAttributionBestEffort(env, { ...input, [field]: null })).code, 'IDEMPOTENT');
+      }
+    }
+    assert.equal(db.sql.prepare('SELECT count(*) n FROM lead_attribution_insert_audit_v1 WHERE has_gclid AND has_gbraid').get().n, count);
+    assert.equal(warnings.length, count);
+    for (const warning of warnings) {
+      assert.deepEqual(warning, ['[outcome-measurement] optional attribution discarded', { discardedOptionalFields: 1 }]);
+    }
+    const safe = await buildLeadAttributionRecord(attributionInput({
+      utm_campaign: 'HFLA | Search [LA]', utm_term: 'pintura de fantasía',
+      utm_content: null, campaign_content: 'creative_555010012',
+    }));
+    assert.equal(safe.utm_content, 'creative_555010012');
+    assert.equal(safe.utm_campaign, 'HFLA | Search [LA]');
+    assert.equal(safe.utm_term, 'pintura de fantasía');
+    assert(!Object.hasOwn(safe, 'campaign_content'));
+  } finally {
+    console.warn = originalWarn;
+    db.sql.close();
+  }
+});
+
+test('submitted name matches include numeric variants and joined names without suppressing ordinary short codes', async () => {
+  for (const planner of [false, true]) {
+    for (const [first, last, redact] of [['Hero', 'Example', true], ['A', 'LA', false], ['Ad', '', false], ['', '', false]]) {
+      installSuccessfulFetch();
+      const core = createDb();
+      const measurement = localSidecar();
+      const warnings = [];
+      console.warn = (...args) => warnings.push(args);
+      try {
+        const touch = {
+          utm_source: 'google', utm_medium: 'cpc', gclid: 'TEST-Click-Name',
+          utm_content: redact ? 'hero73' : 'ad_a', utm_campaign: redact ? 'la_HeroExample42' : 'la_search',
+          utm_term: redact ? 'search%255F2HERO' : 'face painter',
+        };
+        const payload = planner ? planMyPartyPayload({ firstName: first, lastName: last, ...touch,
+          ...Object.fromEntries(Object.entries(touch).flatMap(([key, value]) =>
+            [['first_' + key, value], ['submit_' + key, value]])),
+        }) : legacyLeadPayload({ first_name: first, last_name: last, ...touch });
+        const env = { AVAILABILITY_D1: core, OUTCOME_MEASUREMENT_D1: measurement,
+          OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true' };
+        const { body } = planner ? await callQuote(payload, core, env) : await callLead(payload, env);
+        assert.equal(body.persisted, true);
+        const row = measurement.sql.prepare('SELECT * FROM lead_attribution_v1').get();
+        const canonical = JSON.parse(core.sql.prepare('SELECT canonical_payload_json FROM website_intake').get().canonical_payload_json);
+        const delivered = JSON.parse(fetchCalls[0].init.body);
+        for (const key of ['gclid', 'utm_source', 'utm_medium']) assert.equal(row[key], touch[key]);
+        for (const [key, suffix] of [['utm_content', 'Content'], ['utm_campaign', 'Campaign'], ['utm_term', 'Term']]) {
+          const expected = redact ? null : touch[key];
+          assert.equal(row[key], expected);
+          assert.equal(delivered[key], expected);
+          for (const prefix of planner ? ['utm', 'firstUtm', 'submitUtm'] : ['utm']) {
+            assert.equal(canonical[prefix + suffix], expected);
+          }
+        }
+        assert.deepEqual(warnings, redact ? [['[outcome-measurement] optional attribution discarded',
+          { discardedOptionalFields: planner ? 9 : 3 }]] : []);
+      } finally {
+        console.warn = originalWarn;
+        core.sql.close();
+        measurement.sql.close();
+      }
+    }
+  }
+});
+
+test('redaction cannot bypass invalid identity, timestamp, click ID, or path checks', async () => {
+  const db = localSidecar();
+  const env = { OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true', OUTCOME_MEASUREMENT_D1: db };
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args);
+  try {
+    for (const invalid of [{ source_system: 'UNTRUSTED' }, { source_lead_id: '' }, { submitted_at: 'invalid' },
+      { gclid: 'TEST-not valid' }, { landing_page: '/3105550100/' }]) {
+      const result = await captureAttributionBestEffort(env, attributionInput({ ...invalid, utm_content: '3105550100' }));
+      assert.equal(result.code, 'INVALID_ATTRIBUTION');
+    }
+    assert.equal(db.sql.prepare('SELECT count(*) n FROM lead_attribution_v1').get().n, 0);
+    assert(!/UNTRUSTED|3105550100|TEST-not/.test(JSON.stringify(warnings)));
+  } finally {
+    console.warn = originalWarn;
+    db.sql.close();
+  }
+});
+
+test('both APIs remove suspect content before intake, legacy projection, dispatch and sidecar capture', async () => {
+  const suspect = 'ad_3105550100123';
+  const landing = '/pricing/?campaign_content=' + suspect;
+  const click = { gclid: 'TEST-MiXeD-Click', gbraid: null, wbraid: null };
+  const common = { ...click, landing_page: landing, utm_source: 'google', utm_medium: 'cpc',
+    utm_campaign: 'search_la_2026', campaign_content: suspect };
+  const stored = browserAttribution({ ...common, first_utm_content: suspect, first_landing_page: landing });
+  assert(!JSON.stringify(stored).includes(suspect));
+  assert.equal(stored.first_landing_page, '/pricing/');
+  assert.equal(stored.utm_campaign, common.utm_campaign);
+  for (const routeId of ['QUOTE_FORM', 'PACKAGES', 'HIRE_FACE_PAINTER', 'PLAN_MY_PARTY']) {
+    installSuccessfulFetch();
+    const core = createDb();
+    const measurement = localSidecar();
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    try {
+      const direct = routeId === 'QUOTE_FORM' || routeId === 'PACKAGES';
+      const planner = routeId === 'PLAN_MY_PARTY';
+      const base = direct ? legacyLeadPayload(common) : planMyPartyPayload({
+        ...common, submit_landing_page: undefined, submit_source_path: undefined, submit_gclid: undefined,
+      });
+      if (planner) Object.assign(base, {
+        first_utm_content: 'Other%20Person', first_utm_campaign: 'first_campaign',
+        submit_gclid: click.gclid, submit_landing_page: landing,
+        submit_utm_source: common.utm_source, submit_utm_medium: common.utm_medium,
+        submit_utm_campaign: common.utm_campaign, submit_campaign_content: 'unsafe%2540example.test',
+      });
+      const browser = buildOutcomeMeasurementBrowserPayload({
+        routeId, basePayload: JSON.parse(JSON.stringify(base)), selectedGoogleTouch: click,
+      });
+      assert(!JSON.stringify(browser).includes(suspect));
+      const env = { AVAILABILITY_D1: core, OUTCOME_MEASUREMENT_D1: measurement,
+        OUTCOME_MEASUREMENT_CAPTURE_ENABLED: 'true' };
+      // Raw API callers must receive the same protection as the current browser.
+      const payload = routeId === 'QUOTE_FORM' || planner ? base : browser;
+      const submit = () => direct ? callLead(payload, env) : callQuote(payload, core, env);
+      const { body } = await submit();
+      assert.equal(body.persisted, true);
+      assert.equal((await submit()).body.duplicate, true);
+      assert.equal(fetchCalls.length, 1);
+      const receipt = core.sql.prepare('SELECT canonical_payload_json FROM website_intake').get();
+      const canonical = JSON.parse(receipt.canonical_payload_json);
+      const quotes = core.sql.prepare('SELECT * FROM quote_requests').all();
+      assert.equal(canonical.utmContent, null);
+      if (planner) {
+        assert.equal(quotes[0].first_utm_campaign, 'first_campaign');
+        assert.equal(quotes[0].first_utm_content, null);
+        assert.equal(quotes[0].submit_utm_content, null);
+      }
+      const rows = measurement.sql.prepare('SELECT * FROM lead_attribution_v1').all();
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.equal(row.source_lead_id, body.leadId);
+      assert.equal(row.landing_page, '/pricing/');
+      assert.equal(row.utm_content, null);
+      for (const key of ['gclid', 'utm_source', 'utm_medium', 'utm_campaign']) assert.equal(row[key], common[key]);
+      assert.equal(row.capture_state, 'CAPTURED');
+      assert.deepEqual(warnings, [['[outcome-measurement] optional attribution discarded', {
+        discardedOptionalFields: planner ? 3 : direct ? 1 : 2,
+      }]]);
+      const copies = JSON.stringify([receipt, quotes, rows, fetchCalls[0].init.body, body, warnings]);
+      for (const marker of [suspect, 'Other%20Person', 'unsafe%2540example.test', '[redacted]']) assert(!copies.includes(marker));
+    } finally {
+      console.warn = originalWarn;
+      core.sql.close();
+      measurement.sql.close();
+    }
   }
 });
 

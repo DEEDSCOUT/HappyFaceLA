@@ -173,6 +173,7 @@ const hiddenLeadSource = leadSource || currentPath;
 
 <script>
   import { submitOutcomeMeasurementBrowserRoute } from "../../lib/outcome-measurement/browser-route.ts";
+  import { browserAttribution } from "../../lib/outcome-measurement/marketing-fields.ts";
   import { directFields } from "../../lib/forms/payload.ts";
   import { requestAttempt, submitWithTimeout } from "../../lib/forms/client.ts";
   import { validReceipt } from "../../lib/forms/receipt.ts";
@@ -281,7 +282,7 @@ const hiddenLeadSource = leadSource || currentPath;
         const params = new URLSearchParams(window.location.search);
         ATTR_KEYS.forEach((key) => {
           if (GOOGLE_CLICK_KEYS.has(key)) return;
-          const value = attributionValue(key, params.get(key));
+          const value = attributionValue(key, params.get(key) || (key === "utm_content" && params.get("campaign_content")));
           if (value) {
             out[key] = value;
           }
@@ -309,7 +310,7 @@ const hiddenLeadSource = leadSource || currentPath;
     function hydrateAttribution(form: HTMLFormElement): GoogleClickTouch | null {
       // Merge stored attribution with the current URL; the current landing URL
       // wins so first-touch ad params populate even before BaseLayout writes storage.
-      const values = { ...readAttrStore(), ...readUrlAttribution() };
+      const values = browserAttribution({ ...readAttrStore(), ...readUrlAttribution() });
       const googleTouch = selectedGoogleClickTouch();
       GOOGLE_CLICK_KEY_LIST.forEach((key) => {
         delete values[key];

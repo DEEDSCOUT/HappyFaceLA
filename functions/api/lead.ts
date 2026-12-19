@@ -8,6 +8,7 @@ import {
     captureAttributionBestEffort,
     isOutcomeMeasurementCaptureEnabled,
 } from '../../src/lib/outcome-measurement/attribution-store.ts';
+import { filterMarketingFields } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import type {
     AttributionCaptureInput,
     OutcomeMeasurementEnv,
@@ -414,6 +415,8 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         return intakeFailure(400);
     }
 
+    const filtered = filterMarketingFields(input);
+    input = filtered.fields;
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
     const normalized: LeadPayload = {
@@ -499,7 +502,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
                 sourceLeadId: leadId,
                 submittedAt,
                 ...parsedAttribution,
-            }));
+            }), { discardedOptionalFields: filtered.discarded });
             if (typeof context.waitUntil === "function") context.waitUntil(capture);
             else await capture;
         },

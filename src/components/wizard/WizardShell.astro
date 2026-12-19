@@ -132,6 +132,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     CUSTOM_PLAN_COPY,
   } from '../../lib/wizard/quote-classification.ts';
   import { submitOutcomeMeasurementBrowserRoute } from '../../lib/outcome-measurement/browser-route.ts';
+  import { browserAttribution } from '../../lib/outcome-measurement/marketing-fields.ts';
   import { validReceipt } from '../../lib/forms/receipt.ts';
   import { submitWithTimeout } from '../../lib/forms/client.ts';
 
@@ -1543,6 +1544,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     try {
       const url = new URL(location.href);
       url.hash = '';
+      url.search = '';
       return url.toString().slice(0, 512);
     } catch {
       return location.pathname || '/';
@@ -1658,7 +1660,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
     ATTRIBUTION_KEYS.forEach((key) => {
       if (GOOGLE_CLICK_KEYS.includes(key as (typeof GOOGLE_CLICK_KEYS)[number])) return;
-      const value = ap.get(key);
+      const value = ap.get(key) || (key === 'utm_content' && ap.get('campaign_content'));
       if (!value) return;
       const firstKey = `first_${key}`;
       if (!next[firstKey]) next[firstKey] = value;
@@ -1673,8 +1675,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     });
 
     if (currentGoogleTouch) writeGoogleClickTouchState(googleTouches);
-    writeStoredAttribution(next);
-    return next;
+    const sanitized = browserAttribution(next);
+    writeStoredAttribution(sanitized);
+    return sanitized;
   }
 
   function buildSubmitAttributionPayload(): Record<string, string | null> {

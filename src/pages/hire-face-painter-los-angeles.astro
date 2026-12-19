@@ -511,7 +511,8 @@ const faqs = [
         const next: Record<string, string> = {};
         ATTR_KEYS.forEach((key) => {
           if (GOOGLE_CLICK_KEYS.has(key)) return;
-          next[key] = String(params.get(key) || stored[key] || "").trim();
+          const current = params.get(key) || (key === "utm_content" && params.get("campaign_content"));
+          next[key] = String(current || stored[key] || "").trim();
         });
         const googleTouch = selectedGoogleClickTouch();
         GOOGLE_CLICK_KEY_LIST.forEach((key) => {

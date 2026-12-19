@@ -8,9 +8,9 @@ import {
   type OutcomeMeasurementD1Database,
   type OutcomeMeasurementEnv,
 } from './contracts.ts';
+import { filterMarketingFields, MARKETING_FIELD_MAX_LENGTH } from './marketing-fields.ts';
 
 const CLICK_ID_MAX_LENGTH = 2048;
-const MARKETING_FIELD_MAX_LENGTH = 256;
 const PATH_MAX_LENGTH = 512;
 const SOURCE_LEAD_ID_MAX_LENGTH = 160;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -99,22 +99,13 @@ function containsLikelyPii(value: string): boolean {
   return EMAIL_LIKE.test(value) || PHONE_LIKE.test(value);
 }
 
-function containsLikelyPiiAtAnyEncodingLayer(value: string): boolean {
-  return safetyDecodeLayers(value).some(containsLikelyPii);
-}
-
 function optionalMarketingField(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') invalid();
   const normalized = value.trim();
   if (!normalized) return null;
-  if (
-    normalized.length > MARKETING_FIELD_MAX_LENGTH
-    || CONTROL_CHARACTER.test(normalized)
-    || containsLikelyPiiAtAnyEncodingLayer(normalized)
-  ) {
-    invalid();
-  }
+  if (normalized.length > MARKETING_FIELD_MAX_LENGTH || CONTROL_CHARACTER.test(normalized)) invalid();
+  assertValidUnicode(normalized);
   return normalized;
 }
 
@@ -200,6 +191,14 @@ export async function buildLeadAttributionRecord(
   const gclid = optionalClickId(input.gclid);
   const gbraid = optionalClickId(input.gbraid);
   const wbraid = optionalClickId(input.wbraid);
+  const { fields } = filterMarketingFields({
+    utm_source: optionalMarketingField(input.utm_source),
+    utm_medium: optionalMarketingField(input.utm_medium),
+    utm_campaign: optionalMarketingField(input.utm_campaign),
+    utm_term: optionalMarketingField(input.utm_term),
+    utm_content: input.utm_content,
+    campaign_content: input.campaign_content,
+  });
   const canonical: CanonicalAttributionRecord = {
     source_system: input.source_system,
     source_lead_id: input.source_lead_id,
@@ -209,11 +208,11 @@ export async function buildLeadAttributionRecord(
     gclid,
     gbraid,
     wbraid,
-    utm_source: optionalMarketingField(input.utm_source),
-    utm_medium: optionalMarketingField(input.utm_medium),
-    utm_campaign: optionalMarketingField(input.utm_campaign),
-    utm_term: optionalMarketingField(input.utm_term),
-    utm_content: optionalMarketingField(input.utm_content),
+    utm_source: fields.utm_source ?? null,
+    utm_medium: fields.utm_medium ?? null,
+    utm_campaign: fields.utm_campaign ?? null,
+    utm_term: fields.utm_term ?? null,
+    utm_content: optionalMarketingField(fields.utm_content),
     capture_version: ATTRIBUTION_CAPTURE_VERSION,
     capture_state: captureStateForIdentifiers(gclid, gbraid, wbraid),
   };
@@ -335,7 +334,7 @@ function identifierTypes(input: AttributionCaptureInput): string[] {
 function emitSafeDiagnostic(result: MeasurementCaptureResult, input: AttributionCaptureInput): void {
   if (result.status === 'DISABLED' || result.status === 'CAPTURED') return;
   console.warn('[outcome-measurement] attribution capture is not eligible', {
-    sourceSystem: input.source_system,
+    sourceSystem: OUTCOME_MEASUREMENT_SOURCE_SYSTEMS.includes(input.source_system) ? input.source_system : 'UNKNOWN',
     status: result.status,
     errorCode: result.code,
     identifierTypes: identifierTypes(input),
@@ -345,7 +344,7 @@ function emitSafeDiagnostic(result: MeasurementCaptureResult, input: Attribution
 export async function captureAttributionBestEffort(
   env: OutcomeMeasurementEnv,
   input: AttributionCaptureInput,
-  options: { createdAt?: string } = {},
+  options: { createdAt?: string; discardedOptionalFields?: number } = {},
 ): Promise<MeasurementCaptureResult> {
   if (!isOutcomeMeasurementCaptureEnabled(env)) {
     return { status: 'DISABLED', eligible: false, code: 'FEATURE_DISABLED' };
@@ -362,8 +361,15 @@ export async function captureAttributionBestEffort(
   }
 
   try {
-    const record = await buildLeadAttributionRecord(input, options.createdAt);
+    const { fields, discarded } = filterMarketingFields(input);
+    const record = await buildLeadAttributionRecord(fields, options.createdAt);
     const persistence = await persistLeadAttributionRecord(env.OUTCOME_MEASUREMENT_D1, record);
+    // A per-insert delta is safe to sum across isolates and retries. No IDs,
+    // field values or derived tokens belong in this diagnostic.
+    const discardedOptionalFields = discarded + (options.discardedOptionalFields ?? 0);
+    if (persistence === 'INSERTED' && Number.isSafeInteger(discardedOptionalFields) && discardedOptionalFields > 0) {
+      console.warn('[outcome-measurement] optional attribution discarded', { discardedOptionalFields });
+    }
     const result: MeasurementCaptureResult = record.capture_state === 'QUARANTINED'
       ? {
           status: 'QUARANTINED',
