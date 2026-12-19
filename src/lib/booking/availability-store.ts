@@ -9,6 +9,7 @@ import type {
   D1Value,
 } from './availability-types.ts';
 import {
+  addMinutesToTime,
   generateSafeId,
   mapD1AvailabilitySlotRow,
   validateD1AvailabilitySlotRow,
@@ -52,6 +53,7 @@ export interface AvailabilityStoreLookupResult {
   response: AvailabilityLookupResponse;
   slot: AvailabilitySlot | null;
   malformedStorageRow: boolean;
+  noMatchingSlot?: true;
 }
 
 export async function findEligibleAvailabilitySlot(
@@ -66,7 +68,9 @@ export async function findEligibleAvailabilitySlot(
     };
   }
 
-  if (!request.eventDate || !request.startTime || !request.endTime) {
+  // A supplied end time cannot shorten the requested service window.
+  const durationEnd = request.startTime && addMinutesToTime(request.startTime, request.durationMinutes);
+  if (!request.eventDate || !request.startTime || !request.endTime || !durationEnd || request.endTime < durationEnd) {
     return {
       response: availabilityUnknownResponse(),
       slot: null,
@@ -81,14 +85,19 @@ export async function findEligibleAvailabilitySlot(
         `SELECT *
          FROM availability_slots
          WHERE event_date = ?
-           AND start_time = ?
-           AND service_combo_key = ?
-           AND travel_zone = ?
-         ORDER BY start_time ASC
+           AND (
+             (status IN ('blocked', 'unavailable') AND blocked_reason_code = 'date-blackout')
+             OR (service_combo_key = ? AND travel_zone = ?
+                 AND (start_time = ? OR
+                      (status IN ('blocked', 'unavailable') AND start_time < ? AND end_time > ?)))
+           )
+         ORDER BY status IN ('blocked', 'unavailable') DESC
          LIMIT 10`,
       )
-      .bind(request.eventDate, request.startTime, request.serviceComboKey, request.travelZone)
+      .bind(request.eventDate, request.serviceComboKey, request.travelZone,
+        request.startTime, request.endTime, request.startTime)
       .all<unknown>();
+    if (result.success !== true || !Array.isArray(result.results)) throw new Error('Invalid slot lookup result');
   } catch (error) {
     console.error(`[availability-store] D1 lookup failed: ${redactError(error)}`);
     return {
@@ -98,8 +107,17 @@ export async function findEligibleAvailabilitySlot(
     };
   }
 
-  const rows = Array.isArray(result.results) ? result.results : [];
-  for (const rawRow of rows) {
+  // An empty calendar is not a denial. Only a successful read can establish this.
+  if (!result.results.length) {
+    return {
+      response: availabilityUnknownResponse('We will confirm availability and staffing after quote review.'),
+      slot: null,
+      malformedStorageRow: false,
+      noMatchingSlot: true,
+    };
+  }
+
+  for (const rawRow of result.results) {
     const row = validateD1AvailabilitySlotRow(rawRow);
     if (!row.ok) {
       console.error(`[availability-store] D1 availability row failed validation: ${row.error}`);
@@ -120,16 +138,17 @@ export async function findEligibleAvailabilitySlot(
       };
     }
 
-    if (!slotMatchesRequest(mapped.value, request)) {
-      continue;
-    }
-
+    // Explicit date blackouts and scoped overlapping blocks precede open slots.
     if (mapped.value.status !== 'open') {
       return {
         response: availabilityUnavailableResponse(),
         slot: null,
         malformedStorageRow: false,
       };
+    }
+
+    if (!slotMatchesRequest(mapped.value, request)) {
+      continue;
     }
 
     if (availableCapacityUnits(mapped.value) < request.requiredCapacityUnits) {
@@ -356,6 +375,7 @@ export function slotMatchesRequest(slot: AvailabilitySlot, request: Availability
   return (
     slot.eventDate === request.eventDate &&
     slot.startTime === request.startTime &&
+    request.endTime !== null && slot.endTime >= request.endTime &&
     slot.serviceComboKey === request.serviceComboKey &&
     slot.travelZone === request.travelZone &&
     request.services.every((service) => slot.serviceIds.includes(service))

@@ -1252,7 +1252,13 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   function buildSummaryRow(label: string, value: string): HTMLElement {
     const row = document.createElement('div');
     row.className = 'wizard-summary-row';
-    row.innerHTML = `<span class="wizard-summary-label">${label}</span><span class="wizard-summary-value">${value}</span>`;
+    const labelEl = document.createElement('span');
+    labelEl.className = 'wizard-summary-label';
+    labelEl.textContent = label;
+    const valueEl = document.createElement('span');
+    valueEl.className = 'wizard-summary-value';
+    valueEl.textContent = value;
+    row.append(labelEl, valueEl);
     return row;
   }
 
@@ -1261,9 +1267,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // travel bucket, optional artist count, date/location, and the quote outcome.
   function appendPlanSummary(
     rowsEl: Element,
-    opts: { durationLabel: string; outcomeLabel: string; artistCount?: number },
+    opts: { durationLabel: string; outcomeLabel: string; artistCount?: number; unavailable?: boolean },
   ) {
-    rowsEl.innerHTML = '';
+    rowsEl.replaceChildren();
     if (answers.eventType) rowsEl.appendChild(buildSummaryRow('Event', EVENT_LABELS[answers.eventType] ?? answers.eventType));
     if (answers.services.length) rowsEl.appendChild(buildSummaryRow('Services', answers.services.map(s => SERVICE_LABELS[s] ?? s).join(', ')));
     // Show the exact count when entered; mark it "estimated" when it was a
@@ -1284,7 +1290,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       rowsEl.appendChild(buildSummaryRow('Service window', opts.durationLabel));
     }
     if (typeof opts.artistCount === 'number') rowsEl.appendChild(buildSummaryRow('Artists needed', `${opts.artistCount}`));
-    if (answers.travelMiles !== null) {
+    if (answers.travelMiles !== null && !opts.unavailable) {
       rowsEl.appendChild(buildSummaryRow('Travel', TRAVEL_BAND_LABELS[answers.travelMiles] ?? `${answers.travelMiles} miles`));
     }
     if (answers.eventDate) rowsEl.appendChild(buildSummaryRow('Date', `${answers.eventDate}${answers.eventTime ? ' at ' + formatDisplayTime(answers.eventTime) : ''}`));
@@ -1319,7 +1325,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     // away or editing an answer invalidates the entire transition instead.
     const timer = window.setTimeout(() => request.abort(), 8000);
     let stillCurrent = false;
-    let estimateAvailable = false;
+    let estimateCents: number | null = null;
+    let unavailable = false;
     try {
       const res = await fetch('/api/booking-eligibility', {
         method: 'POST',
@@ -1338,8 +1345,13 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         }),
       });
       const data = await res.json();
-      estimateAvailable = res.ok && data?.ok === true &&
-        data.availability?.status === 'confirmed' && data.availability.paymentAllowed === true;
+      if (res.ok && data?.ok === true && data.status === 'instant-book') {
+        unavailable = data.availability?.status === 'unavailable';
+        if (!unavailable && data.availability?.canEstimate === true &&
+            Number.isSafeInteger(data.pricing?.eventTotalCents)) {
+          estimateCents = data.pricing.eventTotalCents;
+        }
+      }
     } catch {
       // The customer can still request a manual availability check.
     } finally {
@@ -1351,12 +1363,12 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       }
     }
     if (!stillCurrent || currentStep !== 6) return;
-    renderRecommendation(estimateAvailable);
+    renderRecommendation(estimateCents, unavailable);
     currentStep = 7;
     showStep(7);
   }
 
-  function renderRecommendation(estimateAvailable = false) {
+  function renderRecommendation(estimateCents: number | null = null, unavailable = false) {
     const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
 
     // Compute capacity and eligibility for R8
@@ -1402,11 +1414,14 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         durationLabel: formatDurationLabel(answers.selectedDurationOption) !== 'Not selected'
           ? formatDurationLabel(answers.selectedDurationOption)
           : rec.recommendedDurationLabel,
-        outcomeLabel: CLASSIFICATION_LABELS['unavailable-no-checkout'],
+        outcomeLabel: unavailable ? 'Requested time unavailable' : CLASSIFICATION_LABELS['unavailable-no-checkout'],
+        unavailable,
       });
 
       const sellingEl = qs('#rec-selling-copy');
-      if (sellingEl) sellingEl.textContent = rec.sellingCopy;
+      if (sellingEl) sellingEl.textContent = unavailable
+        ? 'Please choose another time or request a quote to discuss alternatives.'
+        : rec.sellingCopy;
 
       const conflictEl = qs('#rec-conflict-warning');
       if (conflictEl) {
@@ -1415,18 +1430,24 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       }
 
       const panel = qs('#rec-pricing-panel');
-      if (estimateAvailable && eligibility.pricing) {
+      const price = qs('#rec-price-display');
+      const detail = qs('#rec-pricing-detail');
+      // Never price a custom window using the two-hour capacity fallback.
+      if (typeof answers.selectedDurationOption === 'number' && eligibility.pricing &&
+          eligibility.pricing.eventTotalCents === estimateCents) {
         const { eventTotalCents, pricingModel, travelFeeCents } = eligibility.pricing;
-        const price = qs('#rec-price-display');
-        const detail = qs('#rec-pricing-detail');
         if (price) price.textContent = formatCents(eventTotalCents);
         if (detail) {
-          const modelNote = pricingModel === 'fixed-package' ? 'Fixed package price' : 'Hourly rate';
-          const travelNote = travelFeeCents > 0 ? ` · Travel fee: ${formatCents(travelFeeCents)}` : '';
-          detail.textContent = `${modelNote} · ${capacity.requiredArtistCount} artist${capacity.requiredArtistCount > 1 ? 's' : ''}${travelNote}`;
+          const model = pricingModel === 'fixed-package' ? 'Fixed package' : 'Hourly service';
+          const artists = capacity.requiredArtistCount;
+          const travel = answers.travelMiles === null ? 'Travel to be confirmed'
+            : travelFeeCents > 0 ? `${formatCents(travelFeeCents)} travel` : 'Travel included';
+          detail.textContent = `${model} ${formatCents(eventTotalCents - travelFeeCents)} · ${artists} artist${artists > 1 ? 's' : ''} · ${travel}`;
         }
         show(panel);
       } else {
+        if (price) price.textContent = '';
+        if (detail) detail.textContent = '';
         hide(panel);
       }
     } else {

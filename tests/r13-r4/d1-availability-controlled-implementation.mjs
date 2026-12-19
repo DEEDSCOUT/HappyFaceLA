@@ -219,13 +219,15 @@ class FakeStatement {
       return { success: true, results: slot ? [structuredClone(slot)] : [] };
     }
     if (normalized.includes('from availability_slots') && normalized.includes('where event_date = ?')) {
-      const [eventDate, startTime, serviceComboKey, travelZone] = this.values;
+      const [eventDate, serviceComboKey, travelZone, startTime, endTime] = this.values;
+      const blocked = (slot) => ['blocked', 'unavailable'].includes(slot.status);
       const results = [...this.db.slots.values()]
         .filter((slot) =>
           slot.event_date === eventDate &&
-          slot.start_time === startTime &&
-          slot.service_combo_key === serviceComboKey &&
-          slot.travel_zone === travelZone)
+          ((blocked(slot) && slot.blocked_reason_code === 'date-blackout') ||
+           (slot.service_combo_key === serviceComboKey && slot.travel_zone === travelZone &&
+            (slot.start_time === startTime || (blocked(slot) && slot.start_time < endTime && slot.end_time > startTime)))))
+        .sort((a, b) => Number(blocked(b)) - Number(blocked(a)))
         .map((slot) => structuredClone(slot));
       return { success: true, results };
     }

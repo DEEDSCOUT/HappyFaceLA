@@ -15,6 +15,7 @@ const port = 4372;
 const host = '127.0.0.1:' + port;
 const origin = 'http://'+host;
 const db = createDb();
+db.sql.exec(await readFile(new URL('../migrations/d1/0001_d1_availability_source.sql', import.meta.url), 'utf8'));
 const env = Object.freeze({ AVAILABILITY_D1:db });
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'";
 const handlers = new Map([['/api/lead',direct],['/api/quote-request',quote],['/api/create-checkout-session',checkout]]);
@@ -42,7 +43,7 @@ const server = createServer(async (req,res) => {
       }
       const request=new Request(url,{method:'POST', headers:{origin,'content-type':req.headers['content-type']||'','sec-fetch-site':'same-origin'}, body:Buffer.concat(chunks)});
       const response=url.pathname==='/api/booking-eligibility'?
-        await eligibility({request,env:{}}):
+        await eligibility({request,env}):
         await handlers.get(url.pathname)({request,env});
       res.setHeader('content-type',response.headers.get('content-type')||'application/json');
       res.writeHead(response.status);

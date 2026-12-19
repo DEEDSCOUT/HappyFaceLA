@@ -1,6 +1,6 @@
 // POST /api/booking-eligibility — PUBLIC-BOOKING-R13-R4
 // Server-side eligibility, pricing, and D1 availability assessment.
-// Price displayed is an estimate only; checkout recalculates authoritatively.
+// Estimates do not reserve a slot or enable Checkout.
 
 import { calculateCapacity, resolveKidsCount } from '../../src/lib/booking/capacity-engine.ts';
 import { assessEligibility } from '../../src/lib/booking/eligibility.ts';
@@ -60,12 +60,14 @@ export const onRequestPost = async (context: { request: Request; env: Env }): Pr
     capacityResult: capacity,
   });
 
-  const availability = result.status === 'instant-book'
-    ? (await findEligibleAvailabilitySlot(context.env.AVAILABILITY_D1, {
+  const lookup = result.status === 'instant-book'
+    ? await findEligibleAvailabilitySlot(context.env.AVAILABILITY_D1, {
         ...parsed.value,
         requiredCapacityUnits: capacity.requiredArtistCount,
-      })).response
-    : paymentDeniedUnknown();
+      })
+    : null;
+  const availability = lookup?.response ?? paymentDeniedUnknown();
+  const canEstimate = availability.status === 'confirmed' || lookup?.noMatchingSlot === true;
 
   return json({
     ok: true,
@@ -75,7 +77,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }): Pr
       requiredArtistCount: capacity.requiredArtistCount,
       serviceWindowMinutes: capacity.serviceWindowMinutes,
     },
-    pricing: result.pricing
+    pricing: canEstimate && result.pricing
       ? {
           eventTotalCents: result.pricing.eventTotalCents,
           retainerCents: result.pricing.retainerCents,
@@ -85,6 +87,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }): Pr
       : null,
     availability: {
       status: availability.status,
+      canEstimate,
       paymentAllowed: result.status === 'instant-book' && availability.paymentAllowed,
       message: availability.customerMessage,
       ...(availability.safeSlotId ? { safeSlotId: availability.safeSlotId } : {}),
