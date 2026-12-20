@@ -1,6 +1,7 @@
 import type { D1Database } from '../booking/availability-types.ts';
 import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
 import { makeCandidate } from './intake-effects.ts';
+import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
 import {
   validateLeadNotificationPayload,
   type CanonicalPlanMyPartyLead,
@@ -11,6 +12,9 @@ export type IntakeEnv = {
   AVAILABILITY_D1?: D1Database;
   PHASE2A_DISPATCH_ENABLED?: string;
   MAKE_WEBHOOK_API_KEY?: string;
+  MAKE_CALLBACK_API_KEY?: string;
+  MAKE_CALLBACK_PROOF_KEY?: string;
+  HFLA_INTAKE_MAINTENANCE?: string;
   QUOTE_REQUEST_MAKE_WEBHOOK_URL?: string;
   QUOTE_REQUEST_MAKE_SHARED_SECRET?: string;
 };
@@ -78,15 +82,16 @@ async function signature(secret: string, body: string): Promise<string> {
   return Array.from(new Uint8Array(signed), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function dispatchOnce(env: IntakeEnv, candidate: Record<string, unknown>):
+async function dispatchOnce(env: IntakeEnv, candidate: Record<string, unknown>, proofs: DispatchProofs):
 Promise<[Dispatch, DeliveryCode]> {
+  if (proofs === null) return ['failed', 'configuration'];
   let target: URL;
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'x-lead-source': candidate.source_endpoint === 'lead-adapter'
       ? 'happyfacesla-cloudflare-pages' : 'happyfacesla-plan-my-party',
   };
-  const body = JSON.stringify(candidate);
+  const body = JSON.stringify(proofs ? { ...candidate, ...proofs } : candidate);
   try {
     target = new URL(env.QUOTE_REQUEST_MAKE_WEBHOOK_URL ?? '');
     if (target.protocol !== 'https:' || target.username || target.password) return ['failed', 'configuration'];
@@ -145,6 +150,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
   }
   const id = canonical.leadId;
   const enabled = env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true';
+  let proofs: DispatchProofs;
   try {
     const hash = await fingerprint(input);
     const keyed = typeof clientKey === 'string' && clientKey.length > 0;
@@ -167,6 +173,10 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // A single SQLite write arbitrates simultaneous submissions. The INSERT
     // trigger creates every effect and any legacy projection atomically. Only
     // the writer that received RETURNING may invoke the initial transport.
+    // This non-secret marker excludes receipts predating callback support.
+    // Neither the key nor the delivery capabilities belong in storage.
+    if (enabled) proofs = await dispatchProofs(env, id, {received_at: canonical.createdAt, request_fingerprint: hash});
+    const stored = proofs ? { ...canonical, callbackVersion: 1 } : canonical;
     const inserted = await db.prepare(
       "INSERT INTO website_intake (website_lead_id, route, source_page, received_at, " +
       "idempotency_key, key_kind, request_fingerprint, canonical_payload_json, dispatch_state, dispatch_updated_at) " +
@@ -176,7 +186,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?) ") +
       "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
     ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
-      hash, JSON.stringify(canonical), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
+      hash, JSON.stringify(stored), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
       ...(permit ? [permit.expires] : [keyed ? 1 : 0, hash, cutoff])).first<Receipt>();
 
     if (!inserted) {
@@ -201,7 +211,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
 
   try { if (!input.canary) await input.onStored?.(); } catch { /* Attribution is independent of the receipt. */ }
   if (enabled) {
-    const [state, reason] = await dispatchOnce(env, candidate);
+    const [state, reason] = await dispatchOnce(env, candidate, proofs);
     try {
       await db.prepare(
         "UPDATE website_intake SET dispatch_state=?, dispatch_updated_at=?, dispatch_failure_code=? " +

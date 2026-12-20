@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import { onRequest as lead } from '../../functions/api/lead.ts';
 import { onRequest as quote } from '../../functions/api/quote-request.ts';
+import { onRequest as confirm } from '../../functions/api/intake/confirm-effect.ts';
 import { reconcileEffect, retryEffect } from '../../src/lib/quote-request/intake.ts';
 
 const migration = readFileSync(new URL('../../migrations/d1/0007_phase2a_intake.sql', import.meta.url), 'utf8');
@@ -40,14 +41,14 @@ async function migrate(db) {
   }
 }
 
-async function post(handler, db, payload) {
+async function post(handler, db, payload, dispatch = {}) {
   const path = handler === lead ? '/api/lead' : '/api/quote-request';
   const request = new Request('https://fixture.invalid' + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID() },
     body: JSON.stringify(payload),
   });
-  const env = { AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'false' };
+  const env = { AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'false', ...dispatch };
   const response = await handler({ request, env });
   return { status: response.status, body: await response.json() };
 }
@@ -65,7 +66,7 @@ async function totals(db) {
 test('local D1 intake migration and Pages handlers', async t => {
   const mf = new Miniflare({
     host: '127.0.0.1', port: 0, cf: false, d1Persist: 'memory:',
-    d1Databases: ['LOCAL_LEAD', 'LOCAL_QUOTE', 'LOCAL_LEGACY', 'LOCAL_ABORT', 'LOCAL_CONTENT', 'LOCAL_NATIVE'],
+    d1Databases: ['LOCAL_LEAD', 'LOCAL_QUOTE', 'LOCAL_LEGACY', 'LOCAL_ABORT', 'LOCAL_CONTENT', 'LOCAL_NATIVE', 'LOCAL_CALLBACK'],
     modules: true, script: 'export default { fetch() { return new Response(null, {status: 403}); } };',
     outboundService: () => { throw new Error('Worker network disabled'); },
   });
@@ -215,4 +216,51 @@ test('local D1 intake migration and Pages handlers', async t => {
     assert.deepEqual(await totals(db), [2, 6, 1, 0]);
   });
   assert.equal(blocked.mock.callCount(), 0);
+
+  await t.test('inline Sheets before transport ACK, then Gmail and identical replays commit one proof each', async () => {
+    const db = await mf.getD1Database('LOCAL_CALLBACK');
+    await migrate(db);
+    const env = { AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'native',
+      MAKE_CALLBACK_API_KEY: crypto.randomUUID(), MAKE_CALLBACK_PROOF_KEY: crypto.randomUUID(), MAKE_WEBHOOK_API_KEY: crypto.randomUUID(),
+      QUOTE_REQUEST_MAKE_WEBHOOK_URL: new URL('/' + crypto.randomUUID(),
+        'https://' + ['hook','us1','make','com'].join('.')).href };
+    const flags = () => db.prepare(
+      'SELECT owner_notification_sent, sheet_written, crm_posted FROM quote_requests',
+    ).first();
+    const send = async body => {
+      const request = new Request('https://happyfacesla.com/api/intake/confirm-effect', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'X-HFLA-Callback-Key': env.MAKE_CALLBACK_API_KEY },
+        body: JSON.stringify(body),
+      });
+      return (await confirm({ request, env })).status;
+    };
+    let owner;
+    let sheet;
+    let beforeAck;
+    blocked.mock.mockImplementation(async (_, options) => {
+      const item = JSON.parse(options.body);
+      const id = item.website_lead_id;
+      owner = { website_lead_id: id, effect: 'ownerNotificationSent', provider: 'gmail',
+        proof: item.owner_callback_proof, evidence_sha256: 'a'.repeat(64) };
+      sheet = { website_lead_id: id, effect: 'sheetWritten', provider: 'sheets',
+        proof: item.sheet_callback_proof, evidence_sha256: 'b'.repeat(64) };
+      beforeAck = [await send(sheet), (await db.prepare('SELECT dispatch_state FROM website_intake').first()).dispatch_state,
+        Object.values(await flags())];
+      return new Response(null, { status: 200 });
+    });
+    const fixture = keyed(planner);
+    const receipt = await post(quote, db, fixture, env);
+    assert.equal(receipt.status, 200);
+    assert.deepEqual(beforeAck, [204, 'dispatching', [0,1,0]]);
+    assert.equal((await db.prepare('SELECT dispatch_state FROM website_intake').first()).dispatch_state, 'accepted');
+    const partial = await post(quote, db, fixture, env);
+    assert.ok(partial.body.duplicate && partial.body.sheetWritten && !partial.body.ownerNotificationSent);
+    assert.deepEqual(await Promise.all([send(owner), send(owner), send(sheet)]), [204,204,204]);
+    assert.equal(await send({ ...owner, evidence_sha256: 'c'.repeat(64) }), 409);
+    assert.deepEqual(Object.values(await flags()), [1,1,0]);
+    assert.deepEqual(await totals(db), [1,3,1,2]);
+    const complete = await post(quote, db, fixture, env);
+    assert.ok(complete.body.duplicate && complete.body.ownerNotificationSent && complete.body.sheetWritten && !complete.body.crmPosted);
+    assert.equal(blocked.mock.callCount(), 1);
+  });
 });
