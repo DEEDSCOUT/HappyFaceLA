@@ -96,15 +96,15 @@ test('concurrent authenticated attempts create one receipt, one dispatch, no cap
 test('callback authority expires at the active signer boundary, including at D1 commit and on replay',async t=>{
   const db=createDb(), random=()=>randomBytes(32).toString('hex');
   t.after(()=>db.sql.close());
-  const env={AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
+  const env={...verification.bindings,AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
     OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',PHASE2A_DISPATCH_ENABLED:'native',MAKE_WEBHOOK_API_KEY:random(),
     MAKE_CALLBACK_API_KEY:random(),MAKE_CALLBACK_PROOF_KEY:random(),
     QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://'+['hook','make','com'].join('.')+'/offline-'+run};
   const sent=[];
-  t.mock.method(globalThis,'fetch',async(_,init)=>{
+  t.mock.method(globalThis,'fetch',verification.provider(async(_,init)=>{
     sent.push(JSON.parse(init.body));
     return new Response(null,{status:204});
-  });
+  }));
   const normal={HFLA_INTAKE_MAINTENANCE:'0',CANARY_BYPASS_SECRET:undefined};
   // A public submission with the exact same marker has no signed run permit.
   assert.equal((await lead({request:makeReq(url,{}),env:{...env,...normal}})).status,200);
