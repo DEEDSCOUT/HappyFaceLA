@@ -14,9 +14,33 @@ const deny = () => Response.json(
   { status: 503, headers: { 'Cache-Control': 'no-store' } },
 );
 
+// The edge may stream a bounded body without Content-Length. Check the actual
+// length and reject overflow even if the client supplies a smaller header.
+async function readSignedBody(request: Request) {
+  const stated = request.headers.get('content-length');
+  if (stated !== null && (!/^[0-9]{1,4}$/.test(stated) || Number(stated) > 4096)) return;
+  const reader = request.body?.getReader();
+  if (!reader) return;
+  const buffer = new Uint8Array(4096);
+  let offset = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    if (chunk.value.byteLength > buffer.length - offset) {
+      await reader.cancel();
+      return;
+    }
+    buffer.set(chunk.value, offset);
+    offset += chunk.value.byteLength;
+  }
+  if (offset < 2 || (stated !== null && offset !== Number(stated))) return;
+  return buffer.slice(0, offset);
+}
+
 async function authorize(request: Request, env: object, mode: unknown) {
   if ((mode !== 'pages-only' && mode !== 'canary') || request.url !== endpoint ||
-      request.headers.has('content-encoding') || request.headers.has('transfer-encoding')) return;
+      request.headers.has('content-encoding') ||
+      (request.headers.has('transfer-encoding') && request.headers.has('content-length'))) return;
   const auth = /^v1\.(probe|submit)\.(\d{10})\.([a-f0-9]{64})$/.exec(request.headers.get(proof) ?? '');
   if (!auth) return;
   const credential = Reflect.get(env, 'CANARY_BYPASS_SECRET');
@@ -40,10 +64,8 @@ async function authorize(request: Request, env: object, mode: unknown) {
   if (mode !== 'canary' || Reflect.get(env, 'OUTCOME_MEASUREMENT_CAPTURE_ENABLED') !== 'false' ||
       Reflect.get(env, 'PHASE2A_DISPATCH_ENABLED') !== 'native' ||
       request.headers.get('content-type') !== 'application/json') return;
-  const size = Number(request.headers.get('content-length'));
-  if (!Number.isSafeInteger(size) || size < 2 || size > 4096) return;
-  const data = await request.arrayBuffer();
-  if (data.byteLength !== size || hex(await crypto.subtle.digest('SHA-256', data)) !== bodyHash) return;
+  const data = await readSignedBody(request);
+  if (!data || hex(await crypto.subtle.digest('SHA-256', data)) !== bodyHash) return;
   const input = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(data));
   if (input.source_page !== '/contact/' || input.first_name !== 'Test' || input.last_name !== 'Canary' ||
       input.message !== 'TEST-CANARY ' + run + ' DO NOT QUOTE DO NOT BOOK' ||
