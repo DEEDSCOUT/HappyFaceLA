@@ -85,7 +85,12 @@ export function scanOutcomeMeasurementSecurity({
       ) {
         finding('non_fixture_phone_literal', file, lineNumber);
       }
-      if (ANALYTICS_MARKERS.some((marker) => line.toLowerCase().includes(marker.toLowerCase()))) {
+      // In a static Pages CSP the two existing GA4 origins are permissions.
+      // Exempt only those exact source tokens, never script text, paths or IDs.
+      const analyticsLine = file === 'public/_headers' && /^ +Content-Security-Policy: /.test(line)
+        ? line.replace(/ https:\/\/(?:www\.google(?:tagmanager)\.com|\*\.google-(?:analytics)\.com)(?= |;|$)/g, '')
+        : line;
+      if (ANALYTICS_MARKERS.some((marker) => analyticsLine.toLowerCase().includes(marker.toLowerCase()))) {
         finding('unauthorized_analytics_addition', file, lineNumber);
       }
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { turnstileFixture } from './turnstile-fixture.mjs';
+const verification = turnstileFixture('www.happyfacesla.com');
 import assert from 'node:assert/strict';
 
 import { onRequest as handleLead } from '../../functions/api/lead.ts';
@@ -58,14 +60,14 @@ function test(name, fn) {
 
 function resetFetch() {
   fetchCalls = [];
-  globalThis.fetch = async (url, init = {}) => {
+  globalThis.fetch = verification.provider(async (url, init = {}) => {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
     fetchCalls.push({ url: String(url), init, body });
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  };
+  });
 }
 
 function jsonRequest(path, payload) {
@@ -76,12 +78,13 @@ function jsonRequest(path, payload) {
       'user-agent': 'lead-validation-test',
       'cf-ray': 'test-ray',
     },
-    body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    body: typeof payload === 'string' ? payload : JSON.stringify({ ...payload, ...verification.proof(path) }),
   });
 }
 
 function quoteEnv(db = new MockD1()) {
   return {
+    ...verification.bindings,
     AVAILABILITY_D1: db,
     PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -98,6 +101,7 @@ async function callLead(payload) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
+      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',

@@ -493,6 +493,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         consentAcknowledgement: [true, "true", "on", "yes", "1"].includes(normalized.consent_to_contact ?? false),
     };
     return persistIntake(env, {
+        url: new URL(request.url),
         route: "/api/lead",
         raw: input,
         clientKey: input.quoteRequestIdempotencyKey,

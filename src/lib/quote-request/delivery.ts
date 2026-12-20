@@ -753,6 +753,7 @@ export async function handleQuoteRequest(
     travelBand: getTravelBand(body.travelMiles),
   };
   return persistIntake(env, {
+    url: new URL(request.url),
     route: '/api/quote-request',
     raw,
     clientKey: raw.quoteRequestIdempotencyKey,

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { turnstileFixture } from './turnstile-fixture.mjs';
+const verification = turnstileFixture('www.happyfacesla.com');
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -45,13 +47,13 @@ function test(name, fn) {
 
 function installSuccessfulFetch() {
   fetchCalls = [];
-  globalThis.fetch = async (url, init = {}) => {
+  globalThis.fetch = verification.provider(async (url, init = {}) => {
     fetchCalls.push({ url: String(url), init });
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  };
+  });
 }
 
 function jsonRequest(path, payload, additionalHeaders = {}) {
@@ -65,7 +67,7 @@ function jsonRequest(path, payload, additionalHeaders = {}) {
       'user-agent': 'outcome-measurement-slice1-test',
       ...additionalHeaders,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, ...verification.proof(path) }),
   });
 }
 
@@ -174,6 +176,7 @@ async function callLead(payload, env = {}, execution = {}) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
+      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -218,6 +221,7 @@ function planMyPartyPayload(overrides = {}) {
 
 async function callQuote(payload, coreDb, measurementEnv = {}, execution) {
   const response = await handleQuoteRequest(jsonRequest('/api/quote-request', payload), {
+    ...verification.bindings,
     AVAILABILITY_D1: coreDb,
     PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -235,6 +239,7 @@ async function exercisePresentBindingFailure(stage) {
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: rawClickId })),
     env: {
+      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -849,6 +854,7 @@ test('generic lead handler invokes Cloudflare waitUntil with its context receive
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: 'TEST-GCLID-BOUND-CONTEXT' })),
     env: {
+      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -1025,6 +1031,7 @@ test('Plan My Party wrapper delivers after a present sidecar binding rejects its
       submit_gbraid: rawClickId,
     })),
     env: {
+      ...verification.bindings,
       AVAILABILITY_D1: coreDb,
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -1129,6 +1136,7 @@ test('Cloudflare Pages wrapper preserves the waitUntil receiver for every sideca
     const context = {
       request: jsonRequest('/api/quote-request', planMyPartyPayload(scenario.payload)),
       env: {
+        ...verification.bindings,
         AVAILABILITY_D1: coreDb,
         PHASE2A_DISPATCH_ENABLED: 'true',
         QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -1287,10 +1295,14 @@ test('security scanner executes against itself and fails on an injected secret',
 
   const syntheticSecret = ['sk', 'live', 'ABCDEFGHIJKLMN'].join('_');
   const injected = scanOutcomeMeasurementSecurity({
-    additionalSources: { 'synthetic-injected-secret.fixture': `const token = '${syntheticSecret}';` },
+    additionalSources: {
+      'synthetic-injected-secret.fixture': `const token = '${syntheticSecret}';`,
+      'public/_headers': "  Content-Security-Policy: script-src https://www.google" + "tagmanager.com/extra",
+    },
   });
   assert.equal(injected.ok, false);
   assert(injected.findings.some((finding) => finding.rule === 'stripe_live_secret'));
+  assert(injected.findings.some((finding) => finding.rule === 'unauthorized_analytics_addition'));
   assert(!JSON.stringify(injected).includes(syntheticSecret));
 });
 

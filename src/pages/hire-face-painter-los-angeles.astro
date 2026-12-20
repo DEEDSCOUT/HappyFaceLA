@@ -1,4 +1,5 @@
 ---
+import Turnstile from "../components/conversion/Turnstile.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { business } from "../data/business";
 import { packages } from "../data/packages";
@@ -296,6 +297,7 @@ const faqs = [
           text, or email about my event request.
         </p>
 
+        <Turnstile />
         <button
           type="submit"
           class="mt-5 w-full rounded-xl bg-orange-500 px-6 py-3 text-base font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
@@ -401,6 +403,7 @@ const faqs = [
     import { submitOutcomeMeasurementBrowserRoute } from "../lib/outcome-measurement/browser-route.ts";
     import { hireFields } from "../lib/forms/payload.ts";
     import { requestAttempt, submitWithTimeout } from "../lib/forms/client.ts";
+    import { verificationFailed, verifyForm } from "../lib/forms/turnstile.ts";
     import { validReceipt } from "../lib/forms/receipt.ts";
 
     (() => {
@@ -562,17 +565,20 @@ const faqs = [
         }
 
         try {
+          const token = await verifyForm(form);
+          if (!token) return;
           const payload = { ...hireFields(new FormData(form)), ...readAttribution() };
           const googleTouchState = readGoogleClickTouchState();
           const googleTouch = selectedGoogleClickTouch();
           const { response } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "HIRE_FACE_PAINTER",
-            basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload) },
+            basePayload: { ...payload, "cf-turnstile-response": token, quoteRequestIdempotencyKey: await attempt.key(payload) },
             fetchImpl: submitWithTimeout,
             selectedGoogleTouch: googleTouch,
             firstGoogleTouch: googleTouchState.first,
           });
           const result = await response.json().catch(() => ({ ok: false }));
+          if (result?.code === "verification_required") return verificationFailed(form);
           if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
           attempt.complete();
           if (result.duplicate !== true) {

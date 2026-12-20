@@ -1,3 +1,6 @@
+---
+import Turnstile from "../../conversion/Turnstile.astro";
+---
 <!-- Step 8: Contact / Quote Request. Managed by WizardShell client-side script. -->
 <div class="wizard-step" data-wizard-step="8">
   <h2 class="text-2xl font-bold text-slate-900">Almost there — let's get your quote request in.</h2>
@@ -100,6 +103,7 @@
       availability and sends confirmation.
     </div>
 
+    <Turnstile />
     <button
       id="btn-submit-quote"
       type="submit"

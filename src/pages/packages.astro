@@ -1,4 +1,5 @@
 ---
+import Turnstile from "../components/conversion/Turnstile.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import FAQAccordion from "../components/content/FAQAccordion.astro";
@@ -271,6 +272,7 @@ const transparencyCopy =
         I agree to be contacted about my event request by phone, SMS, and email.
       </label>
 
+      <Turnstile />
       <button type="submit" data-submit-button class="mt-5 rounded-lg bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600">
         Check Availability
       </button>
@@ -310,6 +312,7 @@ const transparencyCopy =
     import { browserAttribution } from "../lib/outcome-measurement/marketing-fields.ts";
     import { directFields } from "../lib/forms/payload.ts";
     import { requestAttempt, submitWithTimeout } from "../lib/forms/client.ts";
+    import { verificationFailed, verifyForm } from "../lib/forms/turnstile.ts";
     import { validReceipt } from "../lib/forms/receipt.ts";
 
     (() => {
@@ -527,14 +530,17 @@ const transparencyCopy =
 
           try {
             const googleTouch = hydrateAttribution(form);
+            const token = await verifyForm(form);
+            if (!token) return;
             const payload = directFields(new FormData(form));
             const { response, payload: submittedPayload } = await submitOutcomeMeasurementBrowserRoute({
               routeId: "PACKAGES",
-              basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload) },
+              basePayload: { ...payload, "cf-turnstile-response": token, quoteRequestIdempotencyKey: await attempt.key(payload) },
               fetchImpl: submitWithTimeout,
               selectedGoogleTouch: googleTouch,
             });
             const result = await response.json().catch(() => ({ ok: false }));
+            if (result?.code === "verification_required") return verificationFailed(form);
             if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
             attempt.complete();
             if (result.duplicate !== true) {

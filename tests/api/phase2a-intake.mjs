@@ -1,4 +1,6 @@
 // Synthetic SQLite fixtures only. No application credentials or external calls.
+import { turnstileFixture } from './turnstile-fixture.mjs';
+const verification = turnstileFixture('fixture.invalid');
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,13 +19,13 @@ const origin = 'https://fixture.invalid';
 
 function setup(t, enabled = false) {
   const db = createDb();
-  const env = { QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: String(enabled),
+  const env = { ...verification.bindings, QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: String(enabled),
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://receiver.invalid' };
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async (_target, options) => {
+  t.mock.method(globalThis, 'fetch', verification.provider(async (_target, options) => {
     calls.push(JSON.parse(options.body));
     return new Response('Accepted');
-  });
+  }));
   t.after(() => db.sql.close());
   return { db, env, calls };
 }
@@ -32,7 +34,7 @@ async function post(handler, env, body) {
   const path = handler === lead ? '/api/lead' : '/api/quote-request';
   const request = new Request(origin + path, { method: 'POST',
     headers: { 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID() },
-    body: JSON.stringify(body) });
+    body: JSON.stringify({ ...body, ...verification.proof(path) }) });
   const response = await handler({ request, env });
   return { status: response.status, ...await response.json() };
 }
@@ -58,12 +60,12 @@ for (const [route, handler, base] of [['lead', lead, direct], ['quote', quote, w
     env.QUOTE_REQUEST_MAKE_SHARED_SECRET = crypto.randomUUID();
     if (handler === lead) env.PHASE2A_DISPATCH_ENABLED = 'native';
     const observed = [];
-    globalThis.fetch.mock.mockImplementation(async (url, options) => {
+    globalThis.fetch.mock.mockImplementation(verification.provider(async (url, options) => {
       const h = new Headers(options.headers);
       observed.push([url === env.QUOTE_REQUEST_MAKE_WEBHOOK_URL, options.redirect,
         h.get('x-make-apikey') === credential, h.has('x-signature-sha256'), options.body.includes(credential)]);
       return new Response(null, { status: 403 });
-    });
+    }));
     const payload = { ...base, quoteRequestIdempotencyKey: key() };
     const first = await post(handler, env, payload);
     const again = await post(handler, env, payload);
@@ -110,11 +112,11 @@ for (const [route, handler, base] of [['lead', lead, direct], ['quote', quote, w
   test(route + ' preserves signed or unsigned legacy delivery only before cutover', async t => {
     const { env } = setup(t, true);
     const observed = [];
-    globalThis.fetch.mock.mockImplementation(async (_, options) => {
+    globalThis.fetch.mock.mockImplementation(verification.provider(async (_, options) => {
       const h = new Headers(options.headers);
       observed.push([h.has('x-make-apikey'), /^[0-9a-f]{64}$/.test(h.get('x-signature-sha256') ?? '')]);
       return new Response(null, { status: 200 });
-    });
+    }));
     await post(handler, env, { ...base, quoteRequestIdempotencyKey: key() });
     await post(handler, { ...env, QUOTE_REQUEST_MAKE_SHARED_SECRET: crypto.randomUUID() },
       { ...base, quoteRequestIdempotencyKey: key() });
@@ -180,11 +182,11 @@ test('transport uncertainty never confirms effects or authorizes blind replay', 
   const { env, db } = setup(t, true);
   for (const [status, expected] of [[503, 'failed'], [null, 'unknown']]) {
     let sends = 0;
-    globalThis.fetch.mock.mockImplementation(async () => {
+    globalThis.fetch.mock.mockImplementation(verification.provider(async () => {
       sends++;
       if (!status) throw new Error('mock timeout');
       return new Response('', { status });
-    });
+    }));
     const body = { ...wizard, quoteRequestIdempotencyKey: key() };
     const initial = await post(quote, env, body);
     const duplicate = await post(quote, env, body);
@@ -205,7 +207,7 @@ test('no-key native Hire retries and direct-form retries preserve one receipt pe
     } : { ...direct, consent_to_contact: 'true', last_name: 'Fixture', event_date: '2030-05-01',
       event_city: 'Fixture', event_start_time: '09:00', event_type: 'birthday', estimated_guest_count: '10' };
     for (let i = 0; i < 2; i++) {
-      const body = new URLSearchParams({ ...fields, email, phone: ['202', '555', '01', '08'].join('') });
+      const body = new URLSearchParams({ ...fields, ...verification.proof(path), email, phone: ['202', '555', '01', '08'].join('') });
       const request = new Request(origin + path, { method: 'POST', headers: { origin }, body });
       const result = await handler({ request, env });
       assert.equal(result.status, 200);

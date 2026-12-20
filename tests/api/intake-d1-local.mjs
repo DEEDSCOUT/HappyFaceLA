@@ -1,5 +1,7 @@
 // Node 25: node --test tests/api/intake-d1-local.mjs
 // Direct Pages handlers in Node, backed by Miniflare's disposable local D1 engine.
+import { turnstileFixture } from './turnstile-fixture.mjs';
+const verification = turnstileFixture('fixture.invalid');
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -46,9 +48,9 @@ async function post(handler, db, payload, dispatch = {}) {
   const request = new Request('https://fixture.invalid' + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID() },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, ...verification.proof(path) }),
   });
-  const env = { AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'false', ...dispatch };
+  const env = { ...verification.bindings, AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'false', ...dispatch };
   const response = await handler({ request, env });
   return { status: response.status, body: await response.json() };
 }
@@ -71,7 +73,8 @@ test('local D1 intake migration and Pages handlers', async t => {
     outboundService: () => { throw new Error('Worker network disabled'); },
   });
   t.after(() => mf.dispose());
-  const blocked = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Network disabled'); });
+  const blocked = t.mock.fn(async () => { throw new Error('Network disabled'); });
+  t.mock.method(globalThis, 'fetch', verification.provider(blocked));
 
   for (const [name, handler, input] of [['LEAD', lead, direct], ['QUOTE', quote, planner]]) {
     await t.test(name + ' commits once under concurrency, detects conflicts and survives reapplication', async () => {
@@ -243,9 +246,9 @@ test('local D1 intake migration and Pages handlers', async t => {
     for (const [handler, path, fields] of cases) {
       for (const sender of ['https://unrelated.invalid', origin, origin]) {
         const request = new Request(origin + path, {
-          method: 'POST', headers: { origin: sender }, body: new URLSearchParams({ ...fields, email, phone }),
+          method: 'POST', headers: { origin: sender }, body: new URLSearchParams({ ...fields, ...verification.proof(path), email, phone }),
         });
-        const response = await handler({ request, env: { AVAILABILITY_D1: db } });
+        const response = await handler({ request, env: { ...verification.bindings, AVAILABILITY_D1: db } });
         assert.equal(response.status, sender === origin ? 200 : 403);
         assert.match(response.headers.get('content-type'), /^text\/html/);
         assert.equal(response.headers.get('cache-control'), 'no-store');

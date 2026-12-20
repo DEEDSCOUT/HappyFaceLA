@@ -19,6 +19,15 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
 ORIGIN = "https://forms.invalid"
+WIDGET = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+MOCK = """window.turnstile = {
+  render(element, options) {
+    if (element.closest('[inert]') || options.appearance !== 'interaction-only') throw Error('unusable');
+    setTimeout(() => options.callback(options.action + '.synthetic-token'), 1);
+    return 'mock';
+  },
+  remove() {}
+};"""
 PLAN, HIRE = "/plan-my-party/", "/hire-face-painter-los-angeles/"
 LEAD, QUOTE, ESTIMATE = "/api/lead", "/api/quote-request", "/api/booking-eligibility"
 PAGES = (
@@ -81,6 +90,9 @@ async def exercise(browser, source, mode):
     if mode not in ("pending", "resume", "slow"):
         release.set()
     posts, violations, held = [], [], []
+    widgets = []
+    csp = next(line.split(": ", 1)[1] for line in (DIST / "_headers").read_text().splitlines()
+               if line.strip().startswith("Content-Security-Policy:"))
 
     def check_url(url):
         decoded = unquote_plus(url).lower()
@@ -91,6 +103,11 @@ async def exercise(browser, source, mode):
         req = route.request
         url = urlsplit(req.url)
         check_url(req.url)
+        if req.url == WIDGET and req.method == "GET":
+            widgets.append(True)
+            if mode == "blocked" and len(widgets) == 1:
+                return await route.abort()
+            return await route.fulfill(content_type="application/javascript", body=MOCK)
         if req.url != ORIGIN + url.path:
             if req.is_navigation_request() or req.method != "GET" or req.url.startswith(ORIGIN + "/api/"):
                 violations.append("unexpected destination or query")
@@ -108,7 +125,7 @@ async def exercise(browser, source, mode):
                     await release.wait()
                     if mode == "pending":
                         return await route.abort()
-                return await route.fulfill(path=file)
+                return await route.fulfill(path=file, headers={"Content-Security-Policy": csp})
             return await route.abort()
         if req.method != "POST" or url.path not in expected:
             violations.append("unexpected method or endpoint")
@@ -130,7 +147,7 @@ async def exercise(browser, source, mode):
         except Exception:
             violations.append("handler did not confirm receipt")
             return await route.abort()
-        return await route.fulfill(status=200, content_type=reply["contentType"], body=reply["text"])
+        return await route.fulfill(status=reply["status"], content_type=reply["contentType"], body=reply["text"])
 
     await context.route("**/*", intercept)
     await context.route_web_socket("**/*", lambda socket: socket.close())
@@ -184,15 +201,21 @@ async def exercise(browser, source, mode):
             assert await page.locator("#hfla-wizard").is_hidden(), "planner replaced fallback"
         if mode in ("pending", "resume", "slow"):
             assert held, "delay did not intercept scripts"
+        assert not widgets, "widget fetched before valid submit"
         await form.locator('button[type="submit"]').tap()
+        if mode == "blocked":
+            await form.locator('[data-turnstile-status]:has-text("Verification failed")').wait_for()
+            assert not posts and await form.locator('[name="email"]').input_value() == EMAIL
+            await form.locator('button[type="submit"]').tap()
         if native:
-            await page.get_by_role("heading", name="Request received", exact=True).wait_for()
+            await page.get_by_role("heading", name="Verification required", exact=True).wait_for()
         else:
             await page.locator(
                 "[data-form-success]:visible, [data-hire-face-painter-success]:visible, #wizard-confirm-reference:visible"
             ).wait_for()
         assert page.url == ORIGIN + (endpoint if native else source), "unexpected final URL"
         assert posts == expected, "unexpected POST count or order"
+        assert len(widgets) == (0 if native else 2 if mode == "blocked" else 1)
         assert not violations, violations[0] if violations else ""
     except Exception as exc:
         # Playwright exceptions can contain the entered values or a complete URL.
@@ -219,9 +242,10 @@ async def main():
                 print(f"PASS {mode} on all nine routes", flush=True)
             for mode in ("slow", "resume"):
                 await exercise(browser, PLAN, mode)
+            await exercise(browser, "/contact/", "blocked")
         finally:
             await browser.close()
-    print("PASS 29 isolated submissions, no field URLs, zero initial planner CLS, Checkout 503")
+    print("PASS 30 isolated submissions, verified retry, native denial, no field URLs, zero initial planner CLS, Checkout 503")
 
 
 if __name__ == "__main__":

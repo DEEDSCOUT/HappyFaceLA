@@ -1,3 +1,5 @@
+import { turnstileFixture } from './turnstile-fixture.mjs';
+const verification = turnstileFixture('happyfacesla.com');
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { readFileSync } from 'node:fs';
@@ -49,7 +51,7 @@ for (const [status, callbacks] of [[204,false],[302,false],[204,true]]) test(cal
   const url='https://happyfacesla.com/api/lead';
   const run=randomBytes(12).toString('hex'), key=randomBytes(32);
   const now=Math.floor(Date.now()/1000), end=now+180;
-  const input={source_page:'/contact/',first_name:'Test',last_name:'Canary',
+  const input={...verification.proof('/api/lead'),source_page:'/contact/',first_name:'Test',last_name:'Canary',
     email:['test','example.invalid'].join('@'),phone:['202','555','0135'].join(''),
     event_date:'2099-12-12',event_city:'Los Angeles',event_start_time:'15:00',event_type:'Other',
     estimated_guest_count:'10',services_requested:['Face Painting'],
@@ -64,11 +66,14 @@ for (const [status, callbacks] of [[204,false],[302,false],[204,true]]) test(cal
   const callbackKey=randomBytes(32).toString('hex'), proofKey=randomBytes(32).toString('hex');
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,
     compatibilityDate:'2025-01-01',d1Databases:['AVAILABILITY_D1','OUTCOME_MEASUREMENT_D1'],d1Persist:false,
-    bindings:{HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',
+    bindings:{...verification.bindings,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',
       ...(callbacks && {MAKE_CALLBACK_API_KEY:callbackKey,MAKE_CALLBACK_PROOF_KEY:proofKey}),
       PHASE2A_DISPATCH_ENABLED:'native',MAKE_WEBHOOK_API_KEY:randomBytes(24).toString('hex'),
       QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://'+['hook','make','com'].join('.')+'/fixture-'+run},
     outboundService:async request=>{
+      if(new URL(request.url).hostname==='challenges.cloudflare.com'){
+        return verification.provider()(request.url, {body:await request.text()});
+      }
       sent++;
       assert.equal(new URL(request.url).hostname,['hook','make','com'].join('.'));
       assert.equal(request.method,'POST');

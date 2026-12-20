@@ -155,6 +155,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   import { browserAttribution } from '../../lib/outcome-measurement/marketing-fields.ts';
   import { validReceipt } from '../../lib/forms/receipt.ts';
   import { submitWithTimeout } from '../../lib/forms/client.ts';
+  import { verificationFailed, verifyForm } from '../../lib/forms/turnstile.ts';
 
   // ── Types (inline for bundler compatibility) ──────────────────
   type EventType = 'birthday-party'|'school-event'|'corporate-family-day'|'festival-community'|'other';
@@ -1763,9 +1764,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (back) back.disabled = true;
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending your request…'; }
     if (status) status.textContent = 'Sending your request…';
-    quoteForm.setAttribute('aria-busy', 'true');
-    quoteForm.inert = true;
     try {
+      const token = await verifyForm(quoteForm);
+      if (!token) return;
+      quoteForm.setAttribute('aria-busy', 'true');
+      quoteForm.inert = true;
       // Build payload — NO internal fields, NO Stripe credentials
       const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
       const attributionPayload = buildSubmitAttributionPayload();
@@ -1814,11 +1817,16 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       const { response: res } = await submitOutcomeMeasurementBrowserRoute({
         routeId: 'PLAN_MY_PARTY',
         fetchImpl: submitWithTimeout,
-        basePayload: payload,
+        basePayload: { ...payload, 'cf-turnstile-response': token },
         selectedGoogleTouch: googleTouchState.latest,
         firstGoogleTouch: googleTouchState.first,
       });
       const data: unknown = await res.json();
+      if ((data as {code?: string} | null)?.code === 'verification_required') {
+        quoteForm.inert = false;
+        quoteForm.removeAttribute('aria-busy');
+        return verificationFailed(quoteForm);
+      }
       if (res.status !== 200 || res.redirected || !validReceipt(data)) {
         throw new Error('Submission failed');
       }

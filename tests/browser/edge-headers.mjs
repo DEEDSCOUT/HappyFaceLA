@@ -1,0 +1,41 @@
+// After npm run build. Independently check executable text in the final HTML.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+test('compiled policy covers every inline script and all ten intake forms', () => {
+  const headers = readFileSync('dist/_headers', 'utf8').replaceAll('\r', '');
+  const policy = headers.match(/^  Content-Security-Policy: (.+)$/m)[1];
+  const scripts = policy.match(/script-src ([^;]+)/)[1];
+  assert.doesNotMatch(scripts, /unsafe-|\*|data:|blob:/);
+  assert.match(scripts, /https:\/\/challenges.cloudflare.com/);
+  assert.match(policy, /frame-src https:\/\/challenges.cloudflare.com/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /form-action 'self'/);
+  assert.match(headers, /Strict-Transport-Security: max-age=300\n/);
+  assert.match(headers, /Cache-Control: public, max-age=0, must-revalidate\n/);
+  assert.match(headers, /\/_astro\/\*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable/);
+  assert(headers.split('\n').every(line => line.length <= 2000));
+  const hashes = new Set();
+  let pages = 0, forms = 0;
+  for (const file of readdirSync('dist', { recursive: true }).filter(path => path.endsWith('.html'))) {
+    const html = readFileSync(join('dist', file), 'utf8').replace(/\r\n?/g, '\n');
+    for (const [, attrs, code] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      if (/\bsrc=|application\/ld\+json/i.test(attrs)) continue;
+      hashes.add("'sha256-" + createHash('sha256').update(code).digest('base64') + "'");
+    }
+    const intake = [...html.matchAll(/<form\b[^>]*action="\/api\/(?:lead|quote-request)"[^>]*>.*?<\/form>/gs)];
+    if (intake.length) pages++;
+    for (const [form] of intake) {
+      assert.match(form, /method="post"/);
+      assert.match(form, /data-turnstile-widget/);
+      assert.match(form, /data-turnstile-status/);
+      assert.match(form, /<noscript>/);
+      forms++;
+    }
+  }
+  assert.deepEqual([pages, forms], [9, 10]);
+  assert.deepEqual(new Set(scripts.split(' ').filter(word => word.startsWith("'sha256-"))), hashes);
+});
