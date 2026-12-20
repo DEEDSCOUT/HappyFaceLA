@@ -2,6 +2,8 @@
 // infrastructure or schedule are installed by the local rehearsal.
 type Reader = {prepare(q: string): {bind(...args: string[]): {first(): Promise<Record<string, number> | null>}}};
 type Alert = { fetch(request: Request): Promise<Response> };
+// crmPosted is external_manual. Never infer completion or mutate its D1 row.
+export const crmPosted = 'external_manual';
 export type MonitorEnv = {
   INTAKE: Reader;
   ALERT_OWNER?: Alert;
@@ -37,10 +39,15 @@ export async function assess(env: MonitorEnv, now: number) {
           AND dispatch_updated_at BETWEEN ? AND ?) AS transport_errors,
       (SELECT count(*) FROM website_intake WHERE dispatch_state IN ('disabled','dispatching','unknown','failed')
           AND dispatch_updated_at <= ?) AS transport_stalled,
-      (SELECT count(*) FROM website_intake_effects WHERE state='failed') AS failed_effects,
-      (SELECT count(*) FROM website_intake_effects WHERE state IN ('pending','retrying')
-          AND updated_at <= ?) AS overdue_effects,
-      (SELECT count(*) FROM website_intake_effects WHERE state='failed' AND attempt_count >= 3) AS dead_letters
+      (SELECT count(*) FROM website_intake_effects
+          WHERE effect IN ('owner','sheet') AND state='failed') AS failed_effects,
+      (SELECT count(*) FROM website_intake_effects AS e
+          JOIN website_intake AS i USING (website_lead_id)
+          WHERE e.effect IN ('owner','sheet') AND e.state IN ('pending','retrying') AND e.updated_at <= ?
+          AND (e.state='retrying' OR e.version>0 OR json_extract(i.canonical_payload_json,'$.callbackVersion')=1)
+      ) AS overdue_effects,
+      (SELECT count(*) FROM website_intake_effects
+          WHERE effect IN ('owner','sheet') AND state='failed' AND attempt_count >= 3) AS dead_letters
   `).bind(since(quiet),since(0),since(windowMinutes),since(0),since(age),since(age)).first();
   if (!counts || Object.keys(counts).length !== 6 ||
     !Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('storage metrics');

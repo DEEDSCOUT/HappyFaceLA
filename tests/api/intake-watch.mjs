@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createDb} from '../../scripts/phase2a-db.mjs';
-import watch,{check} from '../../workers/intake-watch.ts';
+import watch,{check,crmPosted} from '../../workers/intake-watch.ts';
 const db=createDb();
 const now=Date.parse('2026-12-18T12:00:00Z');
 const at=new Date(now).toISOString();
@@ -21,6 +21,15 @@ request_fingerprint,canonical_payload_json,dispatch_state,dispatch_updated_at)
 VALUES ('mock-unique','/api/lead','/contact/',?,'mock-key','client','fixture','{"leadId":"mock-unique"}','accepted',?)`).run(at,at);
 assert.deepEqual((await check(env,now)).reasons,[]);
 assert.equal(messages.length,1);
+assert.equal(crmPosted,'external_manual');
+const later=now+61*60000;
+health={lastOkMs:later,errors:0};
+// Untouched legacy pending rows carry no callback promise.
+assert.deepEqual((await check(env,later)).reasons,[]);
+db.sql.exec("UPDATE website_intake SET canonical_payload_json=json_set(canonical_payload_json,'$.callbackVersion',1)");
+const late=await check(env,later);
+assert.deepEqual(late.reasons,['effects_need_review']);
+assert.equal(late.counts.overdue_effects,2);
 health={lastOkMs:now-31*60000,errors:3};
 assert.deepEqual((await check(env,now)).reasons,['intake_error_spike','health_silent']);
 health={lastOkMs:now,errors:0};
@@ -29,10 +38,17 @@ assert.deepEqual((await check({...env,ERROR_THRESHOLD:'1'},now)).reasons,['trans
 db.sql.exec("UPDATE website_intake_effects SET state='failed',attempt_count=3,evidence_ref='test-absent' WHERE effect='owner'");
 const overdue=await check({...env,HEALTH:undefined},now+61*60000);
 assert.deepEqual(overdue.reasons,['transport_stalled','effects_need_review','dead_letters','health_unavailable']);
-assert.equal(overdue.counts.overdue_effects,2);
+assert.equal(overdue.counts.overdue_effects,1);
+db.sql.exec("UPDATE website_intake SET dispatch_state='accepted'");
+db.sql.exec("UPDATE website_intake_effects SET state='confirmed',evidence_ref='ok-'||effect WHERE effect IN ('owner','sheet')");
+health={lastOkMs:later,errors:0};
+assert.deepEqual((await check(env,later)).reasons,[]);
+assert.equal(db.sql.prepare("SELECT state FROM website_intake_effects WHERE effect='crm'").get().state,'pending');
+db.sql.exec("UPDATE website_intake SET dispatch_state='unknown'");
+assert.deepEqual((await check(env,later)).reasons,['transport_stalled']);
 assert.equal((await check({...env,INTAKE:null},now)).reasons[0],'monitor_query_or_config_failed');
 assert.equal((await check({...env,ERROR_THRESHOLD:'0'},now)).reasons[0],'monitor_query_or_config_failed');
-await assert.rejects(check({...env,ALERT_OWNER:undefined},now),/missing owner/);
-await assert.rejects(check({...env,ALERT_OWNER:{fetch:async()=>new Response(null,{status:503})}},now),/not accepted/);
+await assert.rejects(check({...env,ALERT_OWNER:undefined},later),/missing owner/);
+await assert.rejects(check({...env,ALERT_OWNER:{fetch:async()=>new Response(null,{status:503})}},later),/not accepted/);
 db.sql.close();
 console.log('PASS monitor silence, healthy, errors, missing heartbeat, transport, stale effects, dead letters, invalid inputs and alert failures');

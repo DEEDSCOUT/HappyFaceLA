@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { onRequest as lead } from '../../functions/api/lead.ts';
 import { onRequest as quote } from '../../functions/api/quote-request.ts';
+import { onRequest as confirm } from '../../functions/api/intake/confirm-effect.ts';
 import { createDb } from '../../scripts/phase2a-db.mjs';
 
 const url='https://happyfacesla.com/api/lead';
@@ -88,4 +89,74 @@ test('concurrent authenticated attempts create one receipt, one dispatch, no cap
   assert.ok(![auth,key.toString('hex'),native].some(s=>JSON.stringify(row).includes(s)));
   delete env.CANARY_BYPASS_SECRET;
   assert.equal((await submit()).status,503);
+});
+
+test('callback authority expires at the active signer boundary, including at D1 commit and on replay',async t=>{
+  const db=createDb(), random=()=>randomBytes(32).toString('hex');
+  t.after(()=>db.sql.close());
+  const env={AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
+    OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',PHASE2A_DISPATCH_ENABLED:'native',MAKE_WEBHOOK_API_KEY:random(),
+    MAKE_CALLBACK_API_KEY:random(),MAKE_CALLBACK_PROOF_KEY:random(),
+    QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://'+['hook','make','com'].join('.')+'/offline-'+run};
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    sent.push(JSON.parse(init.body));
+    return new Response(null,{status:204});
+  });
+  const normal={HFLA_INTAKE_MAINTENANCE:'0',CANARY_BYPASS_SECRET:undefined};
+  // A public submission with the exact same marker has no signed run permit.
+  assert.equal((await lead({request:makeReq(url,{}),env:{...env,...normal}})).status,200);
+  assert.equal((await lead({request:makeReq(),env})).status,200);
+  const bodies=sent.map(item=>({website_lead_id:item.website_lead_id,effect:'sheetWritten',provider:'sheets',
+    proof:item.sheet_callback_proof,evidence_sha256:random()}));
+  assert.equal(bodies.length,2);
+  const post=async(delta={},body=bodies[1])=>(await confirm({env:{...env,...delta},
+    request:new Request('https://happyfacesla.com/api/intake/confirm-effect',{method:'POST',body:JSON.stringify(body),
+      headers:{'content-type':'application/json','X-HFLA-Callback-Key':env.MAKE_CALLBACK_API_KEY}})})).status;
+  const count=()=>db.sql.prepare('SELECT count(*) n FROM website_intake_evidence').get().n;
+  const rotated=secret.replace(key.toString('hex'),random());
+  const changedRun=secret.replace(run,randomBytes(12).toString('hex'));
+  const invalid=async()=>{
+    for(const delta of [
+      {HFLA_INTAKE_MAINTENANCE:'pages-only'},{HFLA_INTAKE_MAINTENANCE:'closed'},
+      {OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'true'},{OUTCOME_MEASUREMENT_CAPTURE_ENABLED:undefined},
+      {MAKE_CALLBACK_API_KEY:undefined},{MAKE_CALLBACK_PROOF_KEY:undefined},{PHASE2A_DISPATCH_ENABLED:'true'},
+      {MAKE_WEBHOOK_API_KEY:undefined},{MAKE_CALLBACK_PROOF_KEY:key.toString('hex')},
+      {CANARY_BYPASS_SECRET:undefined},{CANARY_BYPASS_SECRET:'invalid'},
+      {CANARY_BYPASS_SECRET:secret.replace(String(end),String(now+8000))},
+    ]) assert.equal(await post(delta),503);
+    for (const replacement of [rotated,changedRun,secret.replace(sha(data),random())]) {
+      assert.equal(await post({CANARY_BYPASS_SECRET:replacement}),409);
+    }
+    assert.equal(await post(normal),409);
+    assert.equal(await post({},bodies[0]),409);
+    const clock=t.mock.method(Date,'now',()=>end*1000);
+    try { assert.equal(await post(),503); } finally { clock.mock.restore(); }
+    // D1 time crosses the end between the initial SELECT and conditional write.
+    let reads=0;
+    db.sql.function('unixepoch',()=>reads++===0?now:end);
+    assert.equal(await post(),409);
+    assert.ok(reads>=2);
+    db.sql.function('unixepoch',()=>now);
+  };
+  await invalid();
+  for(const change of [
+    "route='/api/quote-request'","source_page='/other/'","key_kind='client'","idempotency_key='content_other'",
+    "canonical_payload_json=json_set(canonical_payload_json,'$.sourcePage','/other/')",
+    "canonical_payload_json=json_set(canonical_payload_json,'$.isInternalTest',1)",
+    "canonical_payload_json=json_set(canonical_payload_json,'$.message','unrelated')",
+  ]) {
+    db.sql.exec('SAVEPOINT fixture');
+    db.sql.prepare("UPDATE website_intake SET "+change+" WHERE website_lead_id=?").run(bodies[1].website_lead_id);
+    try { assert.equal(await post(),409); } finally { db.sql.exec('ROLLBACK TO fixture; RELEASE fixture'); }
+  }
+  assert.equal(count(),0);
+  assert.equal(await post(),204);
+  await invalid();
+  assert.equal(count(),1);
+  assert.equal(await post(),204);
+  assert.equal(count(),1);
+  assert.equal(await post(normal,bodies[0]),204);
+  assert.equal(count(),2);
+  assert.equal(sent.length,2);
 });
