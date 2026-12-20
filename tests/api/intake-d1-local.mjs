@@ -66,7 +66,7 @@ async function totals(db) {
 test('local D1 intake migration and Pages handlers', async t => {
   const mf = new Miniflare({
     host: '127.0.0.1', port: 0, cf: false, d1Persist: 'memory:',
-    d1Databases: ['LOCAL_LEAD', 'LOCAL_QUOTE', 'LOCAL_LEGACY', 'LOCAL_ABORT', 'LOCAL_CONTENT', 'LOCAL_NATIVE', 'LOCAL_CALLBACK'],
+    d1Databases: ['LOCAL_LEAD', 'LOCAL_QUOTE', 'LOCAL_LEGACY', 'LOCAL_ABORT', 'LOCAL_CONTENT', 'LOCAL_NATIVE', 'LOCAL_CALLBACK', 'LOCAL_PROJECTION'],
     modules: true, script: 'export default { fetch() { return new Response(null, {status: 403}); } };',
     outboundService: () => { throw new Error('Worker network disabled'); },
   });
@@ -116,6 +116,46 @@ test('local D1 intake migration and Pages handlers', async t => {
       }
     });
   }
+
+  await t.test('0008 repairs only the quote projection and survives atomic rollback and retry', async () => {
+    const db = await mf.getD1Database('LOCAL_PROJECTION');
+    const [legacy] = statements(migration);
+    await db.prepare(legacy.replace('idempotency_key TEXT NOT NULL UNIQUE',
+      "$& CHECK (idempotency_key GLOB 'qrq_*')")).run();
+    await migrate(db);
+    const getTrigger = () => db.prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='website_intake_project_quote'",
+    ).first('sql');
+    const prior = await getTrigger();
+    const fix = readFileSync(new URL('../../migrations/d1/0008_quote_projection_key.sql', import.meta.url), 'utf8');
+    const [drop, create] = statements(fix);
+    assert.equal(statements(fix).length, 2);
+    assert.equal(create, prior.replace('NEW.idempotency_key,', "'qrq_' || NEW.idempotency_key,") + ';');
+    const emailOnly = { ...planner, preferredContactMethod: 'email', phone: null };
+    const withKey = keyed(emailOnly);
+    for (const input of [withKey, emailOnly]) assert.equal((await post(quote, db, input)).status, 503);
+    assert.deepEqual(await totals(db), [0, 0, 0, 0]);
+    assert.equal((await post(lead, db, direct)).status, 200);
+    const replace = sql => db.batch([db.prepare(drop), db.prepare(sql)]);
+    await assert.rejects(replace('SELECT * FROM missing_fixture_table'));
+    assert.equal(await getTrigger(), prior);
+    await replace(create);
+    for (const input of [withKey, emailOnly]) {
+      const pair = await Promise.all([post(quote, db, input), post(quote, db, input)]);
+      assert.deepEqual(pair.map(r => r.status), [200, 200]);
+      assert.equal(pair[0].body.leadId, pair[1].body.leadId);
+      assert.equal(pair.filter(r => r.body.duplicate).length, 1);
+    }
+    assert.equal((await post(lead, db, { ...direct,
+      quoteRequestIdempotencyKey: withKey.quoteRequestIdempotencyKey })).status, 409);
+    assert.deepEqual(await totals(db), [3, 9, 2, 0]);
+    assert.equal((await db.prepare('PRAGMA foreign_key_check').all()).results.length, 0);
+    await replace(prior);
+    assert.equal(await getTrigger(), prior);
+    await replace(create);
+    assert.equal((await post(quote, db, withKey)).body.duplicate, true);
+    assert.deepEqual(await totals(db), [3, 9, 2, 0]);
+  });
 
   await t.test('an existing compatible quote survives migration and its legacy key cannot be reused', async () => {
     const db = await mf.getD1Database('LOCAL_LEGACY');
