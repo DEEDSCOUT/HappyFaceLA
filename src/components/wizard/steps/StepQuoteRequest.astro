@@ -5,7 +5,7 @@ import Turnstile from "../../conversion/Turnstile.astro";
 <div class="wizard-step" data-wizard-step="8">
   <h2 class="text-2xl font-bold text-slate-900">Almost there — let's get your quote request in.</h2>
   <p class="mt-2 text-slate-600">
-    Enter your contact details. No payment is due — we'll review your request and send your official quote.
+    Tell us how to reach you with your custom quote.
   </p>
 
   <form id="wizard-quote-form" method="post" action="/api/quote-request" novalidate class="mt-5 flex flex-col gap-4">
@@ -92,15 +92,10 @@ import Turnstile from "../../conversion/Turnstile.astro";
     <!-- Honeypot — hidden from real users -->
     <input type="text" name="honeypot" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true" />
 
-    <!-- Payment boundary notices -->
+    <!-- Quote request only -->
     <div class="wizard-notice mt-2">
-      <strong>No payment is required at this stage.</strong> We'll confirm availability, then send your
-      official quote.
-    </div>
-    <div class="wizard-notice mt-1">
-      <strong>Your date is not reserved yet.</strong> If offered after quote review, a 20% Availability
-      Hold authorizes the retainer. Your booking is not confirmed until Happy Faces LA confirms artist
-      availability and sends confirmation.
+      <strong>Your date is not reserved yet.</strong> We'll check availability and send your custom
+      quote using your preferred contact method.
     </div>
 
     <Turnstile />

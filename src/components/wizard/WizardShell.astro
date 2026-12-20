@@ -93,11 +93,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       </li>
       <li class="flex items-start gap-2">
         <span class="text-orange-500 font-bold mt-0.5" aria-hidden="true">•</span>
-        <span>No payment is due until you approve your quote.</span>
-      </li>
-      <li class="flex items-start gap-2">
-        <span class="text-orange-500 font-bold mt-0.5" aria-hidden="true">•</span>
-        <span>If offered after quote review, a <strong>20% Availability Hold</strong> authorizes the retainer. Happy Faces LA confirms artist availability and sends confirmation before the booking is final.</span>
+        <span>We'll send your custom quote using your preferred contact method.</span>
       </li>
     </ul>
     <p id="wizard-confirm-email" class="mt-4 text-sm text-slate-600"></p>
@@ -1909,7 +1905,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       if (nameEl) {
         nameEl.textContent =
           `Thank you, ${answers.firstName}! Your party plan request was received. ` +
-          `Happy Faces LA will review it and follow up about availability and your official quote.`;
+          `We'll review your event details and check availability.`;
       }
       const referenceEl = qs('#wizard-confirm-reference');
       if (referenceEl) {
