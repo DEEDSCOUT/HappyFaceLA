@@ -8,6 +8,8 @@ export const SOCCER = "/soccer-fan-face-painting-los-angeles/";
 export const PACKAGES = "/packages/";
 export const LEAD_PAGES = new Set([
   "/contact/", "/pricing/", "/kids-birthday-party-entertainment-los-angeles/", SOCCER, PACKAGES,
+  "/corporate-event-face-painting-los-angeles/", "/school-festival-face-painting-los-angeles/",
+  "/plan-my-party/", // The standard form remains usable before the planner initializes.
 ]);
 
 export function directFields(data: Fields): Record<string, unknown> {
