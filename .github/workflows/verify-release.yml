@@ -38,6 +38,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify intake on fresh and legacy D1 schemas
+        run: node --experimental-strip-types --test tests/api/intake-d1-local.mjs tests/api/phase2a-intake.mjs tests/api/p0-email-only.mjs
+
       - name: Owner baseline guard
         run: npm run guard:owner-baseline
 
