@@ -58,8 +58,15 @@ const eventTypeOptions = [
       <p id="testimonial-error-msg">Something went wrong. Please try again in a moment.</p>
     </div>
 
+    <p id="testimonial-loading" role="status" class="text-sm text-slate-700">
+      This form needs JavaScript. If it stays unavailable, enable JavaScript and reload the page.
+      Nothing has been sent.
+    </p>
     <form
       id="testimonial-form"
+      method="post"
+      action="/api/testimonial"
+      inert
       novalidate
       class="mt-6 space-y-6"
       data-testimonial-form
@@ -261,6 +268,7 @@ const eventTypeOptions = [
       <button
         type="submit"
         id="testimonial-submit-btn"
+        disabled
         class="w-full rounded-xl bg-pink-500 px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-600 focus:outline-none focus:ring-2 focus:ring-pink-400 focus:ring-offset-2 disabled:opacity-60"
       >
         Submit My Experience
@@ -361,7 +369,7 @@ const eventTypeOptions = [
     submitBtn.textContent = "Sending…";
 
     try {
-      var res = await fetch("/api/testimonial", {
+      var res = await fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
@@ -395,5 +403,10 @@ const eventTypeOptions = [
       submitBtn.textContent = "Submit My Experience";
     }
   });
+
+  // The endpoint accepts only JSON. Enable interaction once native submission is intercepted.
+  form.removeAttribute("inert");
+  submitBtn.disabled = false;
+  document.getElementById("testimonial-loading").hidden = true;
 })();
 </script>
