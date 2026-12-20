@@ -17,3 +17,45 @@ body {
 a {
     text-underline-offset: 3px;
 }
+
+/* Keep anchor targets and native validation focus clear of the sticky header. */
+:is(#quote, #availability, #availability-form, #designs),
+:is(#quote, #availability, #availability-form, #planner-quick-quote, #hfla-wizard)
+    :is(input, select, textarea, button, [role="alert"]) {
+    scroll-margin-block: 9rem 6rem;
+}
+
+:is(#quote, #availability, #availability-form, #planner-quick-quote, #hfla-wizard)
+    :is(input, select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+    font-size: 1rem;
+}
+
+:is(#quote, #availability, #availability-form, #planner-quick-quote, #hfla-wizard)
+    :is(input, select, textarea):is(:user-invalid, [aria-invalid="true"]) {
+    border-color: #be123c;
+    outline: 2px solid #be123c;
+    outline-offset: 2px;
+}
+
+:is(#quote, #availability, #availability-form, #planner-quick-quote, #hfla-wizard)
+    :is([type="submit"], #btn-next, .wizard-step7-cta),
+main a[href="#quote"] {
+    background-color: #c2410c;
+}
+
+:is(#quote, #availability, #availability-form, #planner-quick-quote, #hfla-wizard)
+    :is([type="submit"], #btn-next, .wizard-step7-cta):hover,
+main a[href="#quote"]:hover {
+    background-color: #9a3412;
+}
+
+[data-sticky-actions] {
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Make room for the keyboard while entering a request. */
+body:has(:is(#quote, #availability, #availability-form) :focus) [data-sticky-actions] {
+    display: none;
+}

@@ -1,6 +1,7 @@
 ---
 import Turnstile from "../components/conversion/Turnstile.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
+import ResponsivePhoto from "../components/content/ResponsivePhoto.astro";
 import { business } from "../data/business";
 import { packages } from "../data/packages";
 import { faqJsonLd, localBusinessJsonLd, serviceJsonLd } from "../utils/schema";
@@ -63,30 +64,33 @@ const faqs = [
             No payment required to request availability.
           </p>
 
-          <div class="mt-6 flex flex-wrap gap-3">
+          <div class="mt-6 flex flex-wrap items-center gap-3">
             <a
-              class="inline-flex items-center justify-center rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2"
-              href={`tel:${business.phone}`}
-              data-track-event="phone_click"
-            >
-              Call/Text {business.displayPhone}
-            </a>
-            <a
-              class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-900 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
+              class="inline-flex items-center justify-center rounded-xl bg-orange-700 px-4 py-3 text-sm font-bold text-white hover:bg-orange-800"
               href="#availability-form"
             >
               Check Availability
             </a>
             <a
-              class="inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-800 hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2"
+              class="px-2 py-3 text-sm font-bold text-slate-900 underline"
+              href={`tel:${business.phone}`}
+              data-track-event="phone_click"
+            >
+              Call
+            </a>
+            <a
+              class="px-2 py-3 text-sm font-bold text-emerald-800 underline"
               href={`sms:${business.phone}`}
               data-track-event="sms_click"
             >
-              Text {business.displayPhone}
+              Text
             </a>
           </div>
 
-          <div class="mt-6 rounded-lg border-2 border-orange-200 bg-orange-50 p-5 shadow-sm">
+        </div>
+
+        <div class="order-last lg:order-none lg:col-start-1">
+          <div class="rounded-lg border-2 border-orange-200 bg-orange-50 p-5 shadow-sm">
             <h2 class="text-xl font-bold leading-tight text-slate-950">
               Want the easiest way to get the right party quote?
             </h2>
@@ -129,15 +133,14 @@ const faqs = [
           </dl>
         </div>
 
-        <div class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <img
+        <div class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-start">
+          <ResponsivePhoto
+            hero
             src="/images/services/happy-faces-la-face-painting-service.webp"
-            width="1400"
-            height="2489"
+            widths={[384, 520, 768, 1040]}
+            sizes="(min-width: 1152px) 517px, (min-width: 1024px) 45vw, calc(100vw - 32px)"
             alt="Happy Faces LA face painting at a birthday party in Los Angeles"
             class="aspect-[4/3] w-full object-cover"
-            loading="eager"
-            decoding="async"
           />
           <div class="p-5">
             <h2 class="text-lg font-bold text-slate-950">Face painting availability request</h2>
@@ -274,7 +277,7 @@ const faqs = [
         </div>
 
         <label class="mt-4 block text-sm font-semibold text-slate-700">
-          Notes
+          Notes (optional)
           <textarea
             name="notes"
             rows="4"
@@ -330,18 +333,16 @@ const faqs = [
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
           {[
-            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp", height: 1365 },
-            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp", height: 1820 },
-            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp", height: 1821 },
-          ].map(({ src, height }, index) => (
-            <img
+            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp",
+            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp",
+            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp",
+          ].map((src, index) => (
+            <ResponsivePhoto
               src={src}
-              width="1024"
-              height={height}
+              widths={[192, 320, 384, 640, 768, 1024]}
+              sizes="(min-width: 1024px) 182px, (min-width: 640px) 31vw, calc(100vw - 32px)"
               alt={`Happy Faces LA face painting lookbook example ${index + 1}`}
               class="aspect-square w-full rounded-lg border border-slate-200 object-cover"
-              loading="lazy"
-              decoding="async"
             />
           ))}
         </div>

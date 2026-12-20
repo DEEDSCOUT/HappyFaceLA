@@ -1,6 +1,7 @@
 ---
 import Turnstile from "../components/conversion/Turnstile.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
+import ResponsivePhoto from "../components/content/ResponsivePhoto.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import FAQAccordion from "../components/content/FAQAccordion.astro";
 import { galleryItems } from "../data/gallery";
@@ -111,31 +112,30 @@ const transparencyCopy =
   />
 
   <section class="relative isolate overflow-hidden bg-slate-950 text-white">
-    <img
+    <ResponsivePhoto
+      hero
       src="/images/gallery/face-painting/happy-faces-la-face-painting-birthday-party-los-angeles-01.webp"
       alt="Butterfly face painting by Happy Faces LA at a kids birthday party in Los Angeles"
       class="absolute inset-0 -z-20 h-full w-full object-cover object-top"
-      width="1400"
-      height="1400"
-      loading="eager"
-      decoding="async"
+      widths={[480, 768, 1024, 1400]}
+      sizes="100vw"
     />
     <div class="absolute inset-0 -z-10 bg-slate-950/68"></div>
-    <div class="mx-auto grid min-h-[560px] w-full max-w-6xl content-center px-4 py-16 md:min-h-[620px]">
+    <div class="mx-auto grid min-h-[480px] w-full max-w-6xl content-center px-4 py-10 md:min-h-[560px]">
       <div class="max-w-3xl">
         <p class="text-sm font-semibold uppercase tracking-wider text-cyan-100">Los Angeles party packages</p>
-        <h1 class="mt-4 text-4xl font-extrabold leading-tight md:text-6xl">
+        <h1 class="mt-4 text-balance text-3xl font-extrabold leading-tight sm:text-4xl lg:text-5xl">
           Face Painting & Balloon Twisting Packages in Los Angeles
         </h1>
-        <p class="mt-5 max-w-2xl text-lg leading-relaxed text-slate-100">
+        <p class="mt-4 max-w-2xl text-base leading-relaxed text-slate-100 md:text-lg">
           Party-ready face painting and balloon twisting packages for kids birthday parties, private events,
           schools, and corporate family events across the Los Angeles service area.
         </p>
-        <div class="mt-8 flex flex-wrap gap-3">
-          <a class="rounded-lg bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600" href="#availability">
+        <div class="mt-6 flex flex-wrap gap-3">
+          <a class="rounded-lg bg-orange-300 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-orange-200" href="#availability">
             Check Availability
           </a>
-          <a class="rounded-lg border border-white/70 px-5 py-3 text-sm font-semibold text-white hover:bg-white hover:text-slate-950" href="#designs">
+          <a class="rounded-lg border border-white/70 px-3 py-3 text-sm font-semibold text-white hover:bg-white hover:text-slate-950" href="#designs">
             See Designs
           </a>
         </div>
@@ -192,13 +192,11 @@ const transparencyCopy =
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {galleryProof.map((item) => (
           <a class="group overflow-hidden rounded-lg border border-white bg-white shadow-sm" href="/gallery/" aria-label={`View gallery: ${item.service}`}>
-            <img
+            <ResponsivePhoto
               src={item.src}
               alt={item.alt}
-              width="360"
-              height="450"
-              loading="lazy"
-              decoding="async"
+              widths={[144, 192, 288, 384, 640]}
+              sizes="(min-width: 1024px) 144px, (min-width: 640px) 24vw, 48vw"
               class="aspect-[4/5] h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
             />
           </a>
@@ -207,9 +205,9 @@ const transparencyCopy =
     </div>
   </section>
 
-  <section id="availability" class="scroll-mt-28 mx-auto grid w-full max-w-6xl gap-8 px-4 py-12 lg:grid-cols-[0.85fr_1.15fr] lg:items-start">
+  <section class="mx-auto grid w-full max-w-6xl gap-8 px-4 py-12 lg:grid-cols-[0.85fr_1.15fr] lg:items-start">
     <div>
-      <p class="text-sm font-semibold uppercase tracking-wider text-cyan-700">Availability intent</p>
+      <p class="text-sm font-semibold uppercase tracking-wider text-cyan-700">Your event details</p>
       <h2 class="mt-3 text-3xl font-bold text-slate-950">Check the best package for your date</h2>
       <p class="mt-3 leading-relaxed text-slate-700">
         Share the date, city, party size, and services wanted. We will confirm availability and recommend the best package for the number of kids and the pace of your event.
@@ -223,7 +221,7 @@ const transparencyCopy =
       </div>
     </div>
 
-    <form method="post" action="/api/lead" data-packages-form data-source-page={canonicalPath} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <form id="availability" method="post" action="/api/lead" data-packages-form data-source-page={canonicalPath} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="text-2xl font-bold text-slate-950">Check Availability</h2>
       <p class="mt-2 text-sm text-slate-600">Packages start at $150. We will match the service plan to your party size and event city.</p>
 
@@ -246,7 +244,7 @@ const transparencyCopy =
       </div>
 
       <label class="mt-4 block text-sm font-medium text-slate-700">
-        Party theme / notes
+        Party theme / notes (optional)
         <textarea name="message" rows="4" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="Theme, venue type, age range, timing notes, or COI needs"></textarea>
       </label>
 
