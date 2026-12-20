@@ -81,7 +81,10 @@ const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRA
 
   async function render(): Promise<void> {
     const section = document.querySelector<HTMLElement>("[data-google-reviews]");
-    if (!section || section.dataset.previewReviewsDisabled === "true") return;
+    if (!section) return;
+    // A preview artifact served on a custom domain must still fetch the feed.
+    if (section.dataset.previewReviewsDisabled === "true" &&
+        location.hostname.endsWith(".happyfacesla.pages.dev")) return;
     const limit = Number(section.dataset.limit ?? "5");
 
     let payload: Payload;

@@ -4,6 +4,34 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+test('the compiled review feed skips only preview builds on project subdomains', () => {
+  for (const file of ['index.html', 'reviews/index.html']) {
+    const html = readFileSync(join('dist', file), 'utf8');
+    const modules = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)]
+      .map(match => match[1]).filter(source => source.includes('/api/google-reviews'));
+    assert.equal(modules.length, 1);
+    for (const preview of [true, false]) {
+      for (const [hostname, alias] of [
+        ['happyfacesla.com', false], ['www.happyfacesla.com', false],
+        ['happyfacesla.pages.dev', false], ['otherhappyfacesla.pages.dev', false],
+        ['preview.happyfacesla.pages.dev.invalid', false],
+        ['event-platform-phase2b-upgra.happyfacesla.pages.dev', true],
+        ['123abcd.happyfacesla.pages.dev', true],
+      ]) {
+        const requests = [];
+        const dataset = preview ? { previewReviewsDisabled: 'true' } : {};
+        runInNewContext(modules[0], {
+          document: { readyState: 'complete', querySelector: () => ({ dataset }) },
+          location: { hostname },
+          fetch: async path => { requests.push(path); return { ok: false }; },
+        }, { timeout: 1000 });
+        assert.deepEqual(requests, preview && alias ? [] : ['/api/google-reviews'], hostname);
+      }
+    }
+  }
+});
 
 test('compiled policy covers every inline script and all ten intake forms', () => {
   const headers = readFileSync('dist/_headers', 'utf8').replaceAll('\r', '');
