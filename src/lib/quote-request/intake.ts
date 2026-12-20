@@ -22,6 +22,7 @@ type IntakeRequest = {
   route: '/api/lead' | '/api/quote-request';
   raw: object;
   clientKey: unknown;
+  canary?: {run: string; expires: number};
   canonical: CanonicalPlanMyPartyLead;
   onStored?: () => Promise<void>;
 };
@@ -107,7 +108,8 @@ Promise<[Dispatch, DeliveryCode]> {
   }
   try {
     const result = await fetch(target.href, {
-      method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(5000),
+      // workerd rejects redirect: 'error'. Never forward the key. A 3xx is a failed dispatch.
+      method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(5000),
     });
     return result.ok ? ['accepted', null] : ['failed', 'http_error'];
   } catch {
@@ -146,7 +148,13 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
   try {
     const hash = await fingerprint(input);
     const keyed = typeof clientKey === 'string' && clientKey.length > 0;
-    const key = keyed ? 'request_' + await digest(clientKey) : 'content_' + id;
+    // A private request capability never comes from a field or a forwarded header.
+    // One unique receipt per run, across isolates. Check expiry inside the write as
+    // well as at authentication so a stalled replay cannot outlive cleanup.
+    const permit = input.canary;
+    if (permit && (keyed || route !== '/api/lead' || !canonical.isInternalTest ||
+        !/^[a-f0-9]{24}$/.test(permit.run) || !Number.isSafeInteger(permit.expires))) return intakeFailure();
+    const key = permit ? 'canary_' + permit.run : keyed ? 'request_' + await digest(clientKey) : 'content_' + id;
     const cutoff = new Date(Date.parse(canonical.createdAt) - DAY).toISOString();
     if (keyed && route === '/api/quote-request') {
       // A pre-migration receipt lacks a request fingerprint. Do not resend it
@@ -162,14 +170,17 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     const inserted = await db.prepare(
       "INSERT INTO website_intake (website_lead_id, route, source_page, received_at, " +
       "idempotency_key, key_kind, request_fingerprint, canonical_payload_json, dispatch_state, dispatch_updated_at) " +
-      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ? = 1 OR NOT EXISTS (" +
-      "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " +
+      (permit ? "unixepoch() < ? " :
+      "? = 1 OR NOT EXISTS (" +
+      "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?) ") +
       "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
     ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
       hash, JSON.stringify(canonical), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
-      keyed ? 1 : 0, hash, cutoff).first<Receipt>();
+      ...(permit ? [permit.expires] : [keyed ? 1 : 0, hash, cutoff])).first<Receipt>();
 
     if (!inserted) {
+      if (permit) return intakeFailure(409);
       const prior = keyed
         ? await db.prepare('SELECT website_lead_id, request_fingerprint FROM website_intake WHERE idempotency_key=?')
           .bind(key).first<Receipt>()
@@ -188,7 +199,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     return intakeFailure();
   }
 
-  try { await input.onStored?.(); } catch { /* Attribution is independent of the receipt. */ }
+  try { if (!input.canary) await input.onStored?.(); } catch { /* Attribution is independent of the receipt. */ }
   if (enabled) {
     const [state, reason] = await dispatchOnce(env, candidate);
     try {

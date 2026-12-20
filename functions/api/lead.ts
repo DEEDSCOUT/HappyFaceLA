@@ -1,4 +1,4 @@
-import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
+import { canaryPermit, guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import { wrapNative } from '../../src/lib/forms/native-post.ts';
 import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
@@ -496,6 +496,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         route: "/api/lead",
         raw: input,
         clientKey: input.quoteRequestIdempotencyKey,
+        canary: canaryPermit(request),
         canonical,
         onStored: async () => {
             if (!isOutcomeMeasurementCaptureEnabled(env)) return;
@@ -510,4 +511,4 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
     });
 }
 
-export const onRequest = guardIntake(originalRequest);
+export const onRequest = guardIntake(originalRequest, true);
