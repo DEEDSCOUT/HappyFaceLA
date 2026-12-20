@@ -32,7 +32,11 @@ const widget = `
     },
     remove() {}
   };`;
+// The in-process widget ignores the site key. Supply a conspicuous non-key
+// on loopback only, even after a clean build with no provider configuration.
 const markup = html => html
+  .replace(/<div data-turnstile(?=[\s>])(?: data-sitekey="[^"]*")?/g,
+    '<div data-turnstile data-sitekey="local-simulation"')
   .replace(/<script\b[^>]*src=["'](?:https?:)?\/\/[^>]+>[\s\S]*?<\/script>/gi, '')
   .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, tag => tag.includes('clarity.ms') ? '' : tag)
   .replace(/(<a\b[^>]*?href=)["'](?:https?:|tel:|mailto:|sms:|\/\/)[^"']*["']/gi,'$1"#preview-only"')

@@ -9,6 +9,12 @@ test('compiled policy covers every inline script and all ten intake forms', () =
   const headers = readFileSync('dist/_headers', 'utf8').replaceAll('\r', '');
   const policy = headers.match(/^  Content-Security-Policy: (.+)$/m)[1];
   const scripts = policy.match(/script-src ([^;]+)/)[1];
+  const connections = policy.match(/(?:^|; )connect-src ([^;]+)/)[1].split(' ');
+  assert(scripts.split(' ').includes('https://static.cloudflareinsights.com'));
+  assert(!scripts.split(' ').includes('https://cloudflareinsights.com'));
+  assert(connections.includes('https://cloudflareinsights.com'));
+  assert(!connections.includes('https://static.cloudflareinsights.com'));
+  assert(!policy.includes('*.cloudflareinsights.com'));
   assert.doesNotMatch(scripts, /unsafe-|\*|data:|blob:/);
   assert.match(scripts, /https:\/\/challenges.cloudflare.com/);
   assert.match(policy, /frame-src https:\/\/challenges.cloudflare.com/);
@@ -37,5 +43,10 @@ test('compiled policy covers every inline script and all ten intake forms', () =
     }
   }
   assert.deepEqual([pages, forms], [9, 10]);
-  assert.deepEqual(new Set(scripts.split(' ').filter(word => word.startsWith("'sha256-"))), hashes);
+  const expected = new Set([...hashes,
+    "'sha256-JRcwBp8uzAFxsm7h/rQlcZbez/mD5PlIKffLGSgnJko='",
+    "'sha256-J8Mk0Y0gvdLTzoBxBJio/u9T813qxZc8vhqUoxpwOBk='",
+  ]);
+  assert.equal(expected.size, hashes.size + 2);
+  assert.deepEqual(new Set(scripts.split(' ').filter(word => word.startsWith("'sha256-"))), expected);
 });
