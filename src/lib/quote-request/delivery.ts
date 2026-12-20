@@ -1,11 +1,8 @@
-import type { D1Database, D1Value } from '../booking/availability-types.ts';
+import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from './intake.ts';
 import { calculateCapacity, resolveKidsCount } from '../booking/capacity-engine.ts';
 import { assessEligibility } from '../booking/eligibility.ts';
 import {
-  assertLeadNotificationPayloadCanSend,
   buildCanonicalLead,
-  buildCanonicalNotificationPayload,
-  validateLeadNotificationPayload,
   type CanonicalPlanMyPartyLead,
   type PreferredContactMethod,
 } from './canonical-lead.ts';
@@ -13,6 +10,7 @@ import {
   captureAttributionBestEffort,
   isOutcomeMeasurementCaptureEnabled,
 } from '../outcome-measurement/attribution-store.ts';
+import { filterMarketingFields } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
   OutcomeMeasurementEnv,
@@ -23,20 +21,7 @@ export const QUOTE_REQUEST_FAILURE_MESSAGE =
 
 export const QUOTE_REQUEST_SUCCESS_MESSAGE = 'Your request was received.';
 
-export type QuoteRequestEnv = OutcomeMeasurementEnv & {
-  AVAILABILITY_D1?: D1Database;
-  QUOTE_REQUESTS_D1?: D1Database;
-  GOOGLE_ADS_OFFLINE_OUTBOX_ENABLED?: string;
-  QUOTE_REQUEST_CRM_WEBHOOK_URL?: string;
-  QUOTE_REQUEST_CRM_WEBHOOK_SECRET?: string;
-  QUOTE_REQUEST_SHEET_WEBHOOK_URL?: string;
-  QUOTE_REQUEST_SHEET_WEBHOOK_SECRET?: string;
-  QUOTE_REQUEST_MAKE_WEBHOOK_URL?: string;
-  QUOTE_REQUEST_MAKE_SHARED_SECRET?: string;
-  OWNER_NOTIFICATION_EMAIL?: string;
-  QUOTE_REQUEST_EMAIL_PROVIDER?: string;
-  QUOTE_REQUEST_EMAIL_API_KEY?: string;
-};
+export type QuoteRequestEnv = OutcomeMeasurementEnv & IntakeEnv;
 
 export type QuoteRequestExecutionContext = {
   waitUntil: (promise: Promise<unknown>) => void;
@@ -45,27 +30,6 @@ export type QuoteRequestExecutionContext = {
 type ValidationResult =
   | { ok: true; value: SanitizedQuoteRequest }
   | { ok: false; message: string };
-
-type PersistedLeadRow = {
-  lead_id: string;
-  owner_notification_queued: number;
-  owner_notification_sent: number;
-  sheet_written: number;
-  crm_posted: number;
-};
-
-type QuoteRequestResponse = {
-  ok: boolean;
-  received: boolean;
-  leadId?: string;
-  persisted: boolean;
-  ownerNotificationQueued: boolean;
-  ownerNotificationSent: boolean;
-  sheetWritten: boolean;
-  crmPosted: boolean;
-  duplicate?: boolean;
-  message: string;
-};
 
 type SanitizedLookbookInspiration = {
   public_look_slug: string;
@@ -97,7 +61,6 @@ type SanitizedQuoteRequest = {
   specialRequests: string | null;
   wizardVersion: string;
   submittedAt: string | null;
-  quoteRequestIdempotencyKey: string;
   consentAcknowledgement: true;
   lookbookInspirations: SanitizedLookbookInspiration[];
   preferredContactMethod: PreferredContactMethod;
@@ -329,11 +292,6 @@ function normalizeTime(value: unknown): string | null {
   return /^\d{2}:\d{2}$/.test(time) ? time : null;
 }
 
-function normalizeIdempotencyKey(value: unknown): string {
-  const key = normalizeString(value, 96);
-  return /^qrq_[a-z0-9-]{16,90}$/i.test(key) ? key : '';
-}
-
 function normalizeLookbookInspirations(value: unknown): SanitizedLookbookInspiration[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 6).map((entry) => {
@@ -439,32 +397,16 @@ export function createQuoteAttributionRequestParser(
 export const parseQuoteAttributionRequest = createQuoteAttributionRequestParser();
 
 function normalizeUrlAttribution(value: unknown): string | null {
-  const raw = normalizeAttribution(value);
-  if (!raw) return null;
-  try {
-    const url = new URL(raw, 'https://www.happyfacesla.com');
-    url.hash = '';
-    return url.toString().slice(0, 512);
-  } catch {
-    return raw.slice(0, 512);
-  }
+  return pathOnly(normalizeAttribution(value));
 }
 
 function normalizePathAttribution(value: unknown): string | null {
-  const raw = normalizeAttribution(value);
-  if (!raw) return null;
-  if (raw.startsWith('/')) return raw.split('#')[0].slice(0, 256);
-  try {
-    const url = new URL(raw);
-    return (url.pathname || '/').slice(0, 256);
-  } catch {
-    return raw.slice(0, 256);
-  }
+  return pathOnly(normalizeAttribution(value))?.slice(0, 256) ?? null;
 }
 
 function deriveSafeSourcePage(raw: Record<string, unknown>, request: Request): string | null {
   const explicit = normalizeAttribution(raw.sourcePage ?? raw.source_page);
-  if (explicit) return explicit;
+  if (explicit) return pathOnly(explicit) ?? '/unverified-source/';
 
   const referer = request.headers.get('referer') || request.headers.get('referrer') || '';
   if (!referer) return null;
@@ -482,16 +424,6 @@ function deriveSafeSourcePage(raw: Record<string, unknown>, request: Request): s
   return null;
 }
 
-function makeQuoteRequestIdempotencyKey(): string {
-  const random = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-  return `qrq_${random.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 80).toLowerCase()}`;
-}
-
-function safePayloadKeys(raw: Record<string, unknown> | null): string[] {
-  if (!raw) return [];
-  return Object.keys(raw).sort();
-}
-
 function logQuoteValidationFailure(
   request: Request,
   raw: Record<string, unknown> | null,
@@ -503,7 +435,7 @@ function logQuoteValidationFailure(
     endpoint: 'quote-request',
     method: request.method,
     sourcePagePresent: Boolean(raw && (raw.sourcePage ?? raw.source_page)),
-    payloadKeysPresent: safePayloadKeys(raw),
+    payloadFieldCount: raw ? Object.keys(raw).length : 0,
     missingRequiredFields: missingFields,
     userAgentPresent: Boolean(request.headers.get('user-agent')),
     requestIdPresent: Boolean(request.headers.get('cf-ray') || request.headers.get('x-request-id')),
@@ -542,7 +474,6 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
   const eventDate = normalizeDate(body.eventDate);
   const rawEventTime = normalizeString(body.eventTime, 20);
   const eventTime = normalizeTime(body.eventTime);
-  const idempotencyKey = normalizeIdempotencyKey(body.quoteRequestIdempotencyKey) || makeQuoteRequestIdempotencyKey();
   const consentAcknowledgement = body.consentAcknowledgement === true || body.consentAcknowledgement === 'true';
 
   if (!hasMeaningfulCustomerField(body, services)) {
@@ -613,7 +544,6 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
       specialRequests: normalizeNullableString(body.specialRequests, 1000),
       wizardVersion: normalizeString(body.wizardVersion, 80) || 'guided-wizard',
       submittedAt: normalizeNullableString(body.submittedAt, 40),
-      quoteRequestIdempotencyKey: idempotencyKey,
       consentAcknowledgement: true,
       lookbookInspirations: normalizeLookbookInspirations(body.lookbook_inspirations),
       preferredContactMethod: normalizePreferredContactMethod(body.preferredContactMethod),
@@ -622,10 +552,6 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
       ...parseQuoteAttributionRequest(body),
     },
   };
-}
-
-function getPersistenceDb(env: QuoteRequestEnv): D1Database | undefined {
-  return env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
 }
 
 function makeLeadId(): string {
@@ -750,412 +676,6 @@ function buildCanonical(body: SanitizedQuoteRequest, leadId: string, now: string
   });
 }
 
-// Map the canonical lead to the D1 row. The FIRST 37 columns preserve the original
-// order/bind positions (the post-release delivery contract reads bind indices 0-36).
-// Attribution (migration 0003) and canonical-completeness columns (migration 0004)
-// are APPENDED, so existing bind indices are unchanged. canonical_payload_json
-// preserves the full canonical lead so no field is ever lost.
-function canonicalToD1Record(c: CanonicalPlanMyPartyLead, body: SanitizedQuoteRequest): Record<string, D1Value> {
-  return {
-    lead_id: c.leadId,
-    idempotency_key: body.quoteRequestIdempotencyKey,
-    source: 'plan-my-party',
-    received_at: c.createdAt,
-    updated_at: c.createdAt,
-    event_type: c.eventType,
-    event_date: c.eventDate,
-    start_time: c.startTime,
-    event_city: c.eventCity,
-    venue_name: c.venueOrAddress,
-    travel_miles: c.travelMiles,
-    travel_band: getTravelBand(c.travelMiles),
-    travel_fee_estimate_cents: c.travelFeeCents ?? 0,
-    services_json: JSON.stringify(c.services),
-    kids_count_bucket: c.childCountBucket,
-    kids_count_actual: c.childCountActual,
-    design_style: c.designStyle,
-    service_window_minutes: c.serviceWindowMinutes,
-    required_artist_count: c.requiredArtistCount,
-    quote_outcome: c.quoteClassification ?? 'custom-review',
-    pricing_event_total_cents: c.systemEstimatedTotalCents,
-    pricing_retainer_cents: c.systemRetainerCents,
-    pricing_model: c.pricingModel,
-    customer_first_name: c.firstName,
-    customer_last_name: c.lastName,
-    customer_email: c.email,
-    customer_phone: c.phone,
-    consent_acknowledgement: 'contact-about-request',
-    sanitized_notes: c.notes,
-    lookbook_inspirations_json: JSON.stringify(body.lookbookInspirations),
-    wizard_version: body.wizardVersion,
-    client_submitted_at: body.submittedAt,
-    delivery_status: 'persisted_internal_queue',
-    owner_notification_queued: 1,
-    owner_notification_sent: 0,
-    sheet_written: 0,
-    crm_posted: 0,
-    // appended — migration 0003 attribution (now populated)
-    source_page: c.sourcePage,
-    utm_source: c.utmSource,
-    utm_medium: c.utmMedium,
-    utm_campaign: c.utmCampaign,
-    utm_term: c.utmTerm,
-    utm_content: c.utmContent,
-    gclid: c.gclid,
-    gbraid: c.gbraid,
-    wbraid: c.wbraid,
-    fbclid: c.fbclid,
-    msclkid: c.msclkid,
-    landing_page: c.landingPage,
-    source_path: c.sourcePath,
-    referrer: c.referrer,
-    first_landing_page: c.firstLandingPage,
-    first_source_path: c.firstSourcePath,
-    first_referrer: c.firstReferrer,
-    first_utm_source: c.firstUtmSource,
-    first_utm_medium: c.firstUtmMedium,
-    first_utm_campaign: c.firstUtmCampaign,
-    first_utm_term: c.firstUtmTerm,
-    first_utm_content: c.firstUtmContent,
-    first_gclid: c.firstGclid,
-    first_gbraid: c.firstGbraid,
-    first_wbraid: c.firstWbraid,
-    submit_landing_page: c.submitLandingPage,
-    submit_source_path: c.submitSourcePath,
-    submit_referrer: c.submitReferrer,
-    submit_utm_source: c.submitUtmSource,
-    submit_utm_medium: c.submitUtmMedium,
-    submit_utm_campaign: c.submitUtmCampaign,
-    submit_utm_term: c.submitUtmTerm,
-    submit_utm_content: c.submitUtmContent,
-    submit_gclid: c.submitGclid,
-    submit_gbraid: c.submitGbraid,
-    submit_wbraid: c.submitWbraid,
-    source_confidence: c.sourceConfidence,
-    // appended — migration 0004 canonical-completeness columns
-    preferred_contact_method: c.preferredContactMethod,
-    child_count_confidence: c.childCountConfidence,
-    duration_minutes: c.durationMinutes,
-    duration_source: c.durationSource,
-    computed_end_time: c.computedEndTime,
-    travel_source: c.travelSource,
-    travel_note: c.travelNote,
-    customer_budget_provided: c.customerBudgetProvided ? 1 : 0,
-    customer_budget_amount_cents: c.customerBudgetAmountCents,
-    customer_budget_label: c.customerBudgetLabel,
-    pricing_source: c.pricingSource,
-    manual_review_reasons_json: JSON.stringify(c.manualReviewReasons),
-    qualified_status: c.qualifiedStatus,
-    quote_sent_status: c.quoteSentStatus,
-    booked_status: c.bookedStatus,
-    booked_revenue_cents: c.bookedRevenueCents,
-    booked_revenue_currency: c.bookedRevenueCurrency,
-    lost_reason: c.lostReason,
-    duplicate_of_lead_id: c.duplicateOfLeadId,
-    owner_review_notes: c.ownerReviewNotes,
-    owner_reviewed_at_utc: null,
-    owner_reviewed_by: null,
-    is_internal_test: c.isInternalTest ? 1 : 0,
-    internal_test_reason: c.internalTestReason,
-    canonical_payload_json: JSON.stringify(c),
-  };
-}
-
-async function selectExistingLead(db: D1Database, idempotencyKey: string): Promise<PersistedLeadRow | null> {
-  return db
-    .prepare(
-      `SELECT lead_id, owner_notification_queued, owner_notification_sent, sheet_written, crm_posted
-       FROM quote_requests
-       WHERE idempotency_key = ?
-       LIMIT 1`,
-    )
-    .bind(idempotencyKey)
-    .first<PersistedLeadRow>();
-}
-
-const QUOTE_REQUEST_INSERT_COLUMNS = [
-  'lead_id',
-  'idempotency_key',
-  'source',
-  'received_at',
-  'updated_at',
-  'event_type',
-  'event_date',
-  'start_time',
-  'event_city',
-  'venue_name',
-  'travel_miles',
-  'travel_band',
-  'travel_fee_estimate_cents',
-  'services_json',
-  'kids_count_bucket',
-  'kids_count_actual',
-  'design_style',
-  'service_window_minutes',
-  'required_artist_count',
-  'quote_outcome',
-  'pricing_event_total_cents',
-  'pricing_retainer_cents',
-  'pricing_model',
-  'customer_first_name',
-  'customer_last_name',
-  'customer_email',
-  'customer_phone',
-  'consent_acknowledgement',
-  'sanitized_notes',
-  'lookbook_inspirations_json',
-  'wizard_version',
-  'client_submitted_at',
-  'delivery_status',
-  'owner_notification_queued',
-  'owner_notification_sent',
-  'sheet_written',
-  'crm_posted',
-  'source_page',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-  'gclid',
-  'gbraid',
-  'wbraid',
-  'fbclid',
-  'msclkid',
-  'landing_page',
-  'source_path',
-  'referrer',
-  'first_landing_page',
-  'first_source_path',
-  'first_referrer',
-  'first_utm_source',
-  'first_utm_medium',
-  'first_utm_campaign',
-  'first_utm_term',
-  'first_utm_content',
-  'first_gclid',
-  'first_gbraid',
-  'first_wbraid',
-  'submit_landing_page',
-  'submit_source_path',
-  'submit_referrer',
-  'submit_utm_source',
-  'submit_utm_medium',
-  'submit_utm_campaign',
-  'submit_utm_term',
-  'submit_utm_content',
-  'submit_gclid',
-  'submit_gbraid',
-  'submit_wbraid',
-  'source_confidence',
-  'preferred_contact_method',
-  'child_count_confidence',
-  'duration_minutes',
-  'duration_source',
-  'computed_end_time',
-  'travel_source',
-  'travel_note',
-  'customer_budget_provided',
-  'customer_budget_amount_cents',
-  'customer_budget_label',
-  'pricing_source',
-  'manual_review_reasons_json',
-  'qualified_status',
-  'quote_sent_status',
-  'booked_status',
-  'booked_revenue_cents',
-  'booked_revenue_currency',
-  'lost_reason',
-  'duplicate_of_lead_id',
-  'owner_review_notes',
-  'owner_reviewed_at_utc',
-  'owner_reviewed_by',
-  'is_internal_test',
-  'internal_test_reason',
-  'canonical_payload_json',
-] as const;
-
-async function insertLead(db: D1Database, record: Record<string, D1Value>): Promise<void> {
-  const placeholders = QUOTE_REQUEST_INSERT_COLUMNS.map(() => '?').join(', ');
-  const columns = QUOTE_REQUEST_INSERT_COLUMNS.join(', ');
-  await db
-    .prepare(`INSERT INTO quote_requests (${columns}) VALUES (${placeholders})`)
-    .bind(...QUOTE_REQUEST_INSERT_COLUMNS.map((column) => record[column] ?? null))
-    .run();
-}
-
-async function updateDeliveryFlags(
-  db: D1Database,
-  leadId: string,
-  flags: { ownerNotificationSent: boolean; sheetWritten: boolean; crmPosted: boolean },
-): Promise<void> {
-  const deliveryStatus =
-    flags.ownerNotificationSent || flags.sheetWritten || flags.crmPosted
-      ? 'persisted_optional_notification_succeeded'
-      : 'persisted_internal_queue';
-
-  await db
-    .prepare(
-      `UPDATE quote_requests
-       SET updated_at = ?, delivery_status = ?, owner_notification_sent = ?, sheet_written = ?, crm_posted = ?
-       WHERE lead_id = ?`,
-    )
-    .bind(
-      new Date().toISOString(),
-      deliveryStatus,
-      flags.ownerNotificationSent ? 1 : 0,
-      flags.sheetWritten ? 1 : 0,
-      flags.crmPosted ? 1 : 0,
-      leadId,
-    )
-    .run();
-}
-
-async function hmacSignature(secret: string, body: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
-  return Array.from(new Uint8Array(signature))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function getEnvString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-// The Make/Gmail/Sheets payload is now built from the canonical lead via
-// buildCanonicalNotificationPayload (canonical-lead.ts), so every customer-entered
-// field and every system-recommended value is delivered, truthfully labeled.
-
-async function postWebhook(url: string, secret: string, payload: Record<string, unknown>): Promise<boolean> {
-  try {
-    assertLeadNotificationPayloadCanSend(payload);
-  } catch (err) {
-    console.error('BLANK_LEAD_EMAIL_BLOCKED', {
-      timestamp: new Date().toISOString(),
-      endpoint: 'quote-request',
-      sourcePagePresent: Boolean(payload.source_page),
-      payloadKeysPresent: Object.keys(payload).sort(),
-      missingRequiredFields: err instanceof Error
-        ? (err as Error & { missingFields?: string[] }).missingFields ?? []
-        : [],
-      validationErrorCode: 'BLANK_LEAD_EMAIL_BLOCKED',
-    });
-    return false;
-  }
-
-  const body = JSON.stringify(payload);
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    'x-lead-source': 'happyfacesla-plan-my-party',
-  };
-  if (secret) headers['x-signature-sha256'] = await hmacSignature(secret, body);
-
-  try {
-    const response = await fetch(url, { method: 'POST', headers, body });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function runOptionalNotifications(
-  env: QuoteRequestEnv,
-  canonical: CanonicalPlanMyPartyLead,
-): Promise<{ ownerNotificationSent: boolean; sheetWritten: boolean; crmPosted: boolean }> {
-  const payload = buildCanonicalNotificationPayload(canonical);
-  const crmUrl = getEnvString(env.QUOTE_REQUEST_CRM_WEBHOOK_URL);
-  const sheetUrl = getEnvString(env.QUOTE_REQUEST_SHEET_WEBHOOK_URL);
-  const makeUrl = getEnvString(env.QUOTE_REQUEST_MAKE_WEBHOOK_URL);
-  const crmSecret = getEnvString(env.QUOTE_REQUEST_CRM_WEBHOOK_SECRET);
-  const sheetSecret = getEnvString(env.QUOTE_REQUEST_SHEET_WEBHOOK_SECRET);
-  const makeSecret = getEnvString(env.QUOTE_REQUEST_MAKE_SHARED_SECRET);
-
-  const crmPosted = crmUrl ? await postWebhook(crmUrl, crmSecret, payload) : false;
-  const sheetWritten = sheetUrl ? await postWebhook(sheetUrl, sheetSecret, payload) : false;
-  const makePosted = makeUrl ? await postWebhook(makeUrl, makeSecret, payload) : false;
-
-  return {
-    ownerNotificationSent: crmPosted || sheetWritten || makePosted,
-    sheetWritten: sheetWritten || makePosted,
-    crmPosted: crmPosted || makePosted,
-  };
-}
-
-function success(row: PersistedLeadRow, duplicate = false): Response {
-  return json({
-    ok: true,
-    received: true,
-    leadId: row.lead_id,
-    persisted: true,
-    ownerNotificationQueued: row.owner_notification_queued === 1,
-    ownerNotificationSent: row.owner_notification_sent === 1,
-    sheetWritten: row.sheet_written === 1,
-    crmPosted: row.crm_posted === 1,
-    duplicate,
-    message: QUOTE_REQUEST_SUCCESS_MESSAGE,
-  });
-}
-
-async function persistQuoteRequest(
-  db: D1Database,
-  body: SanitizedQuoteRequest,
-): Promise<{ response: Response; canonical: CanonicalPlanMyPartyLead | null }> {
-  let existing: PersistedLeadRow | null;
-  try {
-    existing = await selectExistingLead(db, body.quoteRequestIdempotencyKey);
-  } catch {
-    return { response: failure(), canonical: null };
-  }
-  if (existing) return { response: success(existing, true), canonical: null };
-
-  const now = new Date().toISOString();
-  const leadId = makeLeadId();
-  const canonical = buildCanonical(body, leadId, now);
-  const notificationValidation = validateLeadNotificationPayload(buildCanonicalNotificationPayload(canonical));
-  if (!notificationValidation.ok) {
-    console.error('BLANK_LEAD_EMAIL_BLOCKED', {
-      timestamp: new Date().toISOString(),
-      endpoint: 'quote-request',
-      sourcePagePresent: Boolean(canonical.sourcePage),
-      payloadKeysPresent: Object.keys(buildCanonicalNotificationPayload(canonical)).sort(),
-      missingRequiredFields: notificationValidation.missingFields,
-      validationErrorCode: notificationValidation.code,
-    });
-    return { response: failure('Invalid lead payload.', 400), canonical: null };
-  }
-  const record = canonicalToD1Record(canonical, body);
-
-  try {
-    await insertLead(db, record);
-  } catch {
-    try {
-      const duplicate = await selectExistingLead(db, body.quoteRequestIdempotencyKey);
-      if (duplicate) return { response: success(duplicate, true), canonical: null };
-    } catch {
-      // Fall through to fail closed.
-    }
-    return { response: failure(), canonical: null };
-  }
-
-  return {
-    response: success({
-      lead_id: leadId,
-      owner_notification_queued: 1,
-      owner_notification_sent: 0,
-      sheet_written: 0,
-      crm_posted: 0,
-    }),
-    canonical,
-  };
-}
-
 export function buildQuoteAttributionCaptureInput(
   canonical: CanonicalPlanMyPartyLead,
 ): AttributionCaptureInput {
@@ -1214,6 +734,9 @@ export async function handleQuoteRequest(
     return failure('Invalid request body.', 400);
   }
 
+  if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
+  const filtered = filterMarketingFields(raw);
+  raw = filtered.fields;
   const sourcePage = deriveSafeSourcePage(raw, request);
   const parsed = validatePayload(raw, sourcePage);
   if (!parsed.ok) {
@@ -1221,48 +744,29 @@ export async function handleQuoteRequest(
     return failure(parsed.message, 400);
   }
 
-  const db = getPersistenceDb(env);
-  if (!db) return failure();
-
-  const { response: persistedResponse, canonical } = await persistQuoteRequest(db, parsed.value);
-  if (!persistedResponse.ok) return persistedResponse;
-
-  let persisted: QuoteRequestResponse;
-  try {
-    persisted = await persistedResponse.clone().json() as QuoteRequestResponse;
-  } catch {
-    return persistedResponse;
-  }
-
-  if (!persisted.leadId || persisted.duplicate || !canonical) return persistedResponse;
-
-  if (isOutcomeMeasurementCaptureEnabled(env)) {
-    const measurementCapture = captureAttributionBestEffort(
-      env,
-      buildQuoteAttributionCaptureInput(canonical),
-    );
-    if (execution) {
-      execution.waitUntil(measurementCapture);
-    } else {
-      await measurementCapture;
-    }
-  }
-
-  const flags = await runOptionalNotifications(env, canonical);
-  if (!flags.ownerNotificationSent && !flags.sheetWritten && !flags.crmPosted) {
-    return persistedResponse;
-  }
-
-  try {
-    await updateDeliveryFlags(db, persisted.leadId, flags);
-  } catch {
-    return persistedResponse;
-  }
-
-  return json({
-    ...persisted,
-    ownerNotificationSent: flags.ownerNotificationSent,
-    sheetWritten: flags.sheetWritten,
-    crmPosted: flags.crmPosted,
+  const body = parsed.value;
+  const canonical = {
+    ...buildCanonical(body, makeLeadId(), new Date().toISOString()),
+    lookbookInspirations: body.lookbookInspirations,
+    wizardVersion: body.wizardVersion,
+    submittedAt: body.submittedAt,
+    travelBand: getTravelBand(body.travelMiles),
+  };
+  return persistIntake(env, {
+    route: '/api/quote-request',
+    raw,
+    clientKey: raw.quoteRequestIdempotencyKey,
+    canonical,
+    onStored: async () => {
+      if (!isOutcomeMeasurementCaptureEnabled(env)) return;
+      // Let the private measurement validator independently discard unsafe paths.
+      const measurement = buildQuoteAttributionCaptureInput(canonical);
+      if (canonical.sourcePage === '/unverified-source/') {
+        measurement.source_page = String(raw.sourcePage ?? raw.source_page);
+      }
+      const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
+      if (execution) execution.waitUntil(capture);
+      else await capture;
+    },
   });
 }

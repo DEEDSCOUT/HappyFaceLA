@@ -1,12 +1,9 @@
 ---
-interface ImageItem {
-  src: string;
-  alt: string;
-}
+import type { GalleryItem } from "../../data/gallery";
 
 interface Props {
   title?: string;
-  images: ImageItem[];
+  images: Pick<GalleryItem, "src" | "alt" | "width" | "height">[];
 }
 
 const { title = "Event gallery", images } = Astro.props;
@@ -23,6 +20,8 @@ const { title = "Event gallery", images } = Astro.props;
             decoding="async"
             src={image.src}
             alt={image.alt}
+            width={image.width}
+            height={image.height}
             class="h-full w-full object-cover object-top transition-transform duration-300 ease-out group-hover:scale-105"
           />
         </div>

@@ -222,7 +222,7 @@ const transparencyCopy =
       </div>
     </div>
 
-    <form data-packages-form data-source-page={canonicalPath} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <form method="post" action="/api/lead" data-packages-form data-source-page={canonicalPath} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="text-2xl font-bold text-slate-950">Check Availability</h2>
       <p class="mt-2 text-sm text-slate-600">Packages start at $150. We will match the service plan to your party size and event city.</p>
 
@@ -274,10 +274,10 @@ const transparencyCopy =
       <button type="submit" data-submit-button class="mt-5 rounded-lg bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600">
         Check Availability
       </button>
-      <p data-form-success class="mt-3 hidden text-sm font-medium text-emerald-700">
+      <p data-form-success role="status" class="mt-3 hidden text-sm font-medium text-emerald-700">
         Thanks. Your availability request was received and we will follow up shortly.
       </p>
-      <p data-form-error class="mt-3 hidden text-sm font-medium text-rose-700"></p>
+      <p data-form-error role="alert" class="mt-3 hidden text-sm font-medium text-rose-700"></p>
     </form>
   </section>
 
@@ -307,6 +307,10 @@ const transparencyCopy =
 
   <script>
     import { submitOutcomeMeasurementBrowserRoute } from "../lib/outcome-measurement/browser-route.ts";
+    import { browserAttribution } from "../lib/outcome-measurement/marketing-fields.ts";
+    import { directFields } from "../lib/forms/payload.ts";
+    import { requestAttempt, submitWithTimeout } from "../lib/forms/client.ts";
+    import { validReceipt } from "../lib/forms/receipt.ts";
 
     (() => {
       type GoogleClickKey = "gclid" | "gbraid" | "wbraid";
@@ -412,7 +416,7 @@ const transparencyCopy =
           const params = new URLSearchParams(window.location.search);
           ATTR_KEYS.forEach((key) => {
             if (GOOGLE_CLICK_KEYS.has(key)) return;
-            const value = attributionValue(key, params.get(key));
+            const value = attributionValue(key, params.get(key) || (key === "utm_content" && params.get("campaign_content")));
             if (value) {
               out[key] = value;
             }
@@ -428,7 +432,7 @@ const transparencyCopy =
         return utmSource === "yelp" ? "yelp" : "";
       }
 
-      function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
+      function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
         window.dataLayer = window.dataLayer || [];
         window.dataLayer.push({ event: eventName, ...params });
         if (typeof window.gtag === "function") {
@@ -436,8 +440,14 @@ const transparencyCopy =
         }
       }
 
+      function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
+        try { emitExistingEvent(eventName, params); } catch {
+          // A tracking failure cannot invalidate a persisted receipt.
+        }
+      }
+
       function hydrateAttribution(form: HTMLFormElement): GoogleClickTouch | null {
-        const values = { ...readAttrStore(), ...readUrlAttribution() };
+        const values = browserAttribution({ ...readAttrStore(), ...readUrlAttribution() });
         const googleTouch = selectedGoogleClickTouch();
         GOOGLE_CLICK_KEY_LIST.forEach((key) => {
           delete values[key];
@@ -474,62 +484,6 @@ const transparencyCopy =
         return googleTouch;
       }
 
-      function splitName(parentName: string) {
-        const parts = parentName.trim().split(/\s+/).filter(Boolean);
-        if (!parts.length) {
-          return { first_name: "", last_name: "" };
-        }
-        if (parts.length === 1) {
-          return { first_name: parts[0], last_name: "" };
-        }
-        return { first_name: parts.slice(0, -1).join(" "), last_name: parts.slice(-1).join("") };
-      }
-
-      function getPayload(form: HTMLFormElement) {
-        const fd = new FormData(form);
-        const parentName = String(fd.get("parent_name") || "").trim();
-        const names = splitName(parentName);
-        const selectedService = String(fd.get("services_primary") || "").trim();
-        const kids = String(fd.get("estimated_kids") || "").trim();
-        const notes = String(fd.get("message") || "").trim();
-        const message = [
-          selectedService ? `Services wanted: ${selectedService}` : "",
-          notes ? `Party theme / notes: ${notes}` : ""
-        ].filter(Boolean).join("\n\n");
-
-        return {
-          first_name: names.first_name,
-          last_name: names.last_name,
-          phone: String(fd.get("phone") || "").trim(),
-          email: String(fd.get("email") || "").trim(),
-          event_date: String(fd.get("event_date") || "").trim(),
-          event_start_time: String(fd.get("event_start_time") || "").trim(),
-          event_city: String(fd.get("event_city") || "").trim(),
-          event_type: String(fd.get("event_type") || "").trim(),
-          estimated_guest_count: kids,
-          children_count_optional: kids,
-          services_requested: selectedService ? [selectedService] : [],
-          budget_range: "",
-          message,
-          landing_page: String(fd.get("landing_page") || "").trim(),
-          source_page: String(fd.get("source_page") || "").trim(),
-          utm_source: String(fd.get("utm_source") || "").trim(),
-          utm_medium: String(fd.get("utm_medium") || "").trim(),
-          utm_campaign: String(fd.get("utm_campaign") || "").trim(),
-          utm_term: String(fd.get("utm_term") || "").trim(),
-          utm_content: String(fd.get("utm_content") || "").trim(),
-          gclid: String(fd.get("gclid") || ""),
-          gbraid: String(fd.get("gbraid") || ""),
-          wbraid: String(fd.get("wbraid") || ""),
-          fbclid: String(fd.get("fbclid") || "").trim(),
-          msclkid: String(fd.get("msclkid") || "").trim(),
-          lead_source: String(fd.get("lead_source") || "").trim(),
-          source_path: String(fd.get("source_path") || "").trim(),
-          consent_to_contact: Boolean(fd.get("consent_to_contact")),
-          honeypot: String(fd.get("honeypot") || "")
-        };
-      }
-
       document.querySelectorAll("form[data-packages-form]").forEach((form) => {
         if (!(form instanceof HTMLFormElement)) {
           return;
@@ -540,6 +494,7 @@ const transparencyCopy =
         const submitButton = form.querySelector("[data-submit-button]");
         const successNode = form.querySelector("[data-form-success]");
         const errorNode = form.querySelector("[data-form-error]");
+        const attempt = requestAttempt();
         let hasStarted = false;
 
         const startTracking = () => {
@@ -555,6 +510,8 @@ const transparencyCopy =
 
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
+          if (submitButton instanceof HTMLButtonElement && submitButton.disabled) return;
+          if (String(new FormData(form).get("honeypot") || "").trim()) return;
 
           if (submitButton instanceof HTMLButtonElement) {
             submitButton.disabled = true;
@@ -568,34 +525,25 @@ const transparencyCopy =
             errorNode.textContent = "";
           }
 
-          const googleTouch = hydrateAttribution(form);
-          const landingInput = form.querySelector('input[name="landing_page"]');
-          if (landingInput instanceof HTMLInputElement) {
-            landingInput.value = window.location.pathname;
-          }
-          const payload = getPayload(form);
-
           try {
+            const googleTouch = hydrateAttribution(form);
+            const payload = directFields(new FormData(form));
             const { response, payload: submittedPayload } = await submitOutcomeMeasurementBrowserRoute({
               routeId: "PACKAGES",
-              basePayload: payload,
+              basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload) },
+              fetchImpl: submitWithTimeout,
               selectedGoogleTouch: googleTouch,
             });
             const result = await response.json().catch(() => ({ ok: false }));
-            if (!response.ok || !result.ok) {
-              const details = result?.errors ? ` ${Object.values(result.errors).join(" ")}` : "";
-              throw new Error(`We could not submit your request.${details}`.trim());
+            if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
+            attempt.complete();
+            if (result.duplicate !== true) {
+              const source_page = submittedPayload.source_page || window.location.pathname;
+              trackEvent("packages_form_submit", { source_page, lead_id: result.leadId });
+              trackEvent("generate_lead", { source_page, lead_id: result.leadId });
             }
 
-            trackEvent("packages_form_submit", {
-              source_page: submittedPayload.source_page || window.location.pathname,
-              lead_id: result.leadId || ""
-            });
-            trackEvent("generate_lead", {
-              source_page: submittedPayload.source_page || window.location.pathname,
-              lead_id: result.leadId || ""
-            });
-
+            hasStarted = false;
             form.reset();
             hydrateAttribution(form);
 
@@ -611,9 +559,9 @@ const transparencyCopy =
             if (successNode instanceof HTMLElement) {
               successNode.classList.remove("hidden");
             }
-          } catch (error) {
+          } catch {
             if (errorNode instanceof HTMLElement) {
-              errorNode.textContent = error instanceof Error ? error.message : "We could not submit your request. Please try again.";
+              errorNode.textContent = "We could not confirm your request. Check your entries and try again, or contact us.";
               errorNode.classList.remove("hidden");
             }
           } finally {

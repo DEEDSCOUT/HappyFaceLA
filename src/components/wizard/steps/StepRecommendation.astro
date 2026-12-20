@@ -19,37 +19,15 @@
     <!-- Conflict warning (amber) — shown only when selected < recommended -->
     <div id="rec-conflict-warning" class="mt-4 wizard-conflict-warning hidden" role="alert"></div>
 
-    <!-- Pricing panel (shown by JS for instant-book eligible events) -->
+    <!-- A price estimate does not confirm availability. -->
     <div id="rec-pricing-panel" class="hidden mt-5">
       <div class="rounded-2xl border-2 border-orange-400 bg-orange-50 p-5">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <p class="text-xs font-semibold text-orange-700 uppercase tracking-wide">Estimated Price</p>
-            <p id="rec-price-display" class="text-3xl font-bold text-slate-900 mt-0.5"></p>
-          </div>
-          <div class="text-right">
-            <p class="text-xs font-semibold text-orange-700 uppercase tracking-wide">20% Availability Hold</p>
-            <p id="rec-retainer-display" class="text-2xl font-bold text-orange-600 mt-0.5"></p>
-          </div>
-        </div>
-        <p id="rec-pricing-detail" class="mt-2 text-xs text-slate-600"></p>
-        <div class="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
-          <strong>Availability Hold available.</strong> Happy Faces LA will confirm artist availability before
-          sending booking confirmation.
-        </div>
-        <button
-          id="btn-stripe-reserve"
-          type="button"
-          class="mt-4 w-full rounded-xl bg-orange-500 px-6 py-3.5 text-sm font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-          aria-label="Start 20 percent availability hold"
-        >
-          Start 20% Availability Hold →
-        </button>
-        <p class="mt-2 text-center text-xs text-slate-500">Secure Stripe authorization · Booking is not final yet</p>
+        <p class="text-sm font-semibold text-orange-800">Estimated price — availability &amp; staffing confirmed after quote review</p>
+        <p id="rec-price-display" class="text-3xl font-bold text-slate-900 mt-0.5"></p>
+        <p id="rec-pricing-detail" class="mt-2 text-sm text-slate-700"></p>
       </div>
     </div>
 
-    <!-- Standard notice (shown when NOT eligible for instant-book) -->
     <div id="rec-standard-notice" class="mt-5 wizard-notice">
       No payment is due yet. We'll confirm availability and send your official quote.
       Your date is not reserved, and your booking is not confirmed, until Happy Faces LA confirms

@@ -8,6 +8,7 @@ import StepDuration from './steps/StepDuration.astro';
 import StepDateLocation from './steps/StepDateLocation.astro';
 import StepRecommendation from './steps/StepRecommendation.astro';
 import StepQuoteRequest from './steps/StepQuoteRequest.astro';
+import QuoteForm from '../conversion/QuoteForm.astro';
 import { lookbookItems } from '../../data/lookbook';
 import '../../styles/wizard.css';
 
@@ -23,17 +24,25 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 }));
 ---
 
+<!-- The guided steps need JavaScript. Keep a complete native form available
+     even if the module loads late or fails after the initial render. -->
+<details id="planner-quick-quote" class="max-w-xl mx-auto px-4">
+  <summary class="cursor-pointer py-2 text-center font-semibold text-orange-800 underline">
+    Request a quote without the planner
+  </summary>
+  <QuoteForm />
+</details>
+
 <div id="hfla-wizard" class="max-w-xl mx-auto px-4 py-8">
 
   <div id="lookbook-prefill-banner" class="wizard-notice mb-5 hidden" aria-live="polite"></div>
   <script id="lookbook-inspiration-catalog" type="application/json" set:html={JSON.stringify(lookbookInspirationCatalog)}></script>
 
-  <!-- Progress bar (hidden until wizard initializes) -->
-  <div id="wizard-progress-wrapper" class="hidden">
+  <!-- Render the whole initial step so hydration does not move the footer. -->
+  <div id="wizard-progress-wrapper">
     <WizardProgress totalSteps={8} />
   </div>
 
-  <!-- All wizard steps (each starts hidden; JS shows the active one) -->
   <div id="wizard-steps-container">
     <StepEventType />
     <StepServices />
@@ -46,9 +55,10 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   </div>
 
   <!-- Navigation buttons (hidden on step 7 which has its own CTA, and step 8 which has submit) -->
-  <div id="wizard-nav" class="mt-6 flex items-center justify-between gap-4 hidden">
+  <div id="wizard-nav" class="mt-6 flex items-center justify-between gap-4">
     <button
       id="btn-back"
+      disabled
       type="button"
       class="text-sm font-medium text-slate-600 hover:text-slate-900 focus:outline-none focus:underline disabled:opacity-40 disabled:cursor-not-allowed"
       aria-label="Go back to previous step"
@@ -57,6 +67,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     </button>
     <button
       id="btn-next"
+      disabled
       type="button"
       class="rounded-xl bg-orange-500 px-6 py-3 text-sm font-semibold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
       aria-label="Go to next step"
@@ -65,6 +76,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     </button>
   </div>
 
+  <span id="wizard-status" class="sr-only" role="status"></span>
   <!-- Validation error summary -->
   <div id="wizard-validation-error" class="mt-3 text-rose-700 text-sm hidden" role="alert" aria-live="polite"></div>
 
@@ -107,6 +119,17 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   </div>
 </div>
 
+<style>
+  #planner-quick-quote[open] ~ #hfla-wizard {
+    display: none;
+  }
+  @media (scripting: none) {
+    #hfla-wizard {
+      display: none;
+    }
+  }
+</style>
+
 <script>
   // Happy Faces LA guided selling wizard controller.
 
@@ -129,6 +152,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     CUSTOM_PLAN_COPY,
   } from '../../lib/wizard/quote-classification.ts';
   import { submitOutcomeMeasurementBrowserRoute } from '../../lib/outcome-measurement/browser-route.ts';
+  import { browserAttribution } from '../../lib/outcome-measurement/marketing-fields.ts';
+  import { validReceipt } from '../../lib/forms/receipt.ts';
+  import { submitWithTimeout } from '../../lib/forms/client.ts';
 
   // ── Types (inline for bundler compatibility) ──────────────────
   type EventType = 'birthday-party'|'school-event'|'corporate-family-day'|'festival-community'|'other';
@@ -208,7 +234,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   let recommendedDuration: Duration = null;
   let initialized = false;
   const WIZARD_PROGRESS_KEY = 'hflaWizardProgressV1';
-  const WIZARD_QUOTE_IDEMPOTENCY_KEY = 'hflaWizardQuoteRequestIdempotencyV1';
+  const WIZARD_START_KEY = 'hflaWizardQuoteStartedV1';
+  let attemptedQuote: { key: string; answers: string } | null = null;
+  let quoteStarted = false;
+  let submitting = false;
+  let submitted = false;
 
   // ── Display labels ────────────────────────────────────────────
   const EVENT_LABELS: Record<string, string> = {
@@ -260,6 +290,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     try {
       sessionStorage.setItem(WIZARD_PROGRESS_KEY, JSON.stringify({
         currentStep,
+        // Store a retry key only with the matching draft, never with a revised one.
+        retryKey: attemptedQuote?.answers === answerSnapshot() ? attemptedQuote.key : undefined,
         answers: {
           ...answers,
           lookbookInspirations: answers.lookbookInspirations.slice(0, 6),
@@ -271,39 +303,41 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   }
 
   function clearWizardProgress() {
+    attemptedQuote = null;
     try {
       sessionStorage.removeItem(WIZARD_PROGRESS_KEY);
-      sessionStorage.removeItem(WIZARD_QUOTE_IDEMPOTENCY_KEY);
+      sessionStorage.removeItem('hflaWizardQuoteRequestIdempotencyV1');
     } catch {
       // Ignore storage access issues.
     }
   }
 
+  function answerSnapshot(): string {
+    // Exclude submission timestamps, attribution and transient availability results.
+    return JSON.stringify({ ...answers, services: [...answers.services].sort() });
+  }
+
   function getQuoteRequestIdempotencyKey(): string {
-    try {
-      const existing = sessionStorage.getItem(WIZARD_QUOTE_IDEMPOTENCY_KEY);
-      if (existing && /^qrq_[a-z0-9-]{16,90}$/i.test(existing)) return existing;
-      const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const key = `qrq_${String(random).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 80)}`;
-      sessionStorage.setItem(WIZARD_QUOTE_IDEMPOTENCY_KEY, key);
-      return key;
-    } catch {
-      const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      return `qrq_${String(random).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 80)}`;
+    const snapshot = answerSnapshot();
+    if (attemptedQuote?.answers !== snapshot) {
+      const unique = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      attemptedQuote = { key: 'qrq_' + unique, answers: snapshot };
+      persistWizardProgress();
     }
+    return attemptedQuote.key;
   }
 
   function restoreWizardProgress(): boolean {
     try {
       const raw = sessionStorage.getItem(WIZARD_PROGRESS_KEY);
       if (!raw) return false;
-      const parsed = JSON.parse(raw) as { currentStep?: unknown; answers?: Partial<Answers> };
+      const parsed = JSON.parse(raw) as { currentStep?: unknown; answers?: Partial<Answers>; retryKey?: unknown };
       if (!parsed.answers) return false;
       Object.assign(answers, parsed.answers);
+      if (typeof parsed.retryKey === 'string' && /^qrq_[a-z0-9-]{16,90}$/i.test(parsed.retryKey)) {
+        attemptedQuote = { key: parsed.retryKey, answers: answerSnapshot() };
+      }
       const savedStep = Number(parsed.currentStep);
       if (Number.isInteger(savedStep) && savedStep >= 1 && savedStep <= TOTAL_STEPS) {
         currentStep = savedStep;
@@ -398,7 +432,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // so a resolved error never lingers after the field/selection is fixed.
   function clearValidationError() { hide(qs('#wizard-validation-error')); }
 
-  function track(eventName: string, params: Record<string, unknown> = {}) {
+  function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
     const trackedWindow = window as Window & {
       dataLayer?: unknown[];
       gtag?: (command: string, eventName: string, params: Record<string, unknown>) => void;
@@ -408,6 +442,31 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (typeof trackedWindow.gtag === 'function') {
       trackedWindow.gtag('event', eventName, params);
     }
+  }
+
+  function track(eventName: string, params: Record<string, unknown> = {}) {
+    try { emitExistingEvent(eventName, params); } catch {
+      // A tracking failure cannot invalidate a persisted receipt.
+    }
+  }
+
+  function trackFirstAnswer(event: Event) {
+    if (quoteStarted || !event.isTrusted || !(event.target instanceof HTMLElement)) return;
+    if (!event.target.matches('input:not([type="hidden"]):not([name="honeypot"]), select, textarea')) return;
+    if (!event.target.closest('.wizard-step.active') || event.target.getClientRects().length === 0) return;
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    quoteStarted = true;
+    try {
+      if (sessionStorage.getItem(WIZARD_START_KEY)) return;
+      sessionStorage.setItem(WIZARD_START_KEY, '1');
+    } catch {
+      // The page-local guard also covers browsers with storage disabled.
+    }
+    track('hfla_quote_start', {
+      source: answers.lookbookInspirations.length ? 'party_lookbook' : 'wizard',
+      public_look_slug: answers.publicLookSlug || undefined,
+      inspiration_count: answers.lookbookInspirations.length || undefined,
+    });
   }
 
   function readSafeParam(params: URLSearchParams, key: string, maxLength = 80): string {
@@ -780,7 +839,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (bar) bar.setAttribute('aria-valuenow', String(step));
   }
 
-  function showStep(step: number) {
+  function showStep(step: number, focus = true) {
     // Hide all steps
     document.querySelectorAll<HTMLElement>('.wizard-step').forEach(el => {
       el.classList.remove('active');
@@ -788,7 +847,12 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     // Show the target step
     const target = document.querySelector<HTMLElement>(`.wizard-step[data-wizard-step="${step}"]`);
     target?.classList.add('active');
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (target && focus) {
+      const heading = target.querySelector<HTMLElement>('h2:not(.hidden h2)') ?? target;
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+    }
 
     // Nav visibility
     const nav = qs('#wizard-nav');
@@ -801,6 +865,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       show(nav);
     }
     if (backBtn) backBtn.disabled = step === 1;
+    const next = qs<HTMLButtonElement>('#btn-next');
+    if (next) next.disabled = step >= 7;
 
     // Progress
     show(qs('#wizard-progress-wrapper'));
@@ -1207,7 +1273,13 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   function buildSummaryRow(label: string, value: string): HTMLElement {
     const row = document.createElement('div');
     row.className = 'wizard-summary-row';
-    row.innerHTML = `<span class="wizard-summary-label">${label}</span><span class="wizard-summary-value">${value}</span>`;
+    const labelEl = document.createElement('span');
+    labelEl.className = 'wizard-summary-label';
+    labelEl.textContent = label;
+    const valueEl = document.createElement('span');
+    valueEl.className = 'wizard-summary-value';
+    valueEl.textContent = value;
+    row.append(labelEl, valueEl);
     return row;
   }
 
@@ -1216,9 +1288,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // travel bucket, optional artist count, date/location, and the quote outcome.
   function appendPlanSummary(
     rowsEl: Element,
-    opts: { durationLabel: string; outcomeLabel: string; artistCount?: number },
+    opts: { durationLabel: string; outcomeLabel: string; artistCount?: number; unavailable?: boolean },
   ) {
-    rowsEl.innerHTML = '';
+    rowsEl.replaceChildren();
     if (answers.eventType) rowsEl.appendChild(buildSummaryRow('Event', EVENT_LABELS[answers.eventType] ?? answers.eventType));
     if (answers.services.length) rowsEl.appendChild(buildSummaryRow('Services', answers.services.map(s => SERVICE_LABELS[s] ?? s).join(', ')));
     // Show the exact count when entered; mark it "estimated" when it was a
@@ -1239,7 +1311,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       rowsEl.appendChild(buildSummaryRow('Service window', opts.durationLabel));
     }
     if (typeof opts.artistCount === 'number') rowsEl.appendChild(buildSummaryRow('Artists needed', `${opts.artistCount}`));
-    if (answers.travelMiles !== null) {
+    if (answers.travelMiles !== null && !opts.unavailable) {
       rowsEl.appendChild(buildSummaryRow('Travel', TRAVEL_BAND_LABELS[answers.travelMiles] ?? `${answers.travelMiles} miles`));
     }
     if (answers.eventDate) rowsEl.appendChild(buildSummaryRow('Date', `${answers.eventDate}${answers.eventTime ? ' at ' + formatDisplayTime(answers.eventTime) : ''}`));
@@ -1247,12 +1319,77 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     rowsEl.appendChild(buildSummaryRow('Quote outcome', opts.outcomeLabel));
   }
 
-  // Current eligibility result — populated by renderRecommendation, read by wireStep7Cta
-  let currentEligibility: ReturnType<typeof assessEligibility> | null = null;
-  let currentAvailabilityStatus: 'confirmed' | 'pending_artist_confirmation' | 'unknown' = 'unknown';
   let currentClassification: ReturnType<typeof classifyQuoteOutcome> | null = null;
+  let eligibilityRequest: AbortController | null = null;
 
-  async function renderRecommendation() {
+  function setChecking(checking: boolean) {
+    const next = qs<HTMLButtonElement>('#btn-next');
+    if (next) next.disabled = checking;
+    qs('#wizard-nav')?.setAttribute('aria-busy', String(checking));
+    const status = qs('#wizard-status');
+    if (status) status.textContent = checking ? 'Checking availability...' : '';
+  }
+
+  function cancelEligibility() {
+    if (!eligibilityRequest) return;
+    eligibilityRequest.abort();
+    eligibilityRequest = null;
+    setChecking(false);
+  }
+
+  async function advanceToPlan() {
+    if (eligibilityRequest || currentStep !== 6) return;
+    const request = new AbortController();
+    eligibilityRequest = request;
+    setChecking(true);
+    // Timeouts fall back to a quote without a confirmed estimate. Navigating
+    // away or editing an answer invalidates the entire transition instead.
+    const timer = window.setTimeout(() => request.abort(), 8000);
+    let stillCurrent = false;
+    let estimateCents: number | null = null;
+    let unavailable = false;
+    try {
+      const res = await fetch('/api/booking-eligibility', {
+        method: 'POST',
+        signal: request.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: answers.eventType ?? '',
+          services: answers.services,
+          kidsCountBucket: answers.kidsCountBucket ?? '',
+          kidsCountActual: answers.kidsCountActual,
+          designStyle: answers.designStyle ?? '',
+          durationMinutes: typeof answers.selectedDurationOption === 'number' ? answers.selectedDurationOption : 120,
+          travelMiles: answers.travelMiles ?? 0,
+          eventDate: answers.eventDate,
+          startTime: answers.eventTime,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok === true && data.status === 'instant-book') {
+        unavailable = data.availability?.status === 'unavailable';
+        if (!unavailable && data.availability?.canEstimate === true &&
+            Number.isSafeInteger(data.pricing?.eventTotalCents)) {
+          estimateCents = data.pricing.eventTotalCents;
+        }
+      }
+    } catch {
+      // The customer can still request a manual availability check.
+    } finally {
+      clearTimeout(timer);
+      stillCurrent = eligibilityRequest === request;
+      if (stillCurrent) {
+        eligibilityRequest = null;
+        setChecking(false);
+      }
+    }
+    if (!stillCurrent || currentStep !== 6) return;
+    renderRecommendation(estimateCents, unavailable);
+    currentStep = 7;
+    showStep(7);
+  }
+
+  function renderRecommendation(estimateCents: number | null = null, unavailable = false) {
     const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
 
     // Compute capacity and eligibility for R8
@@ -1274,97 +1411,22 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       travelMiles: answers.travelMiles ?? 0,
       capacityResult: capacity,
     });
-    currentEligibility = eligibility;
-    currentAvailabilityStatus = 'unknown';
-
-    try {
-      const res = await fetch('/api/booking-eligibility', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventType: answers.eventType ?? '',
-          services: answers.services,
-          kidsCountBucket: answers.kidsCountBucket ?? '',
-          kidsCountActual: answers.kidsCountActual,
-          designStyle: answers.designStyle ?? '',
-          durationMinutes: durationMin,
-          travelMiles: answers.travelMiles ?? 0,
-          eventDate: answers.eventDate,
-          startTime: answers.eventTime,
-        }),
-      });
-      const data = await res.json() as {
-        ok?: boolean;
-        pricing?: typeof eligibility.pricing;
-        availability?: { status?: string; paymentAllowed?: boolean };
-      };
-      if (res.ok && data.ok && data.availability?.status === 'confirmed' && data.availability.paymentAllowed === true) {
-        currentAvailabilityStatus = 'confirmed';
-      } else if (
-        res.ok &&
-        data.ok &&
-        data.availability?.status === 'pending_artist_confirmation' &&
-        data.availability.paymentAllowed === true
-      ) {
-        currentAvailabilityStatus = 'pending_artist_confirmation';
-      }
-    } catch {
-      currentAvailabilityStatus = 'unknown';
-    }
-
     const fastEl = qs('#rec-fast');
     const customEl = qs('#rec-custom');
 
-    // Classify the outcome as exactly one of: instant quote eligible,
-    // manual approval required, custom quote required, unavailable/no checkout.
+    // This planner only submits quotes. An eligibility result can inform
+    // an estimate, but it cannot authorize a hold or a payment.
     const classification = classifyQuoteOutcome({
       eligibilityStatus: eligibility.status,
       reasons: eligibility.reasons,
       travelMiles: answers.travelMiles ?? 0,
-      availabilityConfirmed: currentAvailabilityStatus === 'confirmed',
-      conditionalHoldAvailable: currentAvailabilityStatus === 'pending_artist_confirmation',
+      availabilityConfirmed: false,
+      conditionalHoldAvailable: false,
       customPlanReason: rec.customQuoteTrigger ?? null,
     });
     currentClassification = classification;
 
-    if (classification === 'instant-quote-eligible' && eligibility.pricing) {
-      // ── Instant-book eligible with server-confirmed availability: show pricing + Stripe button ─────
-      show(fastEl);
-      hide(customEl);
-
-      // Summary rows
-      const rowsEl = qs('#rec-summary-rows');
-      if (rowsEl) appendPlanSummary(rowsEl, {
-        durationLabel: formatDurationLabel(answers.selectedDurationOption),
-        outcomeLabel: CLASSIFICATION_LABELS['instant-quote-eligible'],
-        artistCount: capacity.requiredArtistCount,
-      });
-
-      const sellingEl = qs('#rec-selling-copy');
-      if (sellingEl) sellingEl.textContent = rec.sellingCopy;
-
-      const conflictEl = qs('#rec-conflict-warning');
-      if (conflictEl) hide(conflictEl);
-
-      // Show pricing panel, hide standard notice
-      const panel = qs('#rec-pricing-panel');
-      const notice = qs('#rec-standard-notice');
-      show(panel);
-      hide(notice);
-
-      const { eventTotalCents, retainerCents, pricingModel } = eligibility.pricing;
-      const priceEl = qs('#rec-price-display');
-      const retainerEl = qs('#rec-retainer-display');
-      const detailEl = qs('#rec-pricing-detail');
-      if (priceEl) priceEl.textContent = formatCents(eventTotalCents);
-      if (retainerEl) retainerEl.textContent = formatCents(retainerCents);
-      if (detailEl) {
-        const modelNote = pricingModel === 'fixed-package' ? 'Fixed package price' : 'Hourly rate';
-        const travelNote = eligibility.pricing.travelFeeCents > 0 ? ` · Travel fee: ${formatCents(eligibility.pricing.travelFeeCents)}` : '';
-        detailEl.textContent = `${modelNote} · ${capacity.requiredArtistCount} artist${capacity.requiredArtistCount > 1 ? 's' : ''}${travelNote}`;
-      }
-    } else if (classification === 'unavailable-no-checkout') {
-      // ── Availability not server-confirmed: no checkout offered ───
+    if (classification === 'unavailable-no-checkout') {
       show(fastEl);
       hide(customEl);
 
@@ -1373,11 +1435,14 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         durationLabel: formatDurationLabel(answers.selectedDurationOption) !== 'Not selected'
           ? formatDurationLabel(answers.selectedDurationOption)
           : rec.recommendedDurationLabel,
-        outcomeLabel: CLASSIFICATION_LABELS['unavailable-no-checkout'],
+        outcomeLabel: unavailable ? 'Requested time unavailable' : CLASSIFICATION_LABELS['unavailable-no-checkout'],
+        unavailable,
       });
 
       const sellingEl = qs('#rec-selling-copy');
-      if (sellingEl) sellingEl.textContent = rec.sellingCopy;
+      if (sellingEl) sellingEl.textContent = unavailable
+        ? 'Please choose another time or request a quote to discuss alternatives.'
+        : rec.sellingCopy;
 
       const conflictEl = qs('#rec-conflict-warning');
       if (conflictEl) {
@@ -1385,10 +1450,27 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         else { hide(conflictEl); }
       }
 
-      // Show standard notice, hide pricing panel. Option A: availability is unknown,
-      // so online retainer checkout remains unavailable.
-      hide(qs('#rec-pricing-panel'));
-      show(qs('#rec-standard-notice'));
+      const panel = qs('#rec-pricing-panel');
+      const price = qs('#rec-price-display');
+      const detail = qs('#rec-pricing-detail');
+      // Never price a custom window using the two-hour capacity fallback.
+      if (typeof answers.selectedDurationOption === 'number' && eligibility.pricing &&
+          eligibility.pricing.eventTotalCents === estimateCents) {
+        const { eventTotalCents, pricingModel, travelFeeCents } = eligibility.pricing;
+        if (price) price.textContent = formatCents(eventTotalCents);
+        if (detail) {
+          const model = pricingModel === 'fixed-package' ? 'Fixed package' : 'Hourly service';
+          const artists = capacity.requiredArtistCount;
+          const travel = answers.travelMiles === null ? 'Travel to be confirmed'
+            : travelFeeCents > 0 ? `${formatCents(travelFeeCents)} travel` : 'Travel included';
+          detail.textContent = `${model} ${formatCents(eventTotalCents - travelFeeCents)} · ${artists} artist${artists > 1 ? 's' : ''} · ${travel}`;
+        }
+        show(panel);
+      } else {
+        if (price) price.textContent = '';
+        if (detail) detail.textContent = '';
+        hide(panel);
+      }
     } else {
       // ── Manual approval required or custom quote required: no checkout ──
       hide(fastEl);
@@ -1418,29 +1500,13 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     }
   }
 
-  // CTA buttons on step 7 (recommendation screen)
-  // "Request This Quote" → advance to step 8
-  document.addEventListener('click', (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === 'btn-edit-answers') {
-      // Return to the most recent answer step (date/time/location) so the
-      // customer can revise without restarting from Step 1. Back still walks
-      // through every earlier step with all answers preserved.
-      currentStep = 6;
-      showStep(6);
-    }
+  qs('#btn-edit-answers')?.addEventListener('click', () => {
+    if (currentStep !== 7) return;
+    currentStep = 6;
+    showStep(6);
   });
 
-  // Step 7 uses its own CTA — wire it after the recommendation panel is shown
   function wireStep7Cta() {
-    // Wire Stripe "Reserve" button (only visible for instant-book eligible events)
-    const stripeBtn = qs<HTMLButtonElement>('#btn-stripe-reserve');
-    if (stripeBtn && !stripeBtn.dataset.wired) {
-      stripeBtn.dataset.wired = '1';
-      stripeBtn.addEventListener('click', handleStripeReserve);
-    }
-
-    // Add "Request Quote" / "Request Custom Plan" CTA to non-eligible panels
     for (const id of ['rec-fast', 'rec-custom']) {
       const panel = qs(`#${id}`);
       if (!panel || panel.querySelector('.wizard-step7-cta')) continue;
@@ -1450,58 +1516,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       btn.textContent = id === 'rec-fast' ? 'Request This Quote →' : 'Request My Custom Plan →';
       btn.setAttribute('aria-label', id === 'rec-fast' ? 'Request this quote' : 'Request a custom plan');
       btn.addEventListener('click', () => {
+        if (currentStep !== 7 || panel.classList.contains('hidden')) return;
         currentStep = 8;
         showStep(8);
       });
       panel.appendChild(btn);
-    }
-  }
-
-  async function handleStripeReserve() {
-    const btn = qs<HTMLButtonElement>('#btn-stripe-reserve');
-    if (!btn) return;
-    if (!currentEligibility || currentEligibility.status !== 'instant-book') return;
-    if (currentAvailabilityStatus !== 'confirmed' && currentAvailabilityStatus !== 'pending_artist_confirmation') return;
-    if (currentClassification !== 'instant-quote-eligible') return;
-
-    btn.disabled = true;
-    btn.textContent = 'Preparing secure checkout…';
-
-    const durationMin = typeof answers.selectedDurationOption === 'number'
-      ? answers.selectedDurationOption : 120;
-
-    try {
-      const res = await fetch('/api/create-checkout-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventType: answers.eventType ?? '',
-          services: answers.services,
-          kidsCountBucket: answers.kidsCountBucket ?? '',
-          kidsCountActual: answers.kidsCountActual,
-          designStyle: answers.designStyle ?? '',
-          durationMinutes: durationMin,
-          travelMiles: answers.travelMiles ?? 0,
-          eventDate: answers.eventDate,
-          eventTime: answers.eventTime,
-          eventCity: answers.eventCity,
-          customerEmail: answers.email || undefined,
-        }),
-      });
-      const data = await res.json() as { ok: boolean; checkoutUrl?: string; error?: string };
-
-      if (!res.ok || !data.ok || !data.checkoutUrl) {
-        throw new Error(data.error ?? 'Checkout session could not be created');
-      }
-
-      // Redirect to Stripe hosted checkout
-      window.location.href = data.checkoutUrl;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-      const errEl = qs('#wizard-validation-error');
-      if (errEl) { errEl.textContent = msg; show(errEl); }
-      btn.disabled = false;
-      btn.textContent = 'Start 20% Availability Hold →';
     }
   }
 
@@ -1545,6 +1564,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     try {
       const url = new URL(location.href);
       url.hash = '';
+      url.search = '';
       return url.toString().slice(0, 512);
     } catch {
       return location.pathname || '/';
@@ -1660,7 +1680,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
     ATTRIBUTION_KEYS.forEach((key) => {
       if (GOOGLE_CLICK_KEYS.includes(key as (typeof GOOGLE_CLICK_KEYS)[number])) return;
-      const value = ap.get(key);
+      const value = ap.get(key) || (key === 'utm_content' && ap.get('campaign_content'));
       if (!value) return;
       const firstKey = `first_${key}`;
       if (!next[firstKey]) next[firstKey] = value;
@@ -1675,8 +1695,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     });
 
     if (currentGoogleTouch) writeGoogleClickTouchState(googleTouches);
-    writeStoredAttribution(next);
-    return next;
+    const sanitized = browserAttribution(next);
+    writeStoredAttribution(sanitized);
+    return sanitized;
   }
 
   function buildSubmitAttributionPayload(): Record<string, string | null> {
@@ -1718,8 +1739,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   captureWizardAttribution();
 
-  qs('#wizard-quote-form')?.addEventListener('submit', async (e) => {
+  const quoteForm = qs<HTMLFormElement>('#wizard-quote-form');
+  quoteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitting || submitted || currentStep !== 8) return;
+    hide(qs('#step8-fallback-cta'));
     const { valid, errors } = validateStep(8, answers as Parameters<typeof validateStep>[1]);
     if (!valid) {
       const errEl = qs('#step8-error');
@@ -1728,112 +1752,108 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     }
     hide(qs('#step8-error'));
 
-    const submitBtn = qs<HTMLButtonElement>('#btn-submit-quote');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending your request…'; }
-    hide(qs('#step8-fallback-cta'));
-
-    // Check honeypot
-    const honeypot = (qs<HTMLInputElement>('#wizard-quote-form input[name="honeypot"]'))?.value?.trim() ?? '';
-    if (honeypot !== '') {
-      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send My Quote Request →'; }
-      return;
-    }
-
     const selectedPreferredContactMethod = answers.preferredContactMethod;
-    if (!selectedPreferredContactMethod) {
-      const errEl = qs('#step8-error');
-      if (errEl) { errEl.textContent = 'Please choose your preferred contact method.'; show(errEl); }
-      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send My Quote Request →'; }
-      return;
-    }
+    const honeypot = quoteForm.querySelector<HTMLInputElement>('input[name="honeypot"]');
+    if (honeypot?.value.trim() || !selectedPreferredContactMethod) return;
 
-    // Build payload — NO internal fields, NO Stripe credentials
-    const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
-    const attributionPayload = buildSubmitAttributionPayload();
-    const googleTouchState = readGoogleClickTouchState();
-    const payload = {
-      eventType: answers.eventType ?? '',
-      services: answers.services,
-      kidsCountBucket: answers.kidsCountBucket ?? '',
-      kidsCountActual: answers.kidsCountActual ?? null,
-      designStyle: answers.designStyle ?? '',
-      selectedDurationMinutes: answers.selectedDurationOption,
-      recommendedDurationMinutes: rec.recommendedDuration,
-      branch: rec.branch,
-      eventDate: answers.eventDate,
-      eventTime: answers.eventTime,
-      eventCity: answers.eventCity,
-      venueName: answers.venueName || null,
-      travelMiles: answers.travelMiles ?? null,
-      firstName: answers.firstName,
-      lastName: answers.lastName,
-      email: answers.email,
-      phone: answers.phone || null,
-      specialRequests: answers.specialRequests || null,
-      service: answers.lookbookService || null,
-      design_style: answers.lookbookDesignStyle || null,
-      public_look_slug: answers.publicLookSlug || null,
-      public_look_title: answers.publicLookTitle || null,
-      category: answers.lookbookCategory || null,
-      inspiration_image_id: answers.inspirationImageId || null,
-      quoteOutcome: currentClassification,
-      quoteRequestIdempotencyKey: getQuoteRequestIdempotencyKey(),
-      consentAcknowledgement: true,
-      lookbook_inspirations: answers.lookbookInspirations.map((item) => ({
-        public_look_slug: item.publicLookSlug,
-        public_look_title: item.publicTitle,
-        service: item.service,
-        design_style: item.designStyle,
-        category: item.category || null,
-      })),
-      wizardVersion: 'guided-wizard-v1',
-      submittedAt: new Date().toISOString(),
-      preferredContactMethod: selectedPreferredContactMethod,
-      ...attributionPayload,
-    };
-
+    const submitBtn = qs<HTMLButtonElement>('#btn-submit-quote');
+    const back = qs<HTMLButtonElement>('#btn-step8-back');
+    const status = qs('#wizard-status');
+    submitting = true;
+    if (back) back.disabled = true;
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending your request…'; }
+    if (status) status.textContent = 'Sending your request…';
+    quoteForm.setAttribute('aria-busy', 'true');
+    quoteForm.inert = true;
     try {
+      // Build payload — NO internal fields, NO Stripe credentials
+      const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
+      const attributionPayload = buildSubmitAttributionPayload();
+      const googleTouchState = readGoogleClickTouchState();
+      const payload = {
+        eventType: answers.eventType ?? '',
+        services: answers.services,
+        kidsCountBucket: answers.kidsCountBucket ?? '',
+        kidsCountActual: answers.kidsCountActual ?? null,
+        designStyle: answers.designStyle ?? '',
+        selectedDurationMinutes: answers.selectedDurationOption,
+        recommendedDurationMinutes: rec.recommendedDuration,
+        branch: rec.branch,
+        eventDate: answers.eventDate,
+        eventTime: answers.eventTime,
+        eventCity: answers.eventCity,
+        venueName: answers.venueName || null,
+        travelMiles: answers.travelMiles ?? null,
+        firstName: answers.firstName,
+        lastName: answers.lastName,
+        email: answers.email,
+        phone: answers.phone || null,
+        specialRequests: answers.specialRequests || null,
+        service: answers.lookbookService || null,
+        design_style: answers.lookbookDesignStyle || null,
+        public_look_slug: answers.publicLookSlug || null,
+        public_look_title: answers.publicLookTitle || null,
+        category: answers.lookbookCategory || null,
+        inspiration_image_id: answers.inspirationImageId || null,
+        quoteOutcome: currentClassification,
+        quoteRequestIdempotencyKey: getQuoteRequestIdempotencyKey(),
+        consentAcknowledgement: true,
+        lookbook_inspirations: answers.lookbookInspirations.map((item) => ({
+          public_look_slug: item.publicLookSlug,
+          public_look_title: item.publicTitle,
+          service: item.service,
+          design_style: item.designStyle,
+          category: item.category || null,
+        })),
+        wizardVersion: 'guided-wizard-v1',
+        submittedAt: new Date().toISOString(),
+        preferredContactMethod: selectedPreferredContactMethod,
+        ...attributionPayload,
+      };
+
       const { response: res } = await submitOutcomeMeasurementBrowserRoute({
         routeId: 'PLAN_MY_PARTY',
+        fetchImpl: submitWithTimeout,
         basePayload: payload,
         selectedGoogleTouch: googleTouchState.latest,
         firstGoogleTouch: googleTouchState.first,
       });
-      const data = await res.json() as {
-        ok: boolean;
-        received?: boolean;
-        persisted?: boolean;
-        leadId?: string;
-        message: string;
-      };
-      if (!res.ok || !data.ok || data.received !== true || data.persisted !== true) {
-        throw new Error(data.message ?? 'Submission failed');
+      const data: unknown = await res.json();
+      if (res.status !== 200 || res.redirected || !validReceipt(data)) {
+        throw new Error('Submission failed');
       }
+      submitted = true;
+      showConfirmation(data.leadId);
       track('hfla_quote_submit', {
         source: answers.lookbookInspirations.length ? 'party_lookbook' : 'wizard',
-        lead_id: data.leadId || undefined,
+        lead_id: data.leadId,
         public_look_slug: answers.publicLookSlug || undefined,
         inspiration_count: answers.lookbookInspirations.length || undefined,
       });
-      showConfirmation(data.leadId);
-    } catch (err) {
+    } catch {
       const errEl = qs('#step8-error');
       if (errEl) {
-        const msg = err instanceof Error && err.message
-          ? err.message
-          : 'We could not submit your request. Please call/text (310) 800-2860.';
-        errEl.textContent = msg.includes('call/text')
-          ? msg
-          : 'We could not submit your request. Please call/text (310) 800-2860.';
+        errEl.textContent = 'We could not confirm your request. Retry or use the contact options below.';
         show(errEl);
       }
       show(qs('#step8-fallback-cta'));
-      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send My Quote Request →'; }
+    } finally {
+      submitting = false;
+      quoteForm.inert = false;
+      quoteForm.removeAttribute('aria-busy');
+      if (status) status.textContent = '';
+      if (!submitted) {
+        if (back) back.disabled = false;
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send My Quote Request →'; }
+        const error = qs<HTMLElement>('#step8-error');
+        if (error) { error.tabIndex = -1; error.focus(); }
+      }
     }
   });
 
-  function showConfirmation(leadId?: string) {
+  function showConfirmation(leadId: string) {
     clearWizardProgress();
+    hide(qs('#planner-quick-quote'));
     hide(qs('#wizard-steps-container'));
     hide(qs('#wizard-nav'));
     hide(qs('#wizard-progress-wrapper'));
@@ -1860,6 +1880,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         emailEl.textContent = 'Not confirmed yet — Happy Faces LA confirms your booking only after artist availability is verified and confirmation is sent.';
       }
       show(conf);
+      const heading = conf.querySelector('h2');
+      if (heading) { heading.tabIndex = -1; heading.focus(); }
     }
   }
 
@@ -1871,6 +1893,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   // ── Navigation ────────────────────────────────────────────────
   qs('#btn-next')?.addEventListener('click', async () => {
+    if (!initialized || eligibilityRequest || currentStep > 6) return;
     const { valid, errors } = validateStep(currentStep, answers as Parameters<typeof validateStep>[1]);
     if (!valid) {
       const errEl = qs('#wizard-validation-error');
@@ -1896,8 +1919,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         if (errEl) { errEl.textContent = 'Please choose a future date for your event.'; show(errEl); }
         return;
       }
-      await renderRecommendation();
-      wireStep7Cta();
+      await advanceToPlan();
+      return;
     }
 
     currentStep++;
@@ -1910,7 +1933,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   });
 
   qs('#btn-back')?.addEventListener('click', () => {
-    if (currentStep <= 1) return;
+    if (currentStep <= 1 || currentStep > 6) return;
+    cancelEligibility();
     currentStep--;
     showStep(currentStep);
   });
@@ -1918,6 +1942,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // Item 9: Step 8 has no standard nav, so give it its own visible Back control
   // that returns to the plan summary (Step 7) without losing any answers.
   qs('#btn-step8-back')?.addEventListener('click', () => {
+    if (currentStep !== 8 || submitting || submitted) return;
+    hide(qs('#step8-error'));
+    hide(qs('#step8-fallback-cta'));
     currentStep = 7;
     showStep(7);
   });
@@ -1925,30 +1952,27 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // Item 8: clear a lingering step error the moment the customer changes any
   // selection or field on the current step.
   const stepsContainer = qs('#wizard-steps-container');
-  stepsContainer?.addEventListener('change', clearValidationError);
-  stepsContainer?.addEventListener('input', clearValidationError);
-  stepsContainer?.addEventListener('change', persistWizardProgress);
-  stepsContainer?.addEventListener('input', persistWizardProgress);
+  for (const eventName of ['input', 'change']) {
+    stepsContainer?.addEventListener(eventName, (event) => {
+      if (!initialized || submitted || submitting) return;
+      cancelEligibility();
+      clearValidationError();
+      persistWizardProgress();
+      trackFirstAnswer(event);
+    });
+  }
+  window.addEventListener('pagehide', cancelEligibility);
 
-  async function initWizard() {
+  function initWizard() {
     if (initialized) return;
     initialized = true;
     restoreWizardProgress();
     applyLookbookPrefill();
     hydrateWizardControls();
-    track('hfla_quote_start', {
-      source: answers.lookbookInspirations.length ? 'party_lookbook' : 'wizard',
-      public_look_slug: answers.publicLookSlug || undefined,
-      inspiration_count: answers.lookbookInspirations.length || undefined,
-    });
-    if (currentStep >= 5) {
-      initDurationStep();
-    }
-    if (currentStep >= 7) {
-      await renderRecommendation();
-      wireStep7Cta();
-    }
-    showStep(currentStep);
+    wireStep7Cta();
+    if (currentStep >= 5) initDurationStep();
+    if (currentStep >= 7) renderRecommendation();
+    showStep(currentStep, false);
   }
 
   // ── Initialize ────────────────────────────────────────────────

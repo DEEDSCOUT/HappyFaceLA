@@ -49,6 +49,7 @@ export type AttributionCaptureInput = {
   utm_campaign?: string | null;
   utm_term?: string | null;
   utm_content?: string | null;
+  campaign_content?: string | null;
 };
 
 export type CanonicalAttributionRecord = {

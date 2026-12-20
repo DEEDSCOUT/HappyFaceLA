@@ -5,7 +5,7 @@
     Enter your contact details. No payment is due — we'll review your request and send your official quote.
   </p>
 
-  <form id="wizard-quote-form" novalidate class="mt-5 flex flex-col gap-4">
+  <form id="wizard-quote-form" method="post" action="/api/quote-request" novalidate class="mt-5 flex flex-col gap-4">
     <div class="grid gap-4 sm:grid-cols-2">
       <label class="flex flex-col gap-1 text-sm font-medium text-slate-700">
         First name <span class="text-rose-600">*</span>
@@ -110,5 +110,9 @@
     </button>
 
     <p id="step8-error" class="text-rose-700 text-sm hidden" role="alert"></p>
+    <a id="step8-fallback-cta" class="hidden text-sm underline" href="/contact/">Contact</a>
   </form>
+  <button id="btn-step8-back" type="button" class="mt-5 text-sm text-orange-700 underline disabled:opacity-40" aria-label="Back to your plan">
+    ← Back
+  </button>
 </div>

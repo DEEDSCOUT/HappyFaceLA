@@ -11,8 +11,10 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const scanner = resolve(here, '..', '..', 'scripts', 'guard-stripe-secrets.mjs');
 const stripeAudit = resolve(here, '..', '..', 'scripts', 'stripe-audit.mjs');
+/** @type {string[]} */
 const scratchRoots = [];
 
+/** @param {string} root @param {string[]} args */
 function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
 }
@@ -29,12 +31,14 @@ function repo() {
   return root;
 }
 
+/** @param {string} root @param {string} path @param {string} value */
 function write(root, path, value) {
   const absolute = join(root, path);
   mkdirSync(dirname(absolute), { recursive: true });
   writeFileSync(absolute, value, 'utf8');
 }
 
+/** @param {string} root */
 function run(root, cwd = root) {
   const result = spawnSync(process.execPath, [scanner], {
     cwd,

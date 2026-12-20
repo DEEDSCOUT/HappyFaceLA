@@ -160,7 +160,8 @@ const unknownCheckout = await checkoutRequest({
   },
 });
 const unknownCheckoutJson = await unknownCheckout.json();
-assert.equal(unknownCheckout.status, 409, 'checkout refuses unknown availability');
+assert.equal(unknownCheckout.status, 503, 'Phase 2A quarantine rejects even configured test checkout');
+assert.equal(unknownCheckoutJson.code, 'checkout_unavailable');
 assert.equal(unknownCheckoutJson.checkoutUrl, undefined, 'checkout returns no checkout URL when availability is unknown');
 
 console.log('R13-R4 D1 availability controlled implementation tests passed');
@@ -218,13 +219,15 @@ class FakeStatement {
       return { success: true, results: slot ? [structuredClone(slot)] : [] };
     }
     if (normalized.includes('from availability_slots') && normalized.includes('where event_date = ?')) {
-      const [eventDate, startTime, serviceComboKey, travelZone] = this.values;
+      const [eventDate, serviceComboKey, travelZone, startTime, endTime] = this.values;
+      const blocked = (slot) => ['blocked', 'unavailable'].includes(slot.status);
       const results = [...this.db.slots.values()]
         .filter((slot) =>
           slot.event_date === eventDate &&
-          slot.start_time === startTime &&
-          slot.service_combo_key === serviceComboKey &&
-          slot.travel_zone === travelZone)
+          ((blocked(slot) && slot.blocked_reason_code === 'date-blackout') ||
+           (slot.service_combo_key === serviceComboKey && slot.travel_zone === travelZone &&
+            (slot.start_time === startTime || (blocked(slot) && slot.start_time < endTime && slot.end_time > startTime)))))
+        .sort((a, b) => Number(blocked(b)) - Number(blocked(a)))
         .map((slot) => structuredClone(slot));
       return { success: true, results };
     }

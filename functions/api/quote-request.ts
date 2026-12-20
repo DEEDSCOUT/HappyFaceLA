@@ -1,4 +1,5 @@
 import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
+import { wrapNative } from '../../src/lib/forms/native-post.ts';
 // Cloudflare Pages Function - POST /api/quote-request
 //
 // Minimal audited production wrapper for the accepted durable quote-request
@@ -22,7 +23,7 @@ const originalRequest = async (context: PagesFunctionContext): Promise<Response>
         },
       }
     : undefined;
-  return handleQuoteRequest(context.request, context.env, execution);
+  return wrapNative(context.request, request => handleQuoteRequest(request, context.env, execution));
 };
 
 export const onRequest = guardIntake(originalRequest);
