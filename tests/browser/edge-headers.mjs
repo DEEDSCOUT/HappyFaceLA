@@ -13,6 +13,9 @@ test('compiled policy covers every inline script and all ten intake forms', () =
   assert(scripts.split(' ').includes('https://static.cloudflareinsights.com'));
   assert(!scripts.split(' ').includes('https://cloudflareinsights.com'));
   assert(connections.includes('https://cloudflareinsights.com'));
+  assert(connections.includes('https://stats.g.doubleclick.net'));
+  assert(!scripts.includes('doubleclick.net'));
+  assert.equal(policy.match(/doubleclick\.net/g)?.length, 1);
   assert(!connections.includes('https://static.cloudflareinsights.com'));
   assert(!policy.includes('*.cloudflareinsights.com'));
   assert.doesNotMatch(scripts, /unsafe-|\*|data:|blob:/);
