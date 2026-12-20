@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import time
 from dataclasses import dataclass
 from threading import Lock
@@ -31,14 +32,24 @@ class RollbackError(RuntimeError):
         self.code = code
 
 
+class _TransportError(RollbackError):
+    """A network read failed before providing a usable response."""
+
+
 def _require(condition, code):
     if not condition:
         raise RollbackError(code)
 
 
-def _transport(token):
+def _setting(environ, name):
+    value = environ.get(name)
+    return value if isinstance(value, str) else ""
+
+
+def _transport(token, *, allow_post=False):
     # A fresh direct TLS connection per call. No redirects, proxies, or retries.
     def request(method, path):
+        _require(method == "GET" or (allow_post and method == "POST"), "invalid_pages_method")
         connection = http.client.HTTPSConnection("api.cloudflare.com", timeout=5)
         try:
             connection.set_debuglevel(0)
@@ -118,41 +129,21 @@ class _Snapshot:
     databases: tuple
 
 
-class PagesRollback:
-    """Requires explicit pins, authenticated preflight and a second check before POST."""
+class _PagesReader:
+    """Read the pinned production artifact and project without arming recovery."""
 
-    @classmethod
-    def from_env(cls, environ=None, *, request=None, sleep=time.sleep):
-        return cls(os.environ if environ is None else environ, request=request, sleep=sleep)
+    _allow_post = False
 
-    def __init__(self, environ, *, request, sleep):
-        def setting(name):
-            value = environ.get(name)
-            return value if isinstance(value, str) else ""
-
-        _require(setting("HFLA_PAGES_ROLLBACK_ARM") == ARM, "rollback_not_armed")
-        self._account = setting("CLOUDFLARE_ACCOUNT_ID")
-        token = setting("CLOUDFLARE_API_TOKEN")
+    def __init__(self, environ, *, request=None):
+        self._account = _setting(environ, "CLOUDFLARE_ACCOUNT_ID")
+        token = _setting(environ, "CLOUDFLARE_API_TOKEN")
         _require(_HEX_ID.fullmatch(self._account) and re.fullmatch(r"[!-~]{16,1024}", token),
                  "invalid_pages_credentials")
-        self._candidate = _Pin(setting("HFLA_CANDIDATE_DEPLOYMENT_ID"), setting("HFLA_CANDIDATE_SHA"))
-        self._prior = _Pin(setting("HFLA_ROLLBACK_DEPLOYMENT_ID"), setting("HFLA_ROLLBACK_SHA"))
-        _require(self.rollback_sha == BASE_SHA and self.candidate_sha != self.rollback_sha
-                 and self.candidate_id != self.rollback_id, "invalid_rollback_target")
+        self._prior = _Pin(_setting(environ, "HFLA_ROLLBACK_DEPLOYMENT_ID"),
+                           _setting(environ, "HFLA_ROLLBACK_SHA"))
+        _require(self.rollback_sha == BASE_SHA, "invalid_rollback_target")
         self._path = f"/accounts/{self._account}/pages/projects/{PROJECT}"
-        self._request = _transport(token) if request is None else request
-        self._sleep = sleep
-        self._lock = Lock()
-        self._verified = None
-        self._closed = False
-
-    @property
-    def candidate_id(self):
-        return self._candidate.id
-
-    @property
-    def candidate_sha(self):
-        return self._candidate.sha
+        self._request = _transport(token, allow_post=self._allow_post) if request is None else request
 
     @property
     def rollback_id(self):
@@ -165,6 +156,11 @@ class PagesRollback:
     def _call(self, method, suffix=""):
         try:
             response = self._request(method, self._path + suffix)
+        except (ssl.SSLError, PermissionError):
+            # A trust or permission failure must never authorize a recovery recheck.
+            raise RollbackError("pages_request_failed") from None
+        except (OSError, http.client.IncompleteRead):
+            raise _TransportError("pages_request_failed") from None
         except Exception:
             # Providers and transports can include credentials and raw bodies in errors.
             raise RollbackError("pages_request_failed") from None
@@ -184,7 +180,7 @@ class PagesRollback:
         return _Snapshot(project_id, _variables(record.get("env_vars")),
                          _databases(record.get("d1_databases")))
 
-    def _active(self, snapshots):
+    def _active(self, snapshots, *, verify_settings=False):
         project = self._call("GET")
         _require(project.get("name") == PROJECT and project.get("production_branch") == "main"
                  and project.get("id") == snapshots[self._prior].project_id, "project_mismatch")
@@ -198,10 +194,56 @@ class PagesRollback:
             _require(_variables(active["env_vars"]) == saved.variables, "binding_drift")
         if "d1_databases" in active:
             _require(_databases(active["d1_databases"]) == saved.databases, "binding_drift")
+        if verify_settings:
+            configs = project.get("deployment_configs")
+            production = configs.get("production") if isinstance(configs, dict) else None
+            _require(isinstance(production, dict), "missing_production_config")
+            _require(_variables(production.get("env_vars")) == saved.variables
+                     and _databases(production.get("d1_databases")) == saved.databases, "binding_drift")
         return pin
+
+
+class PagesRollback(_PagesReader):
+    """Requires explicit pins, authenticated preflight and a second check before POST."""
+
+    _allow_post = True
+
+    @classmethod
+    def certify_prior(cls, environ):
+        """Verify the active baseline and binding inventory using a GET-only client."""
+        reader = _PagesReader(environ)
+        prior = reader._deployment(reader._prior)
+        reader._active({reader._prior: prior}, verify_settings=True)
+        return {"rollback_target_verified": True, "active_prior_verified": True, "bindings_match": True}
+
+    @classmethod
+    def from_env(cls, environ=None, *, request=None, sleep=time.sleep):
+        return cls(os.environ if environ is None else environ, request=request, sleep=sleep)
+
+    def __init__(self, environ, *, request, sleep):
+        _require(_setting(environ, "HFLA_PAGES_ROLLBACK_ARM") == ARM, "rollback_not_armed")
+        super().__init__(environ, request=request)
+        self._candidate = _Pin(_setting(environ, "HFLA_CANDIDATE_DEPLOYMENT_ID"),
+                               _setting(environ, "HFLA_CANDIDATE_SHA"))
+        _require(self.candidate_sha != self.rollback_sha and self.candidate_id != self.rollback_id,
+                 "invalid_rollback_target")
+        self._sleep = sleep
+        self._lock = Lock()
+        self._verified = None
+        self._state = "ready"
+
+    @property
+    def candidate_id(self):
+        return self._candidate.id
+
+    @property
+    def candidate_sha(self):
+        return self._candidate.sha
 
     def _verify(self):
         prior = self._deployment(self._prior)
+        # Fail on known drift even if the next read would time out.
+        _require(self._verified is None or prior == self._verified[self._prior], "deployment_drift")
         candidate = self._deployment(self._candidate)
         _require(prior.project_id == candidate.project_id, "project_mismatch")
         _require(prior.databases == candidate.databases, "binding_drift")
@@ -213,16 +255,22 @@ class PagesRollback:
 
     def preflight(self):
         with self._lock:
-            _require(not self._closed, "rollback_closed")
-            self._closed = True
-            self._verify()
-            self._closed = False
+            _require(self._state == "ready", "rollback_closed")
+            self._state = "closed"
+            try:
+                self._verify()
+            except _TransportError:
+                # The watcher must stop. Only rollback may recheck a prior good snapshot.
+                if self._verified is not None:
+                    self._state = "recheck"
+                raise
+            self._state = "ready"
         return {"candidate_verified": True, "rollback_target_verified": True}
 
     def rollback(self):
         with self._lock:
-            _require(not self._closed, "rollback_closed")
-            self._closed = True
+            _require(self._state in ("ready", "recheck"), "rollback_closed")
+            self._state = "closed"
             _require(self._verified is not None, "preflight_required")
             self._verify()
         try:

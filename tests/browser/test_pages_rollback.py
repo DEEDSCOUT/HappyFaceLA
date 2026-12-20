@@ -1,5 +1,7 @@
 """Offline Pages fixtures for the controller tests and the browser rehearsal."""
 
+import json
+import ssl
 import sys
 import unittest
 from copy import deepcopy
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from pages_rollback import ARM, BASE_SHA, PagesRollback, RollbackError
+from pages_rollback import ARM, BASE_SHA, PagesRollback, RollbackError, _PagesReader
 
 
 def _uuid(digit):
@@ -62,6 +64,7 @@ class _Pages:
         }
         self.path = "/accounts/" + "a" * 32 + "/pages/projects/happyfacesla"
         self.calls = []
+        self.get_faults = {}
         self.sleeps = []
         self.posts = 0
         self.on_post = self.restore
@@ -83,6 +86,11 @@ class _Pages:
             return self.on_post()
         if method != "GET":
             raise AssertionError("Unexpected operation")
+        if len(self.calls) in self.get_faults:
+            fault = self.get_faults[len(self.calls)]
+            if isinstance(fault, Exception):
+                raise fault
+            return fault
         data = {
             self.path: self.project,
             self.path + "/deployments/" + _uuid("1"): self.candidate,
@@ -96,6 +104,27 @@ def rehearsal_guard(candidate_sha="c" * 40):
     env = _environ(candidate_sha)
     api = _Pages(env)
     return PagesRollback.from_env(env, request=api, sleep=api.sleeps.append), api
+
+
+def _baseline():
+    env = _environ()
+    api = _Pages(env)
+    api.restore()
+    api.project["deployment_configs"] = {"production": {
+        key: deepcopy(api.prior[key]) for key in ("env_vars", "d1_databases")
+    }}
+    keys = ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+            "HFLA_ROLLBACK_DEPLOYMENT_ID", "HFLA_ROLLBACK_SHA")
+    return {key: env[key] for key in keys}, api
+
+
+def _baseline_responses(https, api):
+    response = https.return_value.getresponse.return_value
+    response.status = 200
+    response.read.side_effect = [
+        json.dumps({"success": True, "errors": [], "result": item}).encode()
+        for item in (api.prior, api.project)
+    ]
 
 
 class PagesRollbackTests(unittest.TestCase):
@@ -136,6 +165,145 @@ class PagesRollbackTests(unittest.TestCase):
         self.assert_code("preflight_required", guard.rollback)
         self.assert_code("rollback_closed", guard.preflight)
         self.assertEqual(api.calls, [])
+
+    @patch("pages_rollback.http.client.HTTPSConnection")
+    def test_baseline_certification_reads_only_the_pinned_prior_and_project(self, https):
+        env, api = _baseline()
+        for settings in (env, _environ()):
+            with self.subTest(armed="HFLA_PAGES_ROLLBACK_ARM" in settings):
+                https.reset_mock()
+                _baseline_responses(https, api)
+                result = PagesRollback.certify_prior(settings)
+                self.assertEqual(result, {"rollback_target_verified": True,
+                                          "active_prior_verified": True, "bindings_match": True})
+                self.assertTrue(all(value is True for value in result.values()))
+                project = "/client/v4" + api.path
+                self.assertEqual([call.args for call in https.return_value.request.call_args_list], [
+                    ("GET", project + "/deployments/" + _uuid("2")), ("GET", project),
+                ])
+        https.reset_mock()
+        reader = _PagesReader(_environ())
+        self.assertFalse(hasattr(reader, "rollback"))
+        self.assert_code("invalid_pages_method", lambda: reader._request("POST", api.path))
+        https.assert_not_called()
+
+    @patch("pages_rollback.http.client.HTTPSConnection")
+    def test_baseline_requires_only_the_four_valid_prior_settings(self, https):
+        env, _ = _baseline()
+        self.assertEqual(len(env), 4)
+        for key in env:
+            with self.subTest(key=key), self.assertRaises(RollbackError):
+                PagesRollback.certify_prior({k: v for k, v in env.items() if k != key})
+        self.assert_code("invalid_rollback_target", lambda: PagesRollback.certify_prior(
+            {**env, "HFLA_ROLLBACK_SHA": "d" * 40}))
+        https.assert_not_called()
+
+    @patch("pages_rollback.http.client.HTTPSConnection")
+    def test_baseline_refuses_wrong_target_or_unverified_bindings(self, https):
+        for field, value, code in [
+            (("prior", "id"), _uuid("1"), "deployment_mismatch"),
+            (("prior", "environment"), "preview", "deployment_mismatch"),
+            (("prior", "latest_stage", "status"), "failure", "deployment_not_successful"),
+            (("prior", "deployment_trigger", "metadata", "commit_hash"), "f" * 40,
+             "deployment_source_mismatch"),
+            (("project", "canonical_deployment", "id"), _uuid("1"), "active_deployment_drift"),
+            (("project", "production_branch"), "dev", "project_mismatch"),
+            (("project", "deployment_configs"), {}, "missing_production_config"),
+            (("production", "env_vars"), {}, "invalid_env_bindings"),
+            (("production", "env_vars", "EXTRA"), {"type": "plain_text"}, "binding_drift"),
+            (("production", "d1_databases", "AVAILABILITY_D1", "id"), _uuid("8"), "binding_drift"),
+        ]:
+            with self.subTest(field=field):
+                env, api = _baseline()
+                parent = {"prior": api.prior, "project": api.project,
+                          "production": api.project["deployment_configs"]["production"]}
+                for key in field[:-1]:
+                    parent = parent[key]
+                parent[field[-1]] = value
+                https.reset_mock()
+                _baseline_responses(https, api)
+                self.assert_code(code, lambda: PagesRollback.certify_prior(env))
+                calls = https.return_value.request.call_args_list
+                self.assertEqual([call.args[0] for call in calls], ["GET"] * (1 if field[0] == "prior" else 2))
+
+    def test_periodic_transport_failure_allows_only_a_fresh_rollback_check(self):
+        for call in (4, 5, 6):
+            with self.subTest(failed_get=call):
+                guard, api = rehearsal_guard()
+                guard.preflight()
+                api.get_faults[call] = TimeoutError("untrusted transport data")
+                self.assert_code("pages_request_failed", guard.preflight)
+                self.assert_code("rollback_closed", guard.preflight)
+                self.assertEqual(len(api.calls), call)
+                self.assertTrue(guard.rollback()["restored"])
+                self.assertEqual(api.calls[call:call + 3], api.calls[:3])
+                self.assertEqual(api.calls[call + 3], ("POST", api.calls[0][1] + "/rollback"))
+                self.assert_code("rollback_closed", guard.rollback)
+                self.assertEqual(api.posts, 1)
+
+    def test_read_failure_without_snapshot_or_after_recheck_never_posts(self):
+        guard, api = rehearsal_guard()
+        api.get_faults[3] = TimeoutError()
+        self.assert_code("pages_request_failed", guard.preflight)
+        self.assert_code("rollback_closed", guard.rollback)
+        self.assertEqual(api.posts, 0)
+
+        for fault, code in [
+            (ConnectionResetError(), "pages_request_failed"),
+            ({"success": False}, "pages_request_rejected"),
+            ({"success": True, "result": None}, "invalid_pages_response"),
+        ]:
+            with self.subTest(code=code):
+                guard, api = rehearsal_guard()
+                guard.preflight()
+                api.get_faults = {4: TimeoutError(), 7: fault}
+                self.assert_code("pages_request_failed", guard.preflight)
+                self.assert_code(code, guard.rollback)
+                self.assert_code("rollback_closed", guard.preflight)
+                self.assert_code("rollback_closed", guard.rollback)
+                self.assertEqual(len(api.calls), 7)
+                self.assertEqual(api.posts, 0)
+
+    def test_drift_during_periodic_or_recovery_read_is_permanent(self):
+        for transient in (True, False):
+            for target in ("prior", "candidate", "project"):
+                with self.subTest(transient=transient, target=target):
+                    guard, api = rehearsal_guard()
+                    guard.preflight()
+                    if transient:
+                        api.get_faults[4] = TimeoutError()
+                        self.assert_code("pages_request_failed", guard.preflight)
+                    record = getattr(api, target)
+                    original = deepcopy(record)
+                    if target == "project":
+                        record["canonical_deployment"]["id"] = _uuid("9")
+                        code = "active_deployment_drift"
+                    else:
+                        record["env_vars"]["EXTRA"] = {"type": "plain_text"}
+                        code = "deployment_drift"
+                    if target == "prior":
+                        api.get_faults[len(api.calls) + 2] = TimeoutError()
+                    self.assert_code(code, guard.rollback if transient else guard.preflight)
+                    setattr(api, target, original)
+                    self.assert_code("rollback_closed", guard.rollback)
+                    self.assert_code("rollback_closed", guard.preflight)
+                    self.assertEqual(api.posts, 0)
+
+    def test_non_transport_errors_do_not_grant_a_recheck(self):
+        for fault, code in [
+            (ValueError("untrusted data"), "pages_request_failed"),
+            (ssl.SSLCertVerificationError(), "pages_request_failed"),
+            (PermissionError(), "pages_request_failed"),
+            ({"success": False}, "pages_request_rejected"),
+            ({"success": True, "result": None}, "invalid_pages_response"),
+        ]:
+            with self.subTest(code=code):
+                guard, api = rehearsal_guard()
+                guard.preflight()
+                api.get_faults[5] = fault
+                self.assert_code(code, guard.preflight)
+                self.assert_code("rollback_closed", guard.rollback)
+                self.assertEqual(api.posts, 0)
 
     def test_exact_request_sequence_and_single_use(self):
         guard, api = rehearsal_guard()
@@ -234,19 +402,25 @@ class PagesRollbackTests(unittest.TestCase):
         self.assertEqual(api.posts, 0)
 
     def test_timeout_with_effect_is_reconciled_with_gets_only(self):
-        guard, api = rehearsal_guard()
+        for transient in (True, False):
+            with self.subTest(transient=transient):
+                guard, api = rehearsal_guard()
 
-        def lose_ack():
-            api.restore()
-            raise TimeoutError("untrusted transport data")
+                def lose_ack():
+                    api.restore()
+                    raise TimeoutError("untrusted transport data")
 
-        api.on_post = lose_ack
-        guard.preflight()
-        result = guard.rollback()
-        self.assertTrue(result["restored"])
-        self.assertFalse(result["acknowledged"])
-        self.assertEqual(api.posts, 1)
-        self.assert_code("rollback_closed", guard.rollback)
+                api.on_post = lose_ack
+                guard.preflight()
+                if transient:
+                    api.get_faults[6] = ConnectionResetError()
+                    self.assert_code("pages_request_failed", guard.preflight)
+                result = guard.rollback()
+                self.assertTrue(result["restored"])
+                self.assertFalse(result["acknowledged"])
+                self.assert_code("rollback_closed", guard.rollback)
+                self.assertEqual(api.posts, 1)
+                self.assertEqual([method for method, _ in api.calls[-4:]], ["POST", "GET", "GET", "GET"])
 
     def test_success_ack_does_not_prove_restoration_and_rejection_does_not_retry(self):
         for response in [None, {"success": False}, {"success": True, "result": {"id": _uuid("2")}}]:
