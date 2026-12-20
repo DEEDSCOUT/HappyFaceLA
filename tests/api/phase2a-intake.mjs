@@ -68,7 +68,7 @@ for (const [route, handler, base] of [['lead', lead, direct], ['quote', quote, w
     const first = await post(handler, env, payload);
     const again = await post(handler, env, payload);
     assert.ok(first.persisted && again.duplicate && !again.ownerNotificationSent && !again.sheetWritten && !again.crmPosted);
-    assert.deepEqual(observed, [[true, 'error', true, false, false]]);
+    assert.deepEqual(observed, [[true, 'manual', true, false, false]]);
     const row = db.sql.prepare('SELECT * FROM website_intake').get();
     assert.equal(row.dispatch_state, 'failed');
     assert.equal(row.dispatch_failure_code, 'http_error');
