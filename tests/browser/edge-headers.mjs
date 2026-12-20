@@ -35,29 +35,43 @@ test('the compiled review feed skips only preview builds on project subdomains',
 
 test('compiled policy covers every inline script and all ten intake forms', () => {
   const headers = readFileSync('dist/_headers', 'utf8').replaceAll('\r', '');
-  const enforced = headers.match(/^  Content-Security-Policy: (.+)$/m)[1];
-  const proposed = headers.match(/^  Content-Security-Policy-Report-Only: (.+)$/m)?.[1];
+  const enforcedPolicies = [...headers.matchAll(/^  Content-Security-Policy: (.+)$/gim)];
+  const proposedPolicies = [...headers.matchAll(/^  Content-Security-Policy-Report-Only: (.+)$/gim)];
+  assert.equal(enforcedPolicies.length, 1);
+  assert.equal(proposedPolicies.length, process.env.HFLA_CSP_STAGE === 'enforce' ? 0 : 1);
+  const enforced = enforcedPolicies[0][1];
+  const proposed = proposedPolicies[0]?.[1];
   const policy = proposed ?? enforced;
   assert.match(enforced, /frame-ancestors 'none'/);
   assert.match(enforced, /form-action 'self'/);
   assert.match(enforced, /upgrade-insecure-requests/);
-  if (process.env.HFLA_CSP_STAGE === 'enforce') {
-    assert.equal(proposed, undefined);
-  } else {
-    assert.doesNotMatch(enforced, /script-src|default-src/);
+  if (proposed) {
+    assert.doesNotMatch(enforced, /script-src|connect-src|default-src/);
     assert.match(proposed, /; report-to hfla-observer$/);
     assert.doesNotMatch(proposed, /upgrade-insecure-requests/);
   }
   assert.doesNotMatch(headers, /Reporting-Endpoints:|report-uri /i);
   if (process.env.CF_PAGES_COMMIT_SHA) assert(headers.includes('X-HFLA-Revision: ' + process.env.CF_PAGES_COMMIT_SHA));
-  const scripts = policy.match(/script-src ([^;]+)/)[1];
+  const scripts = policy.match(/(?:^|; )script-src ([^;]+)/)[1];
   const connections = policy.match(/(?:^|; )connect-src ([^;]+)/)[1].split(' ');
   assert(scripts.split(' ').includes('https://static.cloudflareinsights.com'));
   assert(!scripts.split(' ').includes('https://cloudflareinsights.com'));
   assert(connections.includes('https://cloudflareinsights.com'));
-  assert(connections.includes('https://stats.g.doubleclick.net'));
-  assert(!scripts.includes('doubleclick.net'));
-  assert.equal(policy.match(/doubleclick\.net/g)?.length, 1);
+  const isDoubleClick = source => /doubleclick\.net/i.test(source);
+  assert.deepEqual(scripts.split(' ').filter(isDoubleClick), [
+    'https://googleads.g.doubleclick.net/pagead/viewthroughconversion/',
+  ]);
+  assert.deepEqual(connections.filter(isDoubleClick).sort(), [
+    'https://ad.doubleclick.net/ccm/',
+    'https://stats.g.doubleclick.net',
+  ]);
+  // Catch extra permissions in any other directive or header.
+  assert.equal(headers.match(/doubleclick\.net/gi)?.length, 3);
+  assert.deepEqual(connections.filter(source => source.includes('*')).sort(), [
+    'https://*.analytics.google.com', 'https://*.clarity.ms',
+    'https://*.google-analytics.com', 'https://*.google.com',
+  ]);
+  assert.doesNotMatch(policy, /(?:^|\s)https?:(?:\s|;|$)/i);
   assert(!connections.includes('https://static.cloudflareinsights.com'));
   assert(!policy.includes('*.cloudflareinsights.com'));
   assert.doesNotMatch(scripts, /unsafe-|\*|data:|blob:/);
