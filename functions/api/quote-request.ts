@@ -1,3 +1,4 @@
+import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 // Cloudflare Pages Function - POST /api/quote-request
 //
 // Minimal audited production wrapper for the accepted durable quote-request
@@ -11,7 +12,7 @@ type PagesFunctionContext = {
   waitUntil?: (promise: Promise<unknown>) => void;
 };
 
-export const onRequest = async (context: PagesFunctionContext): Promise<Response> => {
+const originalRequest = async (context: PagesFunctionContext): Promise<Response> => {
   const execution = typeof context.waitUntil === 'function'
     ? {
         // Cloudflare's waitUntil is receiver-bound. Keep the provider context as
@@ -23,3 +24,5 @@ export const onRequest = async (context: PagesFunctionContext): Promise<Response
     : undefined;
   return handleQuoteRequest(context.request, context.env, execution);
 };
+
+export const onRequest = guardIntake(originalRequest);

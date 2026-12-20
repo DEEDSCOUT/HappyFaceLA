@@ -1,3 +1,4 @@
+import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import {
   assertLeadNotificationPayloadCanSend,
   buildCanonicalLead,
@@ -427,7 +428,7 @@ function legacyLeadToCanonical(p: LeadPayload, leadId: string, now: string): Can
     });
 }
 
-export const onRequest = async (context: any): Promise<Response> => {
+const originalRequest = async (context: any): Promise<Response> => {
     const { request, env } = context as {
         request: Request;
         env: Env;
@@ -659,3 +660,5 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: false, error: "Unexpected lead processing error" }, 500);
     }
 };
+
+export const onRequest = guardIntake(originalRequest);
