@@ -61,7 +61,7 @@ def exercise(browser, mode):
         page.check("#t-consent-publish")
         page.check("#t-consent-details")
         button.click()
-        page.wait_for_function("!document.getElementById('testimonial-success').classList.contains('hidden')")
+        page.locator('#testimonial-success:not(.hidden)').wait_for(state='attached')
         assert submissions == ["application/json"] and not unexpected and page.url == PAGE
     context.close()
     print(f"PASS testimonial form, JavaScript {mode}")
