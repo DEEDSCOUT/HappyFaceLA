@@ -91,8 +91,9 @@ async def exercise(browser, source, mode):
         release.set()
     posts, violations, held = [], [], []
     widgets = []
+    # Test the full script policy in enforcing mode even during observation.
     csp = next(line.split(": ", 1)[1] for line in (DIST / "_headers").read_text().splitlines()
-               if line.strip().startswith("Content-Security-Policy:"))
+               if line.strip().startswith("Content-Security-Policy") and "script-src " in line)
 
     def check_url(url):
         decoded = unquote_plus(url).lower()

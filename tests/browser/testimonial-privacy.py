@@ -11,7 +11,7 @@ PAGE = "https://forms.invalid/share-your-experience/"
 API = "https://forms.invalid/api/testimonial"
 HTML = (DIST / "share-your-experience/index.html").read_text(encoding="utf-8")
 CSP = next(line.split(": ", 1)[1] for line in (DIST / "_headers").read_text(encoding="utf-8").splitlines()
-           if line.strip().startswith("Content-Security-Policy:"))
+           if line.strip().startswith("Content-Security-Policy") and "script-src " in line)
 
 
 def exercise(browser, mode):

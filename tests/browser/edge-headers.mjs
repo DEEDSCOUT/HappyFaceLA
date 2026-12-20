@@ -35,7 +35,21 @@ test('the compiled review feed skips only preview builds on project subdomains',
 
 test('compiled policy covers every inline script and all ten intake forms', () => {
   const headers = readFileSync('dist/_headers', 'utf8').replaceAll('\r', '');
-  const policy = headers.match(/^  Content-Security-Policy: (.+)$/m)[1];
+  const enforced = headers.match(/^  Content-Security-Policy: (.+)$/m)[1];
+  const proposed = headers.match(/^  Content-Security-Policy-Report-Only: (.+)$/m)?.[1];
+  const policy = proposed ?? enforced;
+  assert.match(enforced, /frame-ancestors 'none'/);
+  assert.match(enforced, /form-action 'self'/);
+  assert.match(enforced, /upgrade-insecure-requests/);
+  if (process.env.HFLA_CSP_STAGE === 'enforce') {
+    assert.equal(proposed, undefined);
+  } else {
+    assert.doesNotMatch(enforced, /script-src|default-src/);
+    assert.match(proposed, /; report-to hfla-observer$/);
+    assert.doesNotMatch(proposed, /upgrade-insecure-requests/);
+  }
+  assert.doesNotMatch(headers, /Reporting-Endpoints:|report-uri /i);
+  if (process.env.CF_PAGES_COMMIT_SHA) assert(headers.includes('X-HFLA-Revision: ' + process.env.CF_PAGES_COMMIT_SHA));
   const scripts = policy.match(/script-src ([^;]+)/)[1];
   const connections = policy.match(/(?:^|; )connect-src ([^;]+)/)[1].split(' ');
   assert(scripts.split(' ').includes('https://static.cloudflareinsights.com'));

@@ -37,10 +37,24 @@ const gateway = [
   "'sha256-J8Mk0Y0gvdLTzoBxBJio/u9T813qxZc8vhqUoxpwOBk='", // data layer initialization
 ];
 const sources = [...new Set([...hashes, ...gateway])].sort();
-const headers = template.replace(marker, marker + ' ' + sources.join(' '));
+// Never weaken navigation or embedding protections while measuring scripts.
+// The release browser listens for securitypolicyviolation. No remote report
+// collector is registered, so visitor URLs and referrers stay on the device.
+const stage = process.env.HFLA_CSP_STAGE ?? 'report-only';
+if (!['report-only', 'enforce'].includes(stage)) throw new Error('Invalid CSP stage');
+const revision = process.env.CF_PAGES_COMMIT_SHA;
+if (revision && !/^[0-9a-f]{40}$/.test(revision)) throw new Error('Invalid revision');
+const base = "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests";
+const compiled = template.replace(marker, marker + ' ' + sources.join(' '));
+const policy = compiled.match(/^  Content-Security-Policy: (.+)$/m)?.[1];
+if (!policy || !policy.endsWith('; upgrade-insecure-requests')) throw new Error('Unexpected policy template');
+const scriptPolicy = policy.replace(/; upgrade-insecure-requests$/, '');
+const staged = stage === 'enforce' ? policy :
+  base + '\n  Content-Security-Policy-Report-Only: ' + scriptPolicy + '; report-to hfla-observer';
+const headers = compiled.replace(policy, () => staged + (revision ? '\n  X-HFLA-Revision: ' + revision : ''));
 const lines = headers.split(/\r?\n/);
 if (lines.some(line => line.length > 2000) || lines.filter(line => line.startsWith('/')).length > 100) {
   throw new Error('Pages _headers limit exceeded');
 }
 await writeFile('dist/_headers', headers);
-console.log('Pages headers:', pages.length, 'documents,', hashes.size, 'compiled script hashes,', gateway.length, 'gateway pins');
+console.log('Pages headers:', stage, pages.length, 'documents,', hashes.size, 'compiled script hashes,', gateway.length, 'gateway pins');
