@@ -17,7 +17,7 @@ from threading import Lock
 
 
 PROJECT = "happyfacesla"
-BASE_SHA = "9a7f811b1d1f8222665fbd9295ab9131e7958f17"
+BASE_SHA = "47f7e4b23bcb1bda9a815dbe72fbfbab220ec9f2"
 ARM = "happyfacesla:production:instant-rollback"
 _UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 _HEX_ID = re.compile(r"[a-f0-9]{32}")

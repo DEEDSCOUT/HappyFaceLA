@@ -1,6 +1,6 @@
 # Phase 2B release controls
 
-Only 2B-1 and 2B-3 are candidates. Service-area source and indexing stay at the main baseline. CI and Preview have no permission to run recovery. No workflow here merges or promotes a build.
+Only 2B-1, 2B-3 and the approved planner copy are candidates. Service-area source and indexing stay at the main baseline. CI and Preview have no permission to run recovery. No workflow here merges or promotes a build.
 
 ## Offline qualification
 
@@ -8,7 +8,7 @@ Build the report-only default with `npm run verify:release`. Run `node --test te
 
 ## After separate written production approval
 
-1. Pin the approved draft head, green CI and Preview, production main and the active successful Pages deployment for `9a7f811b1d1f8222665fbd9295ab9131e7958f17`. Freeze parallel promotions. Verify Pages rollback access, the stored prior binding inventory and safe restoration of the prior build settings. Preserve current secret custody. Stop before merge on drift or missing recovery access.
+1. Pin the approved draft head, green CI and Preview, production main and the active successful Pages deployment for `47f7e4b23bcb1bda9a815dbe72fbfbab220ec9f2`. Freeze parallel promotions. Verify Pages rollback access, the stored prior binding inventory and safe restoration of the prior build settings. Preserve current secret custody. Stop before merge on drift or missing recovery access.
 2. Validate the intended production Turnstile host configuration and production-only bindings. Start with `HFLA_CSP_STAGE=report-only` or leave it absent. Only after approval merge the exact reviewed tree. Confirm the resulting Git SHA, successful production deployment ID and served revision. Rebuild matching headers in a clean, trusted checkout of that SHA with `CF_PAGES_COMMIT_SHA` pinned. Keep the browser and recovery runner ready before exposure.
 3. Run the watcher from that verified release tree only. Inject `CLOUDFLARE_ACCOUNT_ID`, narrowly scoped `CLOUDFLARE_API_TOKEN`, `HFLA_CANDIDATE_DEPLOYMENT_ID`, `HFLA_CANDIDATE_SHA`, `HFLA_ROLLBACK_DEPLOYMENT_ID`, `HFLA_ROLLBACK_SHA` and the explicit arm value `HFLA_PAGES_ROLLBACK_ARM=happyfacesla:production:instant-rollback` through the trusted process environment. Never use PR CI credentials. Run `python -B scripts/phase2b_watch.py --watch-production report-only`.
 4. The watch samples 33 routes on desktop and mobile, performs a final sweep starting after five minutes and checks the matching revision, headers, form safety, Checkout 503, errors, policy events, both gateway executions and Insights loading and emission. It discards outgoing measurements. No remote CSP collector is required. Require exit 0 and a positive pass result.
