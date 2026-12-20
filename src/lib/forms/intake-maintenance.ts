@@ -37,21 +37,32 @@ async function readSignedBody(request: Request) {
   return buffer.slice(0, offset);
 }
 
+// Submission and confirmation share the same bounded, deployment-only credential.
+// The shorter 45-second signature is used only to admit the original request.
+export function activeCanaryCredential(env: object) {
+  const credential = Reflect.get(env, 'CANARY_BYPASS_SECRET');
+  if (typeof credential !== 'string') return;
+  const config = /^v1\.([a-f0-9]{24})\.(\d{10})\.([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(credential);
+  if (!config) return;
+  const [, run, end, bodyHash, key] = config;
+  const remaining = Number(end) - Math.floor(Date.now() / 1000);
+  if (remaining <= 0 || remaining > 7200) return;
+  return { run, end, bodyHash, key };
+}
+
 async function authorize(request: Request, env: object, mode: unknown) {
   if ((mode !== 'pages-only' && mode !== 'canary') || request.url !== endpoint ||
       request.headers.has('content-encoding') ||
       (request.headers.has('transfer-encoding') && request.headers.has('content-length'))) return;
   const auth = /^v1\.(probe|submit)\.(\d{10})\.([a-f0-9]{64})$/.exec(request.headers.get(proof) ?? '');
   if (!auth) return;
-  const credential = Reflect.get(env, 'CANARY_BYPASS_SECRET');
-  if (typeof credential !== 'string') return;
-  const config = /^v1\.([a-f0-9]{24})\.(\d{10})\.([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(credential);
-  if (!config || config[1] !== request.headers.get(selector)) return;
+  const config = activeCanaryCredential(env);
+  if (!config || config.run !== request.headers.get(selector)) return;
   const [, op, issued, signature] = auth;
-  const [, run, end, bodyHash, key] = config;
+  const { run, end, bodyHash, key } = config;
   const now = Math.floor(Date.now() / 1000);
   const expires = Math.min(Number(issued) + 45, Number(end));
-  if (now < Number(issued) || now >= expires || Number(end) - now > 7200) return;
+  if (now < Number(issued) || now >= expires) return;
   const probe = op === 'probe';
   const canonical = ['v1', op, issued, end, run, 'POST', endpoint, probe ? '-' : bodyHash].join('\n');
   const verifier = await crypto.subtle.importKey('raw', bytes(key), {name:'HMAC', hash:'SHA-256'}, false, ['verify']);

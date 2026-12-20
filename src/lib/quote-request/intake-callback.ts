@@ -1,4 +1,5 @@
 import type { IntakeEnv } from './intake.ts';
+import { activeCanaryCredential } from '../forms/intake-maintenance.ts';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const hex = (data: ArrayBuffer) => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, '0')).join('');
@@ -24,9 +25,15 @@ const credential = (value: unknown): value is string =>
 function configured(env: IntakeEnv) {
   const header = env.MAKE_CALLBACK_API_KEY;
   const proof = env.MAKE_CALLBACK_PROOF_KEY;
-  if (env.PHASE2A_DISPATCH_ENABLED === 'native' && credential(header) && credential(proof) &&
-      header !== proof && [header, proof].every(key =>
-        key !== env.MAKE_WEBHOOK_API_KEY && key !== env.QUOTE_REQUEST_MAKE_SHARED_SECRET)) return { header, proof };
+  if (env.PHASE2A_DISPATCH_ENABLED !== 'native' || !credential(header) || !credential(proof) ||
+      header === proof || [header, proof].some(key =>
+        key === env.MAKE_WEBHOOK_API_KEY || key === env.QUOTE_REQUEST_MAKE_SHARED_SECRET)) return;
+  if (env.HFLA_INTAKE_MAINTENANCE !== 'canary') return { header, proof, canary: undefined };
+  const canary = activeCanaryCredential(env);
+  if (!canary || Reflect.get(env, 'OUTCOME_MEASUREMENT_CAPTURE_ENABLED') !== 'false' ||
+      typeof env.MAKE_WEBHOOK_API_KEY !== 'string' || !/^[!-~]{1,512}$/.test(env.MAKE_WEBHOOK_API_KEY) ||
+      [header, proof, env.MAKE_WEBHOOK_API_KEY, env.QUOTE_REQUEST_MAKE_SHARED_SECRET].includes(canary.key)) return;
+  return { header, proof, canary };
 }
 
 const importKey = (secret: string) => crypto.subtle.importKey('raw', utf8(secret),
@@ -43,8 +50,12 @@ async function authenticate(key: CryptoKey, presented: string | null) {
 
 // The signing key and fingerprint stay on Pages. Knowing an ID and the shared
 // callback header alone does not produce a delivery capability.
-function scope(id: string, effect: Effect, row: Receipt) {
-  return utf8(['hfla/confirm-effect/v1', id, effect, row.received_at, row.request_fingerprint].join('\n'));
+function scope(id: string, effect: Effect, row: Receipt, canary: ReturnType<typeof activeCanaryCredential>) {
+  const fields = ['hfla/confirm-effect/v1', id, effect, row.received_at, row.request_fingerprint];
+  // Only the opaque proof leaves Pages. Replacing the signer invalidates its
+  // proofs even if a deployment accidentally reuses the public run selector.
+  if (canary) fields.push('canary', canary.run, canary.end, canary.bodyHash, canary.key);
+  return utf8(fields.join('\n'));
 }
 
 // With neither binding the original sender remains unchanged. A partial rollout
@@ -56,7 +67,7 @@ export async function dispatchProofs(env: IntakeEnv, id: string, row: Receipt): 
   if (!secrets) return null;
   try {
     const key = await importKey(secrets.proof);
-    const issue = async (effect: Effect) => hex(await crypto.subtle.sign('HMAC', key, scope(id, effect, row)));
+    const issue = async (effect: Effect) => hex(await crypto.subtle.sign('HMAC', key, scope(id, effect, row, secrets.canary)));
     return {
       owner_callback_proof: await issue('ownerNotificationSent'),
       sheet_callback_proof: await issue('sheetWritten'),
@@ -109,7 +120,7 @@ export async function confirmEffect(request: Request, env: IntakeEnv): Promise<R
   if (request.url !== endpoint) return reply(404);
   try {
     const secrets = configured(env);
-    if (!secrets || (env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0') return reply(503);
+    if (!secrets || (!secrets.canary && (env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0')) return reply(503);
     if (!await authenticate(await importKey(secrets.header), request.headers.get('X-HFLA-Callback-Key'))) return reply(401);
     if (request.headers.has('content-encoding') ||
         !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get('content-type') ?? '')) return reply(415);
@@ -120,13 +131,28 @@ export async function confirmEffect(request: Request, env: IntakeEnv): Promise<R
     const { website_lead_id: id, effect, evidence_sha256: evidence, proof } = body;
     if (evidence === proof || evidence === secrets.header) return reply(400);
     const target = effect === 'ownerNotificationSent' ? 'owner' : 'sheet';
+    // Only the signed insert can reserve a canary_ key. Match the active run
+    // and expiry in D1 again at mutation time, including the exact-replay path.
+    const { canary } = secrets;
+    const eligible = "website_lead_id=? AND dispatch_state<>'disabled' " +
+      "AND COALESCE(dispatch_failure_code,'')<>'configuration' AND json_extract(canonical_payload_json,'$.callbackVersion')=1 " +
+      (canary
+        ? "AND idempotency_key=? AND key_kind='content' AND route='/api/lead' AND source_page='/contact/' " +
+          "AND json_extract(canonical_payload_json,'$.sourcePage')='/contact/' " +
+          "AND json_type(canonical_payload_json,'$.isInternalTest')='true' " +
+          "AND json_extract(canonical_payload_json,'$.message')=? AND unixepoch() < ?"
+        : "AND idempotency_key NOT GLOB 'canary_*'");
+    const criteria = canary
+      ? [id, 'canary_' + canary.run, 'TEST-CANARY ' + canary.run + ' DO NOT QUOTE DO NOT BOOK', Number(canary.end)]
+      : [id];
     const row = await db.prepare(
-      "SELECT received_at, request_fingerprint FROM website_intake WHERE website_lead_id=? " +
-      "AND dispatch_state<>'disabled' AND COALESCE(dispatch_failure_code,'')<>'configuration' " +
-      "AND json_extract(canonical_payload_json,'$.callbackVersion')=1",
-    ).bind(id).first<Receipt>();
+      "SELECT received_at, request_fingerprint FROM website_intake WHERE " + eligible,
+    ).bind(...criteria).first<Receipt>();
     if (!row || !await crypto.subtle.verify('HMAC', await importKey(secrets.proof),
-      Uint8Array.from(proof.match(/../g)!, byte => parseInt(byte, 16)), scope(id, effect, row))) return reply(409);
+      Uint8Array.from(proof.match(/../g)!, byte => parseInt(byte, 16)), scope(id, effect, row, canary))) return reply(409);
+    const sameReceipt = "AND EXISTS (SELECT 1 FROM website_intake WHERE " + eligible +
+      " AND received_at=? AND request_fingerprint=?) ";
+    const receipt = [...criteria, row.received_at, row.request_fingerprint];
 
     // An inline callback may precede the webhook ACK. Only the original pending
     // version can advance. The 0007 triggers atomically record UTC time, the
@@ -137,11 +163,9 @@ export async function confirmEffect(request: Request, env: IntakeEnv): Promise<R
       const changed = await db.prepare(
         "UPDATE website_intake_effects SET state='confirmed', version=1, evidence_ref=?, updated_at=? " +
         "WHERE website_lead_id=? AND effect=? AND state='pending' AND version=0 AND attempt_count=0 " +
-        "AND evidence_ref IS NULL AND failure_code IS NULL " +
-        "AND EXISTS (SELECT 1 FROM website_intake WHERE website_lead_id=? AND received_at=? AND request_fingerprint=? " +
-        "AND json_extract(canonical_payload_json,'$.callbackVersion')=1) " +
+        "AND evidence_ref IS NULL AND failure_code IS NULL " + sameReceipt +
         "AND NOT EXISTS (SELECT 1 FROM website_intake_evidence WHERE evidence_ref=?) RETURNING version",
-      ).bind(evidence, new Date(now).toISOString(), id, target, id, row.received_at, row.request_fingerprint, evidence)
+      ).bind(evidence, new Date(now).toISOString(), id, target, ...receipt, evidence)
         .first<{version: number}>();
       if (changed?.version === 1) return reply(204);
     }
@@ -149,8 +173,8 @@ export async function confirmEffect(request: Request, env: IntakeEnv): Promise<R
     // same effect is a no-op, including after the first-write window closes.
     const repeat = await db.prepare(
       "SELECT 1 FROM website_intake_effects WHERE website_lead_id=? AND effect=? " +
-      "AND state='confirmed' AND version=1 AND attempt_count=0 AND evidence_ref=?",
-    ).bind(id, target, evidence).first();
+      "AND state='confirmed' AND version=1 AND attempt_count=0 AND evidence_ref=? " + sameReceipt,
+    ).bind(id, target, evidence, ...receipt).first();
     return reply(repeat ? 204 : 409);
   } catch {
     return reply(503);
