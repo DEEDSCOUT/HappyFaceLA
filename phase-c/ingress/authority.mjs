@@ -75,6 +75,29 @@ function snapshot(event, cfg) {
   }
 }
 
+// A Checkout Session can be reserved before its PI exists. Do not grant a
+// credit on the strength of metadata, payment amount, or webhook order.
+async function resolveSession(fact, intent, cfg) {
+  const list = await cfg.read('/v1/checkout/sessions?payment_intent=' + fact.pi + '&limit=100');
+  if (list?.object !== 'list' || list.url !== '/v1/checkout/sessions' ||
+      list.has_more !== false || !Array.isArray(list.data) || list.data.length > 1) return false;
+  if (!list.data.length) return !fact.session;
+  const row = list.data[0];
+  if (!sessionId(row?.id, true) || (fact.session && row.id !== fact.session)) return false;
+  const fresh = await cfg.read('/v1/checkout/sessions/' + row.id);
+  const valid = s => direct(s, true) && s.object === 'checkout.session' && s.id === row.id &&
+    s.payment_intent === fact.pi && validTime(s.created, cfg.start) && s.created <= intent.created &&
+    s.mode === 'payment' && s.amount_total === intent.amount &&
+    s.payment_link === null && s.recovered_from === null &&
+    (fact.decision === 'failed' || fact.decision === 'expired'
+      ? ['open','expired'].includes(s.status) && s.payment_status === 'unpaid'
+      : s.status === 'complete' && s.payment_status === 'paid');
+  if (!valid(row) || !valid(fresh) || fresh.created !== row.created ||
+      fresh.status !== row.status || fresh.payment_status !== row.payment_status) return false;
+  fact.session = row.id;
+  return true;
+}
+
 // The preview transport supplies authenticated, fresh readbacks. Production
 // always uses the fixed-origin, read-only Stripe transport from handler.mjs.
 export async function verify(event, cfg) {
@@ -90,7 +113,7 @@ export async function verify(event, cfg) {
   if (fact.session) {
     const session = await read('/v1/checkout/sessions/' + fact.session);
     if (!direct(session, live) || session.object !== 'checkout.session' || session.id !== fact.session ||
-        !validTime(session.created, cfg.start) || session.mode !== 'payment' ||
+        !validTime(session.created, cfg.start) || (cfg.c102 && event.created < session.created) || session.mode !== 'payment' ||
         session.payment_intent !== fact.pi || session.amount_total !== fact.amount ||
         session.status !== o.status || session.payment_status !== o.payment_status) return null;
   }
@@ -100,6 +123,7 @@ export async function verify(event, cfg) {
       (live && !validTime(intent.created, cfg.start)) || !cents(intent.amount) || !intent.amount ||
       (!fact.dispute && intent.amount !== fact.amount) ||
       (fact.charge !== undefined && intent.latest_charge !== fact.charge)) return null;
+  if (cfg.c102 && (event.created < intent.created || !await resolveSession(fact, intent, cfg))) return null;
   if (fact.decision === 'failed' || fact.decision === 'expired') {
     if (!noPayment(intent) || (fact.decision === 'failed' && intent.status !== o.status)) return null;
     return { ...fact, charge: intent.latest_charge };

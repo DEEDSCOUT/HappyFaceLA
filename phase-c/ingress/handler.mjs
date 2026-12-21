@@ -1,4 +1,4 @@
-import { authenticate, hash, stripeId } from './signing.mjs';
+import { authenticate, digest, hash, stripeId } from './signing.mjs';
 import { verify, versionAllowed } from './authority.mjs';
 import { record } from './storage.mjs';
 
@@ -22,9 +22,10 @@ async function receive(request, cfg) {
   }
 }
 
-function stripeReader(key, version) {
+function stripeReader(key, version, c102) {
   return async path => {
-    if (!/^\/v1\/(?:account|balance|(?:checkout\/sessions|payment_intents|charges|disputes)\/[A-Za-z0-9_]+)$/.test(path)) {
+    const linked = c102 && /^\/v1\/checkout\/sessions\?payment_intent=pi_[A-Za-z0-9_]{1,128}&limit=100$/.test(path);
+    if (!linked && !/^\/v1\/(?:account|balance|(?:checkout\/sessions|payment_intents|charges|disputes)\/[A-Za-z0-9_]+)$/.test(path)) {
       throw Error('unapproved read');
     }
     const response = await fetch('https://api.stripe.com' + path, {
@@ -52,10 +53,19 @@ export async function handleProduction(request, env) {
         typeof env.HFLA_STRIPE_LIVE_AFTER !== 'string' || !/^[1-9]\d{9}$/.test(env.HFLA_STRIPE_LIVE_AFTER) ||
         Number(env.HFLA_STRIPE_LIVE_AFTER) > Math.floor(Date.now()/1000) ||
         typeof env.STRIPE_READ_KEY !== 'string' || !/^rk_live_[A-Za-z0-9]{16,256}$/.test(env.STRIPE_READ_KEY)) return reply();
+    // New reservations use a disjoint namespace. Partial C10.2 configuration
+    // must never fall back to the earlier receiver or an unreviewed API key.
+    const c102 = env.HFLA_STRIPE_ENROLLMENT === 'c102';
+    if (c102) {
+      if (env.HFLA_STRIPE_API_VERSION !== '2026-04-22.dahlia' ||
+          !hash(env.HFLA_STRIPE_READER_SHA256) ||
+          await digest(env.STRIPE_READ_KEY) !== env.HFLA_STRIPE_READER_SHA256) return reply();
+    } else if (env.HFLA_STRIPE_ENROLLMENT !== undefined ||
+               env.HFLA_STRIPE_READER_SHA256 !== undefined) return reply();
     return receive(request, {
-      live: true, origin, db: env.PAYMENTS_D1, secret: env.STRIPE_WEBHOOK_SECRET,
+      live: true, c102, origin, db: env.PAYMENTS_D1, secret: env.STRIPE_WEBHOOK_SECRET,
       accountHash: env.HFLA_STRIPE_ACCOUNT_HASH, version: env.HFLA_STRIPE_API_VERSION,
-      start: Number(env.HFLA_STRIPE_LIVE_AFTER), read: stripeReader(env.STRIPE_READ_KEY, env.HFLA_STRIPE_API_VERSION),
+      start: Number(env.HFLA_STRIPE_LIVE_AFTER), read: stripeReader(env.STRIPE_READ_KEY, env.HFLA_STRIPE_API_VERSION, c102),
     });
   } catch {
     return reply();

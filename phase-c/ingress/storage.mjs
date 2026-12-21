@@ -24,12 +24,22 @@ const read = `SELECT s.*,l.event_hash AS ledger_event,l.booking_id AS ledger_boo
 export async function record(event, fact, cfg) {
   const { db, accountHash, live } = cfg;
   const mode = Number(live);
-  const reference = await digest('b3/reference/' + (fact.pi ?? fact.session));
+  const primary = await digest((cfg.c102 ? 'c102' : 'b3') + '/reference/' + (fact.pi ?? fact.session));
+  const deferred = cfg.c102 && fact.pi && fact.session ? await digest('c102/reference/' + fact.session) : null;
   const eventHash = await digest('b3/event/' + event.id);
-  const match = await db.prepare(crosswalk).bind(accountHash, mode, reference).all();
+  // A known PI is pinned at reservation. A deferred session has its own key.
+  // Never choose between two candidates or accept an older namespace.
+  const match = deferred
+    ? await db.prepare('SELECT * FROM stripe_installment_crosswalk_v1 WHERE account_hash=? AND livemode=? AND reference_hash IN (?,?)')
+        .bind(accountHash, mode, primary, deferred).all()
+    : await db.prepare(crosswalk).bind(accountHash, mode, primary).all();
   if (match?.success !== true || !Array.isArray(match.results)) return 503;
   if (match.results.length !== 1) return 409;
   const c = match.results[0];
+  const reference = deferred && c.reference_hash === deferred ? deferred : primary;
+  if (cfg.c102 && ((c.session_hash !== null) !== !!fact.session ||
+      !/^BOOK-REAL-\d{8}-\d{3}$/.test(c.booking_id) ||
+      c.status_column !== (c.booking_id.endsWith('-204') ? 'Y' : 'X'))) return 409;
   if (c.account_hash !== accountHash || c.livemode !== mode || c.reference_hash !== reference ||
       c.gross_cents !== fact.amount || c.gross_cents !== c.service_cents + c.reimbursement_cents ||
       (c.charge_hash !== null && (!fact.charge || c.charge_hash !== await digest('b3/charge/' + fact.charge))) ||
