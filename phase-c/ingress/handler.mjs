@@ -40,7 +40,13 @@ function stripeReader(key, version) {
 export async function handleProduction(request, env) {
   try {
     const origin = 'https://happyfacesla.com';
-    if (env?.HFLA_STRIPE_WEBHOOK_MODE !== 'approved-live-shadow' ||
+    const mode = env?.HFLA_STRIPE_WEBHOOK_MODE;
+    if (mode === 'dark') {
+      const blocked = reply();
+      blocked.headers.set('X-HFLA-Webhook-Mode', 'dark');
+      return blocked;
+    }
+    if (mode !== 'approved-live-shadow' ||
         request.url !== origin + route || request.method !== 'POST' ||
         !hash(env.HFLA_STRIPE_ACCOUNT_HASH) || !versionAllowed(env.HFLA_STRIPE_API_VERSION) ||
         typeof env.HFLA_STRIPE_LIVE_AFTER !== 'string' || !/^[1-9]\d{9}$/.test(env.HFLA_STRIPE_LIVE_AFTER) ||

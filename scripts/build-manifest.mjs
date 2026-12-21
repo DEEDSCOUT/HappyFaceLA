@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,15 +30,20 @@ function firstEnv(...names) {
 const imageManifest = await readFile(imageManifestPath, "utf8");
 const homepageHtml = await readFile(join(distDir, "index.html"), "utf8");
 
+// Never label a release with an unrelated environment override.
+const head = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+const revision = firstEnv("CF_PAGES_COMMIT_SHA", "GITHUB_SHA", "COMMIT_SHA") ?? head;
+if (!/^[a-f0-9]{40}$/.test(revision) || revision !== head) {
+  throw new Error("Release revision does not match source checkout");
+}
+
 const buildManifest = {
   generatedAt: new Date().toISOString(),
   deploymentSourcePath: rootDir,
   gitBranch:
     firstEnv("CF_PAGES_BRANCH", "GITHUB_REF_NAME", "BRANCH_NAME") ??
     "unavailable_no_git_invocation",
-  gitCommit:
-    firstEnv("CF_PAGES_COMMIT_SHA", "GITHUB_SHA", "COMMIT_SHA") ??
-    "unavailable_no_git_invocation",
+  gitCommit: revision,
   homepageVisualBaselineVersion: baselineVersion,
   imageManifestSha256: sha256(imageManifest),
   homepageHtmlSha256: sha256(homepageHtml),

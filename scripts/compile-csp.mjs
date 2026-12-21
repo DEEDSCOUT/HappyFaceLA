@@ -60,19 +60,28 @@ export function compileHeaders(dir) {
   const previous=existsSync(headerPath)?readFileSync(headerPath,'utf8'):'';
   const base=previous.split(marker)[0].trimEnd();
   if (/^\s*Content-Security-Policy:/im.test(base)) throw Error('Existing CSP requires explicit integration');
+  const {gitCommit} = JSON.parse(readFileSync(join(dir,'build-manifest.json'),'utf8'));
+  if (typeof gitCommit !== 'string' || !/^[a-f0-9]{40}$/.test(gitCommit) ||
+      /^\s*(?:!\s*)?X-HFLA-Release\b/im.test(base)) throw Error('Missing or conflicting release identity');
+  const release='  X-HFLA-Release: '+gitCommit;
   const html=readdirSync(dir,{recursive:true}).filter(f=>f.endsWith('.html')).sort();
   if (!html.length || html.length>100) throw Error('Unexpected route count');
   const rows=[base,marker];
+  const rules=new Set();
+  const append=(route,csp)=>{
+    if (rules.has(route) || rules.size>=100) throw Error('Duplicate or excess Pages rule');
+    rules.add(route);
+    rows.push(route,csp,release);
+  };
   for (const path of html) {
     const url='/'+path.replaceAll('\\','/').replace(/(^|\/)index\.html$/,'$1');
     const policy=policyForHtml(readFileSync(join(dir,path),'utf8'));
     const row='  Content-Security-Policy: '+policy;
     if (row.length>2000) throw Error('Header too long at '+url);
-    rows.push(url,row);
+    append(url,row);
     // Pages normalizes /404.html to its extensionless canonical URL.
-    if (url === '/404.html') rows.push('/404',row);
+    if (url === '/404.html') append('/404',row);
   }
-  if ((rows.length-2)/2 > 100) throw Error('Pages route rule limit exceeded');
   writeFileSync(headerPath,rows.join('\n').trim()+'\n');
   return {routes:html.length, output:headerPath};
 }

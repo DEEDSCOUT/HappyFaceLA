@@ -144,7 +144,7 @@ def review_fixture(payload):
     return dict(initials=[(r['authorName'].strip()[:1] or '?').upper() for r in reviews], maps=maps)
 
 
-async def exercise(browser, origin, route, size):
+async def exercise(browser, origin, route, size, release):
     path, file, policy = route
     width, height = size
     case = dict(path=path, viewport=list(size), errors=[], diagnostics=[], requests=0, **dict.fromkeys(CHANNELS, 0))
@@ -224,7 +224,9 @@ async def exercise(browser, origin, route, size):
         doc = await page.goto(origin + path, timeout=45000)
         allowed = [origin + path] + ([origin + '/404'] if path == '/404.html' else [])
         case.update(status=doc.status, htmlMatch=await doc.body() == file.read_bytes(),
-                    cspMatch=await doc.header_values('content-security-policy') == [policy])
+                    cspMatch=await doc.header_values('content-security-policy') == [policy],
+                    releaseMatch=await doc.header_values('x-hfla-release') == [release])
+        check(case['releaseMatch'], 'release-drift')
         check(doc.url in allowed and doc.status == 200, 'document')
         check(case['htmlMatch'], 'html-drift')
         check(case['cspMatch'], 'csp-drift')
@@ -279,6 +281,9 @@ async def exercise(browser, origin, route, size):
 
 async def sweep(args, report):
     routes = manifest(args.dist)
+    release = json.loads((args.dist / 'build-manifest.json').read_bytes())['gitCommit']
+    if not re.fullmatch('[a-f0-9]{40}',release):
+        raise ValueError('invalid-release')
     safe = {'USERPROFILE', 'LOCALAPPDATA', 'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'APPDATA',
             'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'HOMEPATH', 'HOMEDRIVE', 'TEMP', 'TMP',
             'TMPDIR', 'HOME', 'LANG', 'SYSTEMDRIVE', 'PLAYWRIGHT_BROWSERS_PATH'}
@@ -302,7 +307,7 @@ async def sweep(args, report):
 
             async def worker():
                 for route, size in queue:
-                    report['cases'].append(await exercise(browser, args.origin, route, size))
+                    report['cases'].append(await exercise(browser, args.origin, route, size, release))
 
             try:
                 await asyncio.gather(*(worker() for _ in range(args.workers)))
