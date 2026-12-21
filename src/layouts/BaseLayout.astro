@@ -1,9 +1,16 @@
 ---
+import PrivacyChoices from "../components/PrivacyChoices.astro";
+import consentRuntime from "../measurement/consent.js?raw";
+import transportRuntime from "../measurement/google-transport.js?raw";
+import { measurementBuild } from "../measurement/destination.mjs";
+const measurement = measurementBuild();
+const runtime = measurement.mode === "off" ? consentRuntime :
+  "(() => {\n" + transportRuntime + "\n" + consentRuntime + "\n})();";
 import Header from "../components/layout/Header.astro";
 import Footer from "../components/layout/Footer.astro";
 import MobileStickyCtas from "../components/layout/MobileStickyCtas.astro";
 import SeoHead from "../components/seo/SeoHead.astro";
-import globalStyles from "../styles/global.css?url";
+import "../styles/global.css";
 
 interface Props {
   title: string;
@@ -27,37 +34,16 @@ const {
 <!doctype html>
 <html lang="en">
   <head>
-    <!-- Load the layout rules before scripts can trigger an unstyled paint. -->
-    <link rel="stylesheet" href={globalStyles} />
     <SeoHead title={title} description={description} canonicalPath={canonicalPath} noindex={noindex} jsonLd={jsonLd} />
     {homepageVisualBaseline && (
       <meta name="hfla-homepage-visual-baseline" content={homepageVisualBaseline} />
     )}
-    <!-- Google Analytics 4 tracking for Happy Faces LA -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-7NH6RY78TK"></script>
-    <script is:inline>
-      window.dataLayer = window.dataLayer || [];
-      function gtag() { window.dataLayer.push(arguments); }
-      gtag("js", new Date());
-      gtag("config", "G-7NH6RY78TK");
-    </script>
-    <!-- Microsoft Clarity tracking for Happy Faces LA -->
-    <script is:inline>
-      (function (c, l, a, r, i, t, y) {
-        c[a] =
-          c[a] ||
-          function () {
-            (c[a].q = c[a].q || []).push(arguments);
-          };
-        t = l.createElement(r);
-        t.async = 1;
-        t.src = "https://www.clarity.ms/tag/" + i;
-        y = l.getElementsByTagName(r)[0];
-        y.parentNode.insertBefore(t, y);
-      })(window, document, "clarity", "script", "wsw4v74jpw");
-    </script>
+    <meta name="referrer" content="strict-origin" />
   </head>
   <body class="bg-slate-50 text-slate-900">
+    <!-- Run after Astro’s blocking stylesheets and before any application code. -->
+    <script is:inline data-cpf-mode={measurement.mode} data-measurement={measurement.measurement}
+      data-script={measurement.script} data-queue={measurement.queue} set:html={runtime}></script>
     <Header />
     <main class="pb-24 md:pb-0">
       <slot />
@@ -65,194 +51,6 @@ const {
     <Footer />
     <MobileStickyCtas />
 
-    <script>
-      import { browserAttribution } from "../lib/outcome-measurement/marketing-fields.ts";
-      import type { GoogleClickTouch } from "../lib/outcome-measurement/browser-route.ts";
-
-      const ATTR_KEYS = [
-        "utm_source",
-        "utm_medium",
-        "utm_campaign",
-        "utm_term",
-        "utm_content",
-        "gclid",
-        "gbraid",
-        "wbraid",
-        "fbclid",
-        "msclkid"
-      ];
-      const GOOGLE_CLICK_KEYS: (keyof GoogleClickTouch)[] = ["gclid", "gbraid", "wbraid"];
-      const GOOGLE_CLICK_TOUCH_STORAGE_KEY = "hfla_google_click_touch_v1";
-
-      function readAttrStore(): Record<string, string> {
-        try {
-          const session = JSON.parse(sessionStorage.getItem("hfla_attribution") || "{}");
-          const local = JSON.parse(localStorage.getItem("hfla_attribution") || "{}");
-          return { ...local, ...session };
-        } catch {
-          return {};
-        }
-      }
-
-      function writeAttrStore(value: Record<string, string>) {
-        try {
-          const payload = JSON.stringify(browserAttribution(value));
-          sessionStorage.setItem("hfla_attribution", payload);
-          localStorage.setItem("hfla_attribution", payload);
-        } catch {
-          // Ignore storage access issues.
-        }
-      }
-
-      function validGoogleClickTouch(value: Record<string, unknown> | null) {
-        if (!value || typeof value !== "object") return null;
-        const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-        let present = false;
-        GOOGLE_CLICK_KEYS.forEach((key) => {
-          const item = value[key];
-          if (typeof item === "string" && item !== "") {
-            touch[key] = item;
-            present = true;
-          }
-        });
-        return present ? touch : null;
-      }
-
-      function googleClickTouchFromUrl(url: URL) {
-        const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-        let present = false;
-        GOOGLE_CLICK_KEYS.forEach((key) => {
-          const value = url.searchParams.get(key);
-          if (value !== null && value !== "") {
-            touch[key] = value;
-            present = true;
-          }
-        });
-        return present ? touch : null;
-      }
-
-      function readGoogleClickTouchState() {
-        for (const storage of [sessionStorage, localStorage]) {
-          try {
-            const value = JSON.parse(storage.getItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY) || "null");
-            if (value?.version !== "GOOGLE_CLICK_TOUCH_V1") continue;
-            const first = validGoogleClickTouch(value.first);
-            const latest = validGoogleClickTouch(value.latest);
-            if (first && latest) return { version: "GOOGLE_CLICK_TOUCH_V1", first, latest };
-          } catch {
-            // Ignore unavailable or malformed browser storage.
-          }
-        }
-        return { version: "GOOGLE_CLICK_TOUCH_V1", first: null, latest: null };
-      }
-
-      function writeGoogleClickTouchState(value: ReturnType<typeof readGoogleClickTouchState>) {
-        try {
-          const payload = JSON.stringify(value);
-          sessionStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-          localStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-        } catch {
-          // Ignore storage access issues.
-        }
-      }
-
-      function safeCurrentUrl() {
-        try {
-          const url = new URL(window.location.href);
-          url.hash = "";
-          url.search = "";
-          return url.toString().slice(0, 512);
-        } catch {
-          return window.location.pathname || "/";
-        }
-      }
-
-      function safeReferrer() {
-        if (!document.referrer) return "";
-        try {
-          const url = new URL(document.referrer);
-          url.hash = "";
-          url.search = "";
-          return url.toString().slice(0, 512);
-        } catch {
-          return "";
-        }
-      }
-
-      function captureAttributionFromUrl() {
-        const url = new URL(window.location.href);
-        const current = readAttrStore();
-        const next = { ...current };
-        const landingPage = safeCurrentUrl();
-        const sourcePath = window.location.pathname || "/";
-        const referrer = safeReferrer();
-        const priorGoogleTouches = readGoogleClickTouchState();
-        const currentGoogleTouch = googleClickTouchFromUrl(url);
-        const googleTouches = currentGoogleTouch
-          ? {
-              version: "GOOGLE_CLICK_TOUCH_V1",
-              first: priorGoogleTouches.first || currentGoogleTouch,
-              latest: currentGoogleTouch
-            }
-          : priorGoogleTouches;
-
-        if (!next.first_landing_page) next.first_landing_page = landingPage;
-        if (!next.first_source_path) next.first_source_path = sourcePath;
-        if (!next.first_referrer && referrer) next.first_referrer = referrer;
-        next.landing_page = next.first_landing_page || landingPage;
-        next.source_path = next.first_source_path || sourcePath;
-        if (referrer && !next.referrer) next.referrer = referrer;
-
-        ATTR_KEYS.forEach((key) => {
-          if (GOOGLE_CLICK_KEYS.includes(key as keyof GoogleClickTouch)) return;
-          const value = url.searchParams.get(key) || (key === "utm_content" && url.searchParams.get("campaign_content"));
-          if (value) {
-            const firstKey = `first_${key}`;
-            if (!next[firstKey]) next[firstKey] = value;
-            next[key] = value;
-          }
-        });
-
-        GOOGLE_CLICK_KEYS.forEach((key) => {
-          delete next[key];
-          delete next[`first_${key}`];
-          if (googleTouches.latest?.[key]) next[key] = googleTouches.latest[key];
-          if (googleTouches.first?.[key]) next[`first_${key}`] = googleTouches.first[key];
-        });
-
-        if (currentGoogleTouch) writeGoogleClickTouchState(googleTouches);
-        writeAttrStore(next);
-      }
-
-      captureAttributionFromUrl();
-    </script>
-
-    <script is:inline>
-      function trackEvent(eventName, params = {}) {
-        window.dataLayer = window.dataLayer || [];
-        window.dataLayer.push({ event: eventName, ...params });
-        if (typeof window.gtag === "function") {
-          window.gtag("event", eventName, params);
-        }
-      }
-
-      document.addEventListener("click", (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-          return;
-        }
-        const el = target.closest("[data-track-event]");
-        if (!el) {
-          return;
-        }
-        const eventName = el.getAttribute("data-track-event");
-        if (!eventName) {
-          return;
-        }
-        trackEvent(eventName, {
-          source_page: window.location.pathname
-        });
-      });
-    </script>
+    <PrivacyChoices />
   </body>
 </html>

@@ -1,7 +1,5 @@
 // The browser test pipes synthetic requests to the real Pages handlers. No
 // listener, Wrangler profile, remote binding, dispatch or persistent database.
-import { turnstileFixture } from '../api/turnstile-fixture.mjs';
-const verification = turnstileFixture('forms.invalid');
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createDb } from '../../scripts/phase2a-db.mjs';
@@ -12,7 +10,7 @@ import { onRequest as checkout, onRequestPost } from '../../functions/api/create
 
 assert.equal(process.permission?.has('net'), false, 'Run with Node network permission denied');
 let outbound = 0;
-globalThis.fetch = verification.provider(async () => { outbound++; throw new Error('Unexpected network call'); });
+globalThis.fetch = async () => { outbound++; throw new Error('Unexpected network call'); };
 const origin = 'https://forms.invalid';
 
 if (process.argv.includes('--checkout')) {
@@ -43,8 +41,8 @@ if (process.argv.includes('--checkout')) {
       db.sql.exec(readFileSync('migrations/d1/0001_d1_availability_source.sql', 'utf8'));
     }
     const request = new Request(origin + path, { method: 'POST', headers, body });
-    const response = await handler({ request, env: { ...verification.bindings, AVAILABILITY_D1: db } });
-    assert.equal(response.status, headers['content-type'].startsWith('application/x-www-form-urlencoded') ? 403 : 200);
+    const response = await handler({ request, env: { AVAILABILITY_D1: db } });
+    assert.equal(response.status, 200);
     assert(!response.headers.has('location'));
     const markup = headers['content-type'].startsWith('application/x-www-form-urlencoded');
     const contentType = response.headers.get('content-type');
@@ -53,14 +51,12 @@ if (process.argv.includes('--checkout')) {
       const rows = db.sql.prepare(
         'SELECT route, source_page, dispatch_state, key_kind, website_lead_id FROM website_intake'
       ).all();
-      assert.equal(rows.length, markup ? 0 : 1);
-      if (!markup) {
-        assert(rows[0].route === path && rows[0].source_page === source);
-        assert(rows[0].dispatch_state === 'disabled');
-        assert.equal(rows[0].key_kind, 'client');
-      }
+      assert.equal(rows.length, 1);
+      assert(rows[0].route === path && rows[0].source_page === source);
+      assert(rows[0].dispatch_state === 'disabled');
+      assert.equal(rows[0].key_kind, markup ? 'content' : 'client');
       if (markup) {
-        assert(contentType.startsWith('text/html') && text.includes('Verification required'));
+        assert(contentType.startsWith('text/html') && text.includes('Request received'));
         assert.equal(response.headers.get('cache-control'), 'no-store');
       } else {
         const result = JSON.parse(text);
@@ -69,7 +65,7 @@ if (process.argv.includes('--checkout')) {
       }
     }
     // Only the inert receipt or synthetic eligibility response goes back to Playwright.
-    process.stdout.write(JSON.stringify({ contentType, text, status: response.status }));
+    process.stdout.write(JSON.stringify({ contentType, text }));
   } finally {
     db.sql.close();
   }

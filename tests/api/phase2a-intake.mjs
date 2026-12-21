@@ -1,6 +1,5 @@
 // Synthetic SQLite fixtures only. No application credentials or external calls.
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('fixture.invalid');
+import { consentedFixture } from '../wave4-server-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,13 +18,13 @@ const origin = 'https://fixture.invalid';
 
 function setup(t, enabled = false) {
   const db = createDb();
-  const env = { ...verification.bindings, QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: String(enabled),
+  const env = { QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: String(enabled),
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://receiver.invalid' };
   const calls = [];
-  t.mock.method(globalThis, 'fetch', verification.provider(async (_target, options) => {
+  t.mock.method(globalThis, 'fetch', async (_target, options) => {
     calls.push(JSON.parse(options.body));
     return new Response('Accepted');
-  }));
+  });
   t.after(() => db.sql.close());
   return { db, env, calls };
 }
@@ -34,7 +33,7 @@ async function post(handler, env, body) {
   const path = handler === lead ? '/api/lead' : '/api/quote-request';
   const request = new Request(origin + path, { method: 'POST',
     headers: { 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID() },
-    body: JSON.stringify({ ...body, ...verification.proof(path) }) });
+    body: JSON.stringify(body) });
   const response = await handler({ request, env });
   return { status: response.status, ...await response.json() };
 }
@@ -60,12 +59,12 @@ for (const [route, handler, base] of [['lead', lead, direct], ['quote', quote, w
     env.QUOTE_REQUEST_MAKE_SHARED_SECRET = crypto.randomUUID();
     if (handler === lead) env.PHASE2A_DISPATCH_ENABLED = 'native';
     const observed = [];
-    globalThis.fetch.mock.mockImplementation(verification.provider(async (url, options) => {
+    globalThis.fetch.mock.mockImplementation(async (url, options) => {
       const h = new Headers(options.headers);
       observed.push([url === env.QUOTE_REQUEST_MAKE_WEBHOOK_URL, options.redirect,
         h.get('x-make-apikey') === credential, h.has('x-signature-sha256'), options.body.includes(credential)]);
       return new Response(null, { status: 403 });
-    }));
+    });
     const payload = { ...base, quoteRequestIdempotencyKey: key() };
     const first = await post(handler, env, payload);
     const again = await post(handler, env, payload);
@@ -112,11 +111,11 @@ for (const [route, handler, base] of [['lead', lead, direct], ['quote', quote, w
   test(route + ' preserves signed or unsigned legacy delivery only before cutover', async t => {
     const { env } = setup(t, true);
     const observed = [];
-    globalThis.fetch.mock.mockImplementation(verification.provider(async (_, options) => {
+    globalThis.fetch.mock.mockImplementation(async (_, options) => {
       const h = new Headers(options.headers);
       observed.push([h.has('x-make-apikey'), /^[0-9a-f]{64}$/.test(h.get('x-signature-sha256') ?? '')]);
       return new Response(null, { status: 200 });
-    }));
+    });
     await post(handler, env, { ...base, quoteRequestIdempotencyKey: key() });
     await post(handler, { ...env, QUOTE_REQUEST_MAKE_SHARED_SECRET: crypto.randomUUID() },
       { ...base, quoteRequestIdempotencyKey: key() });
@@ -182,11 +181,11 @@ test('transport uncertainty never confirms effects or authorizes blind replay', 
   const { env, db } = setup(t, true);
   for (const [status, expected] of [[503, 'failed'], [null, 'unknown']]) {
     let sends = 0;
-    globalThis.fetch.mock.mockImplementation(verification.provider(async () => {
+    globalThis.fetch.mock.mockImplementation(async () => {
       sends++;
       if (!status) throw new Error('mock timeout');
       return new Response('', { status });
-    }));
+    });
     const body = { ...wizard, quoteRequestIdempotencyKey: key() };
     const initial = await post(quote, env, body);
     const duplicate = await post(quote, env, body);
@@ -207,7 +206,7 @@ test('no-key native Hire retries and direct-form retries preserve one receipt pe
     } : { ...direct, consent_to_contact: 'true', last_name: 'Fixture', event_date: '2030-05-01',
       event_city: 'Fixture', event_start_time: '09:00', event_type: 'birthday', estimated_guest_count: '10' };
     for (let i = 0; i < 2; i++) {
-      const body = new URLSearchParams({ ...fields, ...verification.proof(path), email, phone: ['202', '555', '01', '08'].join('') });
+      const body = new URLSearchParams({ ...fields, email, phone: ['202', '555', '01', '08'].join('') });
       const request = new Request(origin + path, { method: 'POST', headers: { origin }, body });
       const result = await handler({ request, env });
       assert.equal(result.status, 200);
@@ -219,7 +218,7 @@ test('no-key native Hire retries and direct-form retries preserve one receipt pe
 
 test('private attribution stays in storage and cannot leak through the candidate', async t => {
   const { env, db, calls } = setup(t, true);
-  await post(lead, env, direct);
+  await post(lead, env, consentedFixture(direct));
   const saved = JSON.parse(db.sql.prepare('SELECT canonical_payload_json FROM website_intake').get().canonical_payload_json);
   assert.ok(saved.gclid === direct.gclid && saved.gbraid === direct.gbraid);
   assert.ok(!JSON.stringify(calls).includes(direct.gclid) && !JSON.stringify(calls).includes(direct.gbraid));
@@ -268,15 +267,15 @@ test('measurement drift preserves a receipt and all projected paths exclude quer
   const { env, db, calls } = setup(t, true);
   for (const [handler, base] of [[lead, direct], [quote, wizard]]) {
     const page = handler === lead ? '/pricing/' : '/plan-my-party/';
-    const url = origin + page + '?tracking=marker-one#marker-two';
+    const url = 'https://happyfacesla.com' + page + '?tracking=marker-one#marker-two';
     const body = { ...base, quoteRequestIdempotencyKey: key(),
       sourcePage: url, source_page: url, source_path: url, landing_page: url, referrer: url,
       first_landing_page: url, submit_landing_page: url, first_referrer: url, submit_referrer: url,
       utm_campaign: 'first', gclid: 'TEST-first-click' };
-    const initial = await post(handler, env, body);
-    const retried = await post(handler, env, { ...body, submittedAt: 'new clock',
+    const initial = await post(handler, env, consentedFixture(body));
+    const retried = await post(handler, env, consentedFixture({ ...body, submittedAt: 'new clock',
       landing_page: page, source_page: page, sourcePage: page, referrer: page,
-      utm_campaign: 'second', gclid: 'TEST-different-click', submit_gbraid: 'TEST-other-click' });
+      utm_campaign: 'second', gclid: 'TEST-different-click', submit_gbraid: 'TEST-other-click' }));
     assert.ok(initial.ok && retried.duplicate && retried.leadId === initial.leadId);
     const stored = db.sql.prepare('SELECT canonical_payload_json FROM website_intake WHERE website_lead_id=?')
       .get(initial.leadId).canonical_payload_json;

@@ -19,7 +19,7 @@
     </label>
 
     <div class="flex flex-col gap-2 text-sm font-medium text-slate-700">
-      <label for="field-eventTimePreset">Preferred start time <span class="text-rose-600">*</span></label>
+      Preferred start time <span class="text-rose-600">*</span>
       <select
         id="field-eventTimePreset"
         name="eventTimePreset"
@@ -43,14 +43,13 @@
       </select>
       <input
         id="field-eventTimeCustom"
-        aria-label="Custom start time"
         type="time"
         name="eventTimeCustom"
         class="hidden rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-200"
         aria-describedby="eventTime-error"
       />
       <input id="field-eventTime" type="hidden" name="eventTime" required />
-      <span class="text-xs text-slate-600">Choose a preset or enter a time between 6 AM and 11 PM.</span>
+      <span class="text-xs text-slate-500">Choose a common party time or use custom time.</span>
       <span id="eventTime-error" class="text-rose-600 text-xs hidden" role="alert"></span>
     </div>
 

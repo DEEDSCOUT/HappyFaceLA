@@ -1,0 +1,125 @@
+import type { D1Database } from '../booking/availability-types.ts';
+import { sha256Hex } from './attribution-store.ts';
+
+export type ConversionHandoffEnv = {
+  QUOTE_REQUESTS_D1?: D1Database;
+  AVAILABILITY_D1?: D1Database;
+  WEB_LEAD_CONVERSION_HANDOFF_DB?: string;
+  HFLA_INTAKE_MAINTENANCE?: string;
+  WEB_LEAD_CONVERSION_HANDOFF_ENABLED?: string;
+};
+
+const stage = 'web-lead-received';
+const origins = new Set(['https://happyfacesla.com', 'https://www.happyfacesla.com']);
+const isLead = (id: unknown): id is string => typeof id === 'string' && (/^lead_[0-9a-f]{28}$/.test(id) || permitFormat.test(id));
+const permitFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function binding(request: Request, env: ConversionHandoffEnv) {
+  const { origin } = new URL(request.url);
+  const sender = request.headers.get('origin');
+  const site = request.headers.get('sec-fetch-site');
+  // Origin checks restrict browsers. The permit and receipt authenticate the handoff.
+  if ((env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0' || env.WEB_LEAD_CONVERSION_HANDOFF_ENABLED !== 'true' || !origins.has(origin)
+    || sender !== origin || (site !== null && site !== 'same-origin')) return;
+  // C8 installed the handoff view alongside intake on the availability database.
+  // Require explicit selection and reject competing routes. Never change the intake binding.
+  if (env.WEB_LEAD_CONVERSION_HANDOFF_DB === undefined) return env.QUOTE_REQUESTS_D1;
+  if (env.WEB_LEAD_CONVERSION_HANDOFF_DB === 'AVAILABILITY_D1' && env.QUOTE_REQUESTS_D1 === undefined) {
+    return env.AVAILABILITY_D1;
+  }
+  return undefined;
+}
+
+// Only wrap a real intake response. The database trigger independently checks
+// the immutable receipt and original consent. Losing this optional grant must
+// never change the intake's status or trigger a second operational submission.
+export async function withConversionPermit(request: Request, env: ConversionHandoffEnv, response: Response) {
+  if (response.status !== 200) return response;
+  try {
+    const db = binding(request, env);
+    if (!db) return response;
+    const result = await response.clone().json() as Record<string, unknown>;
+    const id = result.lead_id;
+    if (!isLead(id) || result.website_lead_id !== id || result.leadId !== id || result.ok !== true || result.persisted !== true
+      || result.received !== true || result.duplicate !== false || result.conversion_eligible !== true) return response;
+    const permit = crypto.randomUUID();
+    const write = await db.prepare(
+      `INSERT INTO web_conversion_handoffs_v1
+         (immutable_lead_id, conversion_stage, issued_at, permit_sha256)
+       SELECT lead_id, ?, unixepoch(), ? FROM web_conversion_eligible_receipts_v1 WHERE lead_id = ?`,
+    ).bind(stage, await sha256Hex(permit), id).run();
+    if (write.success !== true || write.meta?.changes !== 1) return response;
+    return Response.json({ ...result, conversion_permit: permit }, {
+      headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    });
+  } catch {
+    return response;
+  }
+}
+
+function declined(status: number) {
+  return Response.json({ ok: status === 200, accepted: false }, {
+    status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+  });
+}
+
+async function readClaim(request: Request): Promise<Record<string, unknown> | null> {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const buffer = new Uint8Array(256);
+  let used = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (used + value.length > buffer.length) {
+        await reader.cancel();
+        return null;
+      }
+      buffer.set(value, used);
+      used += value.length;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function receiveConversion(request: Request, env: ConversionHandoffEnv) {
+  if (request.method !== 'POST') return declined(405);
+  const db = binding(request, env);
+  if (!db) return declined(403);
+  if (new URL(request.url).search || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+    return declined(400);
+  }
+  let body: Record<string, unknown> | null;
+  try {
+    body = await readClaim(request);
+  } catch {
+    return declined(400);
+  }
+  if (!body || typeof body !== 'object' || Object.keys(body).length !== 2
+    || !isLead(body.lead_id) || typeof body.conversion_permit !== 'string'
+    || !permitFormat.test(body.conversion_permit)) return declined(400);
+  try {
+    // The stage is a server constant. No check-then-write race, client event
+    // alias, alternate request ID or lost acknowledgement can reopen the row.
+    const write = await db.prepare(
+      `UPDATE web_conversion_handoffs_v1
+       SET accepted_at = unixepoch(), permit_sha256 = NULL
+       WHERE immutable_lead_id = ? AND conversion_stage = ? AND permit_sha256 = ?
+         AND accepted_at IS NULL AND issued_at <= unixepoch() AND unixepoch() < issued_at + 300
+         AND EXISTS (
+           SELECT 1 FROM web_conversion_eligible_receipts_v1 WHERE lead_id = immutable_lead_id
+         )`,
+    ).bind(body.lead_id, stage, await sha256Hex(body.conversion_permit)).run();
+    if (write.success !== true || write.meta?.changes !== 1) {
+      return declined(write.success === true && write.meta?.changes === 0 ? 200 : 503);
+    }
+    return Response.json({ ok: true, accepted: true, lead_id: body.lead_id, conversion_stage: stage }, {
+      headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    });
+  } catch {
+    return declined(503);
+  }
+}

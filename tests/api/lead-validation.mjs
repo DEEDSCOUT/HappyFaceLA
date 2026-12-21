@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('www.happyfacesla.com');
 import assert from 'node:assert/strict';
+import { consentedFixture } from '../wave4-server-fixtures.mjs';
 
 import { onRequest as handleLead } from '../../functions/api/lead.ts';
 import { assertLeadNotificationPayloadCanSend } from '../../src/lib/quote-request/canonical-lead.ts';
@@ -60,14 +59,14 @@ function test(name, fn) {
 
 function resetFetch() {
   fetchCalls = [];
-  globalThis.fetch = verification.provider(async (url, init = {}) => {
+  globalThis.fetch = async (url, init = {}) => {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
     fetchCalls.push({ url: String(url), init, body });
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  });
+  };
 }
 
 function jsonRequest(path, payload) {
@@ -78,13 +77,12 @@ function jsonRequest(path, payload) {
       'user-agent': 'lead-validation-test',
       'cf-ray': 'test-ray',
     },
-    body: typeof payload === 'string' ? payload : JSON.stringify({ ...payload, ...verification.proof(path) }),
+    body: typeof payload === 'string' ? payload : JSON.stringify(payload),
   });
 }
 
 function quoteEnv(db = new MockD1()) {
   return {
-    ...verification.bindings,
     AVAILABILITY_D1: db,
     PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -92,7 +90,7 @@ function quoteEnv(db = new MockD1()) {
 }
 
 async function callQuote(payload, db = new MockD1()) {
-  const response = await handleQuoteRequest(jsonRequest('/api/quote-request', payload), quoteEnv(db));
+  const response = await handleQuoteRequest(jsonRequest('/api/quote-request', consentedFixture(payload)), quoteEnv(db));
   const body = await response.json().catch(() => ({}));
   return { response, body, db };
 }
@@ -101,7 +99,6 @@ async function callLead(payload) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
-      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',

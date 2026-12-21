@@ -1,4 +1,4 @@
-import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from './intake.ts';
+import { intakeFailure, persistIntake, type IntakeEnv } from './intake.ts';
 import { calculateCapacity, resolveKidsCount } from '../booking/capacity-engine.ts';
 import { assessEligibility } from '../booking/eligibility.ts';
 import {
@@ -10,7 +10,9 @@ import {
   captureAttributionBestEffort,
   isOutcomeMeasurementCaptureEnabled,
 } from '../outcome-measurement/attribution-store.ts';
-import { filterMarketingFields } from '../outcome-measurement/marketing-fields.ts';
+import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
+  type SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
+import { filterSubmissionMarketing } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
   OutcomeMeasurementEnv,
@@ -40,6 +42,7 @@ type SanitizedLookbookInspiration = {
 };
 
 type SanitizedQuoteRequest = {
+  wave4: SubmissionAttribution;
   eventType: string;
   services: string[];
   kidsCountBucket: string;
@@ -328,16 +331,8 @@ function normalizePreferredContactMethod(value: unknown): PreferredContactMethod
   return map[v] ?? 'not_provided';
 }
 
-function normalizeAttribution(value: unknown): string | null {
-  return normalizeNullableString(value, 512);
-}
-
-function preserveOpaqueClickIdentifier(value: unknown): string | null {
-  if (value === null || value === undefined || value === '') return null;
-  return typeof value === 'string' ? value : null;
-}
-
 export type ParsedQuoteAttributionRequest = Pick<SanitizedQuoteRequest,
+  | 'wave4'
   | 'landingPage' | 'sourcePath' | 'referrer'
   | 'firstLandingPage' | 'firstSourcePath' | 'firstReferrer'
   | 'submitLandingPage' | 'submitSourcePath' | 'submitReferrer'
@@ -353,76 +348,25 @@ export function createQuoteAttributionRequestParser(
   mutate?: (parsed: ParsedQuoteAttributionRequest) => ParsedQuoteAttributionRequest,
 ) {
   return function parseQuoteAttributionRequest(body: Record<string, unknown>): ParsedQuoteAttributionRequest {
+    const wave4 = sanitizeSubmissionAttribution(body.wave4);
+    const analytics = wave4.consent.analytics_storage === 'granted';
     const parsed: ParsedQuoteAttributionRequest = {
-      landingPage: normalizeUrlAttribution(body.landing_page),
-      sourcePath: normalizePathAttribution(body.source_path),
-      referrer: normalizeUrlAttribution(body.referrer),
-      firstLandingPage: normalizeUrlAttribution(body.first_landing_page),
-      firstSourcePath: normalizePathAttribution(body.first_source_path),
-      firstReferrer: normalizeUrlAttribution(body.first_referrer),
-      submitLandingPage: normalizeUrlAttribution(body.submit_landing_page),
-      submitSourcePath: normalizePathAttribution(body.submit_source_path),
-      submitReferrer: normalizeUrlAttribution(body.submit_referrer),
-      utmSource: normalizeAttribution(body.utm_source),
-      utmMedium: normalizeAttribution(body.utm_medium),
-      utmCampaign: normalizeAttribution(body.utm_campaign),
-      utmTerm: normalizeAttribution(body.utm_term),
-      utmContent: normalizeAttribution(body.utm_content),
-      gclid: preserveOpaqueClickIdentifier(body.gclid),
-      gbraid: preserveOpaqueClickIdentifier(body.gbraid),
-      wbraid: preserveOpaqueClickIdentifier(body.wbraid),
-      fbclid: normalizeAttribution(body.fbclid),
-      msclkid: normalizeAttribution(body.msclkid),
-      firstUtmSource: normalizeAttribution(body.first_utm_source),
-      firstUtmMedium: normalizeAttribution(body.first_utm_medium),
-      firstUtmCampaign: normalizeAttribution(body.first_utm_campaign),
-      firstUtmTerm: normalizeAttribution(body.first_utm_term),
-      firstUtmContent: normalizeAttribution(body.first_utm_content),
-      firstGclid: preserveOpaqueClickIdentifier(body.first_gclid),
-      firstGbraid: preserveOpaqueClickIdentifier(body.first_gbraid),
-      firstWbraid: preserveOpaqueClickIdentifier(body.first_wbraid),
-      submitUtmSource: normalizeAttribution(body.submit_utm_source),
-      submitUtmMedium: normalizeAttribution(body.submit_utm_medium),
-      submitUtmCampaign: normalizeAttribution(body.submit_utm_campaign),
-      submitUtmTerm: normalizeAttribution(body.submit_utm_term),
-      submitUtmContent: normalizeAttribution(body.submit_utm_content),
-      submitGclid: preserveOpaqueClickIdentifier(body.submit_gclid),
-      submitGbraid: preserveOpaqueClickIdentifier(body.submit_gbraid),
-      submitWbraid: preserveOpaqueClickIdentifier(body.submit_wbraid),
+      ...attributionFields(wave4),
+      landingPage: analytics ? formPath(body.landing_page) : null,
+      sourcePath: analytics ? formPath(body.source_path) : null,
+      referrer: null,
+      firstLandingPage: analytics && wave4.first ? formPath(body.first_landing_page) : null,
+      firstSourcePath: analytics && wave4.first ? formPath(body.first_source_path) : null,
+      firstReferrer: null,
+      submitLandingPage: analytics ? formPath(body.submit_landing_page ?? body.landing_page) : null,
+      submitSourcePath: analytics ? formPath(body.submit_source_path ?? body.source_path) : null,
+      submitReferrer: null,
     };
     return mutate ? mutate(parsed) : parsed;
   };
 }
 
 export const parseQuoteAttributionRequest = createQuoteAttributionRequestParser();
-
-function normalizeUrlAttribution(value: unknown): string | null {
-  return pathOnly(normalizeAttribution(value));
-}
-
-function normalizePathAttribution(value: unknown): string | null {
-  return pathOnly(normalizeAttribution(value))?.slice(0, 256) ?? null;
-}
-
-function deriveSafeSourcePage(raw: Record<string, unknown>, request: Request): string | null {
-  const explicit = normalizeAttribution(raw.sourcePage ?? raw.source_page);
-  if (explicit) return pathOnly(explicit) ?? '/unverified-source/';
-
-  const referer = request.headers.get('referer') || request.headers.get('referrer') || '';
-  if (!referer) return null;
-
-  try {
-    const requestUrl = new URL(request.url);
-    const refererUrl = new URL(referer);
-    if (requestUrl.hostname === refererUrl.hostname && refererUrl.pathname) {
-      return refererUrl.pathname;
-    }
-  } catch {
-    return null;
-  }
-
-  return null;
-}
 
 function logQuoteValidationFailure(
   request: Request,
@@ -607,6 +551,7 @@ function buildCanonical(body: SanitizedQuoteRequest, leadId: string, now: string
 
   return buildCanonicalLead({
     endpoint: 'quote-request',
+    wave4: body.wave4,
     leadId,
     createdAt: now,
     sourcePage: body.sourcePage,
@@ -735,9 +680,11 @@ export async function handleQuoteRequest(
   }
 
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
-  const filtered = filterMarketingFields(raw);
+  const filtered = filterSubmissionMarketing(raw);
   raw = filtered.fields;
-  const sourcePage = deriveSafeSourcePage(raw, request);
+  const verified = formSource(raw, request);
+  const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
+  if (!verified) raw.wave4 = null;
   const parsed = validatePayload(raw, sourcePage);
   if (!parsed.ok) {
     logQuoteValidationFailure(request, raw, 'invalid_payload', [parsed.message]);
@@ -753,18 +700,14 @@ export async function handleQuoteRequest(
     travelBand: getTravelBand(body.travelMiles),
   };
   return persistIntake(env, {
-    url: new URL(request.url),
     route: '/api/quote-request',
     raw,
     clientKey: raw.quoteRequestIdempotencyKey,
     canonical,
     onStored: async () => {
-      if (!isOutcomeMeasurementCaptureEnabled(env)) return;
-      // Let the private measurement validator independently discard unsafe paths.
+      if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+          || !measurementAllowed(body.wave4.consent)) return;
       const measurement = buildQuoteAttributionCaptureInput(canonical);
-      if (canonical.sourcePage === '/unverified-source/') {
-        measurement.source_page = String(raw.sourcePage ?? raw.source_page);
-      }
       const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
       if (execution) execution.waitUntil(capture);
       else await capture;

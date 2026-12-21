@@ -1,6 +1,6 @@
 import { canaryPermit, guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import { wrapNative } from '../../src/lib/forms/native-post.ts';
-import { intakeFailure, pathOnly, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
+import { intakeFailure, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
   buildCanonicalLead,
   type CanonicalPlanMyPartyLead,
@@ -9,7 +9,10 @@ import {
     captureAttributionBestEffort,
     isOutcomeMeasurementCaptureEnabled,
 } from '../../src/lib/outcome-measurement/attribution-store.ts';
-import { filterMarketingFields } from '../../src/lib/outcome-measurement/marketing-fields.ts';
+import { withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
+    type SubmissionAttribution } from '../../src/lib/outcome-measurement/submission-attribution.ts';
+import { filterSubmissionMarketing } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import type {
     AttributionCaptureInput,
     OutcomeMeasurementEnv,
@@ -19,6 +22,7 @@ type Env = OutcomeMeasurementEnv & IntakeEnv;
 
 type LeadPayload = {
     quoteRequestIdempotencyKey?: string;
+    wave4?: unknown;
     first_name?: string;
     last_name?: string;
     phone?: string;
@@ -76,11 +80,8 @@ function normalizeString(input: unknown): string {
     return String(input ?? "").trim();
 }
 
-function preserveSubmittedClickId(input: unknown): string {
-    return typeof input === "string" ? input : "";
-}
-
 export type ParsedLeadAttributionRequest = {
+    wave4: SubmissionAttribution;
     landingPage: string | null;
     sourcePage: string | null;
     gclid: string | null;
@@ -97,17 +98,12 @@ export function createLeadAttributionRequestParser(
     mutate?: (parsed: ParsedLeadAttributionRequest) => ParsedLeadAttributionRequest,
 ) {
     return function parseLeadAttributionRequest(input: Record<string, unknown>, request: Request): ParsedLeadAttributionRequest {
+        const sourcePage = formSource(input, request);
+        const wave4 = sanitizeSubmissionAttribution(sourcePage ? input.wave4 : null);
         const parsed: ParsedLeadAttributionRequest = {
-            landingPage: normalizeString(input.landing_page) || null,
-            sourcePage: deriveSafeSourcePage(input as LeadPayload, request) || null,
-            gclid: preserveSubmittedClickId(input.gclid) || null,
-            gbraid: preserveSubmittedClickId(input.gbraid) || null,
-            wbraid: preserveSubmittedClickId(input.wbraid) || null,
-            utmSource: normalizeString(input.utm_source) || null,
-            utmMedium: normalizeString(input.utm_medium) || null,
-            utmCampaign: normalizeString(input.utm_campaign) || null,
-            utmTerm: normalizeString(input.utm_term) || null,
-            utmContent: normalizeString(input.utm_content) || null,
+            ...attributionFields(wave4),
+            landingPage: wave4.consent.analytics_storage === 'granted' ? formPath(input.landing_page) : null,
+            sourcePage,
         };
         return mutate ? mutate(parsed) : parsed;
     };
@@ -193,33 +189,6 @@ function hasLegitimateCustomerField(payload: LeadPayload): boolean {
     );
 }
 
-function deriveSafeSourcePage(input: LeadPayload, request: Request): string {
-    const explicit = normalizeString(input.source_page);
-    if (explicit) {
-        return explicit.startsWith("/") ? explicit.split("?")[0] || "/" : explicit;
-    }
-
-    const sourcePath = normalizeString(input.source_path);
-    if (sourcePath.startsWith("/")) {
-        return sourcePath.split("?")[0] || "/";
-    }
-
-    const referer = request.headers.get("referer") || request.headers.get("referrer") || "";
-    if (!referer) return "";
-
-    try {
-        const requestUrl = new URL(request.url);
-        const refererUrl = new URL(referer);
-        if (requestUrl.hostname === refererUrl.hostname && refererUrl.pathname) {
-            return refererUrl.pathname;
-        }
-    } catch {
-        return "";
-    }
-
-    return "";
-}
-
 function logLeadValidationFailure(
     request: Request,
     input: LeadPayload | null,
@@ -237,38 +206,6 @@ function logLeadValidationFailure(
         requestIdPresent: Boolean(request.headers.get("cf-ray") || request.headers.get("x-request-id")),
         validationErrorCode: code
     });
-}
-
-function deriveLeadSource(input: Pick<LeadPayload, "lead_source" | "utm_source">): string {
-    const explicit = normalizeString(input.lead_source);
-    if (explicit) {
-        return explicit;
-    }
-
-    const utmSource = normalizeString(input.utm_source);
-    return utmSource.toLowerCase() === "yelp" ? "yelp" : "";
-}
-
-function deriveSourcePath(input: Pick<LeadPayload, "source_path" | "source_page">): string {
-    const explicit = normalizeString(input.source_path);
-    if (explicit) {
-        return explicit;
-    }
-
-    const sourcePage = normalizeString(input.source_page);
-    if (!sourcePage) {
-        return "";
-    }
-
-    if (sourcePage.startsWith("/")) {
-        return sourcePage.split("?")[0] || "/";
-    }
-
-    try {
-        return new URL(sourcePage).pathname || "";
-    } catch {
-        return sourcePage;
-    }
 }
 
 function validateLead(payload: LeadPayload): Record<string, string> {
@@ -329,17 +266,15 @@ function legacyChildCount(p: LeadPayload): { bucket: string; actual: number | nu
     return { bucket: bucket || "not-sure", actual };
 }
 
-function legacyLeadToCanonical(p: LeadPayload, leadId: string, now: string): CanonicalPlanMyPartyLead {
+function legacyLeadToCanonical(
+    p: LeadPayload, leadId: string, now: string, parsed: ParsedLeadAttributionRequest,
+): CanonicalPlanMyPartyLead {
     const { bucket, actual } = legacyChildCount(p);
     return buildCanonicalLead({
         endpoint: "lead-adapter",
         leadId,
         createdAt: now,
         sourcePage: String(p.source_page ?? "") || null,
-        landingPage: p.landing_page || null,
-        sourcePath: p.source_path || null,
-        gbraid: p.gbraid || null,
-        wbraid: p.wbraid || null,
         firstName: String(p.first_name ?? ""),
         lastName: String(p.last_name ?? ""),
         email: String(p.email ?? ""),
@@ -367,15 +302,10 @@ function legacyLeadToCanonical(p: LeadPayload, leadId: string, now: string): Can
         pricingModel: null,
         customerBudgetRaw: String(p.budget_range ?? "") || null,
         notes: String(p.message ?? "") || null,
-        utmSource: String(p.utm_source ?? "") || null,
-        utmMedium: String(p.utm_medium ?? "") || null,
-        utmCampaign: String(p.utm_campaign ?? "") || null,
-        utmTerm: String(p.utm_term ?? "") || null,
-        utmContent: String(p.utm_content ?? "") || null,
-        gclid: String(p.gclid ?? "") || null,
-        fbclid: String(p.fbclid ?? "") || null,
-        msclkid: String(p.msclkid ?? "") || null,
-        consentAcknowledgement: true,
+        ...attributionFields(parsed.wave4),
+        landingPage: parsed.landingPage,
+        sourcePath: parsed.sourcePage,
+        consentAcknowledgement: p.consent_to_contact === true,
     });
 }
 
@@ -386,7 +316,7 @@ type LeadContext = {
 };
 
 const originalRequest = (context: LeadContext): Promise<Response> =>
-    wrapNative(context.request, request => handleLead(request, context));
+    wrapNative(context.request, async request => withConversionPermit(request, context.env, await handleLead(request, context)));
 
 async function handleLead(request: Request, context: LeadContext): Promise<Response> {
     const { env } = context;
@@ -416,10 +346,13 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         return intakeFailure(400);
     }
 
-    const filtered = filterMarketingFields(input);
+    const filtered = filterSubmissionMarketing(input);
     input = filtered.fields;
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
+    const sourcePage = parsedAttribution.sourcePage ||
+        (input.source_page || input.source_path ? '/unverified-source/' : undefined);
+    const soccer = sourcePage === '/soccer-fan-face-painting-los-angeles/';
     const normalized: LeadPayload = {
         first_name: normalizeString(input.first_name),
         last_name: normalizeString(input.last_name),
@@ -435,21 +368,16 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         services_requested: normalizeStringArray(input.services_requested),
         budget_range: normalizeString(input.budget_range),
         message: normalizeString(input.message),
-        landing_page: pathOnly(parsedAttribution.landingPage) || undefined,
-        source_page: parsedAttribution.sourcePage ? pathOnly(parsedAttribution.sourcePage) ?? '/unverified-source/' : undefined,
+        source_page: sourcePage,
         utm_source: parsedAttribution.utmSource || undefined,
         utm_medium: parsedAttribution.utmMedium || undefined,
         utm_campaign: parsedAttribution.utmCampaign || undefined,
         utm_term: parsedAttribution.utmTerm || undefined,
         utm_content: parsedAttribution.utmContent || undefined,
-        gclid: parsedAttribution.gclid || undefined,
-        gbraid: parsedAttribution.gbraid || undefined,
-        wbraid: parsedAttribution.wbraid || undefined,
-        fbclid: normalizeString(input.fbclid),
-        msclkid: normalizeString(input.msclkid),
-        lead_source: deriveLeadSource(input),
-        source_path: pathOnly(deriveSourcePath(input)) || undefined,
-        campaign: normalizeString(input.campaign),
+        lead_source: soccer ? "soccer_fan_face_painting_los_angeles"
+            : parsedAttribution.utmSource?.toLowerCase() === "yelp" ? "yelp" : sourcePage,
+        source_path: sourcePage,
+        campaign: soccer ? "international_soccer_season" : undefined,
         selected_package: normalizeString(input.selected_package || input.package_interest),
         organization_venue_name: normalizeString(input.organization_venue_name),
         package_interest: normalizeString(input.package_interest),
@@ -479,7 +407,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         ...legacyLeadToCanonical({
             ...normalized,
             message: proofNotes || normalized.message || "",
-        }, leadId, submittedAt),
+        }, leadId, submittedAt, parsedAttribution),
         // Preserve normalized adapter-specific fields on the private record.
         leadSource: normalized.lead_source,
         campaign: normalized.campaign,
@@ -493,14 +421,14 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         consentAcknowledgement: [true, "true", "on", "yes", "1"].includes(normalized.consent_to_contact ?? false),
     };
     return persistIntake(env, {
-        url: new URL(request.url),
         route: "/api/lead",
         raw: input,
         clientKey: input.quoteRequestIdempotencyKey,
         canary: canaryPermit(request),
         canonical,
         onStored: async () => {
-            if (!isOutcomeMeasurementCaptureEnabled(env)) return;
+            if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+                || !measurementAllowed(parsedAttribution.wave4.consent)) return;
             const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
                 sourceLeadId: leadId,
                 submittedAt,

@@ -1,21 +1,3 @@
-declare global {
-    interface Window {
-        gtag?: (...args: unknown[]) => void;
-        dataLayer?: unknown[];
-    }
+export function trackEvent(name: string, _params: Record<string, unknown> = {}) {
+    if (typeof window !== "undefined") window.hflaMeasure?.event(name);
 }
-
-export function trackEvent(name: string, params: Record<string, unknown> = {}) {
-    if (typeof window === "undefined") {
-        return;
-    }
-
-    window.dataLayer = window.dataLayer || [];
-    window.dataLayer.push({ event: name, ...params });
-
-    if (typeof window.gtag === "function") {
-        window.gtag("event", name, params);
-    }
-}
-
-export { };

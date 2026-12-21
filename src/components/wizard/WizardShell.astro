@@ -20,7 +20,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   designStyle: item.designStyle,
   designStyleLabel: item.speedLabel,
   category: item.category,
-  thumbnailSrc: item.image.webp[0]?.src ?? item.image.preview,
+  thumbnailSrc: item.image.preview,
 }));
 ---
 
@@ -33,9 +33,23 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   <QuoteForm />
 </details>
 
-<div id="hfla-wizard" class="max-w-xl mx-auto px-1 py-5 sm:px-4">
+<div id="hfla-wizard" data-clarity-mask="true" class="max-w-xl mx-auto px-4 py-8">
 
   <div id="lookbook-prefill-banner" class="wizard-notice mb-5 hidden" aria-live="polite"></div>
+  <script is:inline>
+    // Reserve the actual service notice before the first paint. Never insert query text.
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const service = params.get('service');
+      const choices = { 'face-painting': 'Face painting', 'balloon-twisting': 'Balloon twisting', 'face-gems': 'Face gems' };
+      if (!service || !Object.hasOwn(choices, service)) return;
+      try { if (sessionStorage.getItem('hflaWizardProgressV1')) return; } catch { /* No draft available. */ }
+      const banner = document.getElementById('lookbook-prefill-banner');
+      if (!banner) return;
+      banner.textContent = "Party Lookbook inspiration selected: " + choices[service] + ". You can adjust every answer before sending your request.";
+      banner.classList.remove('hidden');
+    })();
+  </script>
   <script id="lookbook-inspiration-catalog" type="application/json" set:html={JSON.stringify(lookbookInspirationCatalog)}></script>
 
   <!-- Render the whole initial step so hydration does not move the footer. -->
@@ -60,7 +74,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       id="btn-back"
       disabled
       type="button"
-      class="min-h-11 rounded-lg px-3 text-sm font-semibold text-slate-700 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
+      class="text-sm font-medium text-slate-600 hover:text-slate-900 focus:outline-none focus:underline disabled:opacity-40 disabled:cursor-not-allowed"
       aria-label="Go back to previous step"
     >
       ← Back
@@ -78,8 +92,10 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   <span id="wizard-status" class="sr-only" role="status"></span>
   <!-- Validation error summary -->
-  <div id="wizard-validation-error" class="mt-3 text-rose-700 text-sm hidden" role="alert" aria-live="polite"></div>
+  <div class="planner-feedback">
+    <div id="wizard-validation-error" class="mt-3 text-rose-700 text-sm hidden" role="alert" aria-live="polite"></div>
 
+  </div>
   <!-- Confirmation screen (shown after successful submission) -->
   <div id="wizard-confirmation" class="wizard-confirmation hidden" aria-live="polite">
     <div class="wizard-confirmation-icon" aria-hidden="true">🎉</div>
@@ -93,7 +109,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       </li>
       <li class="flex items-start gap-2">
         <span class="text-orange-500 font-bold mt-0.5" aria-hidden="true">•</span>
-        <span>We'll send your custom quote using your preferred contact method.</span>
+        <span>No payment is due until you approve your quote.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="text-orange-500 font-bold mt-0.5" aria-hidden="true">•</span>
+        <span>When an instant quote is available, a <strong>20% Availability Hold</strong> authorizes the retainer. Happy Faces LA confirms artist availability and sends confirmation before the booking is final.</span>
       </li>
     </ul>
     <p id="wizard-confirm-email" class="mt-4 text-sm text-slate-600"></p>
@@ -148,10 +168,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     CUSTOM_PLAN_COPY,
   } from '../../lib/wizard/quote-classification.ts';
   import { submitOutcomeMeasurementBrowserRoute } from '../../lib/outcome-measurement/browser-route.ts';
-  import { browserAttribution } from '../../lib/outcome-measurement/marketing-fields.ts';
+  import { plannerFunnel } from '../../utils/plannerFunnel';
   import { validReceipt } from '../../lib/forms/receipt.ts';
   import { submitWithTimeout } from '../../lib/forms/client.ts';
-  import { verificationFailed, verifyForm } from '../../lib/forms/turnstile.ts';
 
   // ── Types (inline for bundler compatibility) ──────────────────
   type EventType = 'birthday-party'|'school-event'|'corporate-family-day'|'festival-community'|'other';
@@ -231,9 +250,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   let recommendedDuration: Duration = null;
   let initialized = false;
   const WIZARD_PROGRESS_KEY = 'hflaWizardProgressV1';
-  const WIZARD_START_KEY = 'hflaWizardQuoteStartedV1';
+  const root = qs<HTMLElement>('#hfla-wizard');
+  const funnel = root ? plannerFunnel(root, TOTAL_STEPS) : null;
   let attemptedQuote: { key: string; answers: string } | null = null;
-  let quoteStarted = false;
   let submitting = false;
   let submitted = false;
 
@@ -286,7 +305,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   function persistWizardProgress() {
     try {
       sessionStorage.setItem(WIZARD_PROGRESS_KEY, JSON.stringify({
-        currentStep,
+        currentStep, savedAt: Date.now(),
         // Store a retry key only with the matching draft, never with a revised one.
         retryKey: attemptedQuote?.answers === answerSnapshot() ? attemptedQuote.key : undefined,
         answers: {
@@ -329,9 +348,19 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     try {
       const raw = sessionStorage.getItem(WIZARD_PROGRESS_KEY);
       if (!raw) return false;
-      const parsed = JSON.parse(raw) as { currentStep?: unknown; answers?: Partial<Answers>; retryKey?: unknown };
-      if (!parsed.answers) return false;
-      Object.assign(answers, parsed.answers);
+      const parsed = JSON.parse(raw) as { savedAt?: number; retryKey?: unknown; currentStep?: unknown; answers?: Partial<Answers> };
+      if (!parsed.answers || !parsed.savedAt || !Number.isFinite(parsed.savedAt) ||
+          parsed.savedAt > Date.now() || Date.now() - parsed.savedAt >= 30 * 60_000) {
+        sessionStorage.removeItem(WIZARD_PROGRESS_KEY);
+        return false;
+      }
+      const safe = parsed.answers;
+      if (!Array.isArray(safe.services) || !Array.isArray(safe.lookbookInspirations) ||
+          [safe.eventType, safe.designStyle, safe.kidsCountBucket, ...safe.services].some(
+             v => v!=null && (typeof v!=='string' || !/^[a-z0-9-]{1,52}$/.test(v)))) return false;
+      for (const key of Object.keys(answers) as Array<keyof Answers>) {
+        if (Object.hasOwn(safe,key)) Object.assign(answers, { [key]: safe[key] });
+      }
       if (typeof parsed.retryKey === 'string' && /^qrq_[a-z0-9-]{16,90}$/i.test(parsed.retryKey)) {
         attemptedQuote = { key: parsed.retryKey, answers: answerSnapshot() };
       }
@@ -425,80 +454,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     hydratePreferredContactControl();
   }
 
-  // Clear validation feedback independently of errors from the server.
-  function clearValidationError() {
-    const invalid = qs<HTMLElement>('#hfla-wizard [aria-invalid="true"]');
-    invalid?.removeAttribute('aria-invalid');
-    invalid?.removeAttribute('aria-errormessage');
-    const error = qs<HTMLElement>('#hfla-wizard [data-validation-message]');
-    if (error) {
-      hide(error);
-      delete error.dataset.validationMessage;
-    }
-  }
-
-  function showValidationError(message: string, field?: string) {
-    clearValidationError();
-    const step = qs<HTMLElement>('.wizard-step.active');
-    const inline = field && document.getElementById(`${field}-error`);
-    const error = inline || qs<HTMLElement>('#wizard-validation-error');
-    if (!step || !error) return;
-    // The preset and custom time share an error. Focus the editable time when shown.
-    const customTime = field === 'eventTime' ? qs<HTMLInputElement>('#field-eventTimeCustom:not(.hidden)') : null;
-    const control = customTime ?? (inline
-      ? step.querySelector<HTMLElement>(`[aria-describedby~="${error.id}"]:not(.hidden)`)
-      : step.querySelector<HTMLElement>('input:not([type="hidden"]):not([disabled])'));
-    if (!inline) {
-      // Put the group error beside the options, clear of sticky controls.
-      step.querySelector('.wizard-option')?.parentElement?.before(error);
-    }
-    error.textContent = message;
-    error.dataset.validationMessage = 'true';
-    show(error);
-    if (control) {
-      control.setAttribute('aria-invalid', 'true');
-      control.setAttribute('aria-errormessage', error.id);
-      control.focus({ preventScroll: true });
-      control.scrollIntoView({ block: 'center' });
-    }
-  }
-
-  function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
-    const trackedWindow = window as Window & {
-      dataLayer?: unknown[];
-      gtag?: (command: string, eventName: string, params: Record<string, unknown>) => void;
-    };
-    trackedWindow.dataLayer = trackedWindow.dataLayer || [];
-    trackedWindow.dataLayer.push({ event: eventName, ...params });
-    if (typeof trackedWindow.gtag === 'function') {
-      trackedWindow.gtag('event', eventName, params);
-    }
-  }
-
-  function track(eventName: string, params: Record<string, unknown> = {}) {
-    try { emitExistingEvent(eventName, params); } catch {
-      // A tracking failure cannot invalidate a persisted receipt.
-    }
-  }
-
-  function trackFirstAnswer(event: Event) {
-    if (quoteStarted || !event.isTrusted || !(event.target instanceof HTMLElement)) return;
-    if (!event.target.matches('input:not([type="hidden"]):not([name="honeypot"]), select, textarea')) return;
-    if (!event.target.closest('.wizard-step.active') || event.target.getClientRects().length === 0) return;
-    if (navigator.userActivation && !navigator.userActivation.isActive) return;
-    quoteStarted = true;
-    try {
-      if (sessionStorage.getItem(WIZARD_START_KEY)) return;
-      sessionStorage.setItem(WIZARD_START_KEY, '1');
-    } catch {
-      // The page-local guard also covers browsers with storage disabled.
-    }
-    track('hfla_quote_start', {
-      source: answers.lookbookInspirations.length ? 'party_lookbook' : 'wizard',
-      public_look_slug: answers.publicLookSlug || undefined,
-      inspiration_count: answers.lookbookInspirations.length || undefined,
-    });
-  }
+  // Item 8: clear the step-level validation error as soon as the customer acts,
+  // so a resolved error never lingers after the field/selection is fixed.
+  function clearValidationError() { hide(qs('#wizard-validation-error')); }
 
   function readSafeParam(params: URLSearchParams, key: string, maxLength = 80): string {
     const value = (params.get(key) || '').trim();
@@ -670,10 +628,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       row.className = 'grid grid-cols-[56px_1fr] gap-3 rounded-lg border border-slate-200 bg-white p-2';
 
       const img = document.createElement('img');
-      img.width = 56;
-      img.height = 56;
-      img.loading = 'lazy';
-      img.decoding = 'async';
+      img.width = 56; img.height = 56; img.loading = 'lazy';
       img.src = item.thumbnailSrc;
       img.alt = item.publicTitle;
       img.className = 'h-14 w-14 rounded-md object-cover';
@@ -875,9 +830,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   }
 
   function showStep(step: number, focus = true) {
-    // Hide all steps
-    document.querySelectorAll<HTMLElement>('.wizard-step').forEach(el => {
-      el.classList.remove('active');
+    funnel?.step(step);
+    document.querySelectorAll<HTMLElement>('.wizard-step.active').forEach(el => {
+      if (el.dataset.wizardStep !== String(step)) el.classList.remove('active');
     });
     // Show the target step
     const target = document.querySelector<HTMLElement>(`.wizard-step[data-wizard-step="${step}"]`);
@@ -886,7 +841,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       const heading = target.querySelector<HTMLElement>('h2:not(.hidden h2)') ?? target;
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
-      target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+      target.scrollIntoView({ behavior: 'instant', block: 'start' });
     }
 
     // Nav visibility
@@ -907,7 +862,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     show(qs('#wizard-progress-wrapper'));
     updateProgress(step);
 
-    clearValidationError();
+    // Clear validation error
+    hide(qs('#wizard-validation-error'));
     persistWizardProgress();
   }
 
@@ -1573,218 +1529,35 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     hide(qs('#preferredContactMethod-error'));
   });
 
-  const ATTRIBUTION_KEYS = [
-    'utm_source',
-    'utm_medium',
-    'utm_campaign',
-    'utm_term',
-    'utm_content',
-    'gclid',
-    'gbraid',
-    'wbraid',
-    'fbclid',
-    'msclkid',
-  ] as const;
-  const GOOGLE_CLICK_KEYS = ['gclid', 'gbraid', 'wbraid'] as const;
-  const GOOGLE_CLICK_TOUCH_STORAGE_KEY = 'hfla_google_click_touch_v1';
-  type GoogleClickTouch = Record<(typeof GOOGLE_CLICK_KEYS)[number], string | null>;
-  type GoogleClickTouchState = {
-    version: 'GOOGLE_CLICK_TOUCH_V1';
-    first: GoogleClickTouch | null;
-    latest: GoogleClickTouch | null;
-  };
-
-  function safeCurrentUrl(): string {
-    try {
-      const url = new URL(location.href);
-      url.hash = '';
-      url.search = '';
-      return url.toString().slice(0, 512);
-    } catch {
-      return location.pathname || '/';
-    }
-  }
-
-  function safeDocumentReferrer(): string {
-    if (!document.referrer) return '';
-    try {
-      const url = new URL(document.referrer);
-      url.hash = '';
-      url.search = '';
-      return url.toString().slice(0, 512);
-    } catch {
-      return '';
-    }
-  }
-
-  function readStoredAttribution(): Record<string, string> {
-    try {
-      return JSON.parse(sessionStorage.getItem('hfla_attribution') || '{}') as Record<string, string>;
-    } catch {
-      return {};
-    }
-  }
-
-  function writeStoredAttribution(value: Record<string, string>) {
-    try {
-      const payload = JSON.stringify(value);
-      sessionStorage.setItem('hfla_attribution', payload);
-      localStorage.setItem('hfla_attribution', payload);
-    } catch {
-      // Ignore storage access issues.
-    }
-  }
-
-  function validGoogleClickTouch(value: unknown): GoogleClickTouch | null {
-    if (!value || typeof value !== 'object') return null;
-    const source = value as Record<string, unknown>;
-    const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-    let present = false;
-    GOOGLE_CLICK_KEYS.forEach((key) => {
-      const item = source[key];
-      if (typeof item === 'string' && item !== '') {
-        touch[key] = item;
-        present = true;
-      }
-    });
-    return present ? touch : null;
-  }
-
-  function readGoogleClickTouchState(): GoogleClickTouchState {
-    for (const storage of [sessionStorage, localStorage]) {
-      try {
-        const value = JSON.parse(storage.getItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY) || 'null') as Record<string, unknown> | null;
-        if (value?.version !== 'GOOGLE_CLICK_TOUCH_V1') continue;
-        const first = validGoogleClickTouch(value.first);
-        const latest = validGoogleClickTouch(value.latest);
-        if (first && latest) return { version: 'GOOGLE_CLICK_TOUCH_V1', first, latest };
-      } catch {
-        // Ignore unavailable or malformed browser storage.
-      }
-    }
-    return { version: 'GOOGLE_CLICK_TOUCH_V1', first: null, latest: null };
-  }
-
-  function writeGoogleClickTouchState(value: GoogleClickTouchState) {
-    try {
-      const payload = JSON.stringify(value);
-      sessionStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-      localStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-    } catch {
-      // Ignore storage access issues.
-    }
-  }
-
-  function googleClickTouchFromParams(params: URLSearchParams): GoogleClickTouch | null {
-    const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-    let present = false;
-    GOOGLE_CLICK_KEYS.forEach((key) => {
-      const value = params.get(key);
-      if (value !== null && value !== '') {
-        touch[key] = value;
-        present = true;
-      }
-    });
-    return present ? touch : null;
-  }
-
-  function captureWizardAttribution(): Record<string, string> {
-    const ap = new URLSearchParams(location.search);
-    const cur = readStoredAttribution();
-    const next = { ...cur };
-    const landingPage = safeCurrentUrl();
-    const sourcePath = location.pathname || '/';
-    const referrer = safeDocumentReferrer();
-    const priorGoogleTouches = readGoogleClickTouchState();
-    const currentGoogleTouch = googleClickTouchFromParams(ap);
-    const googleTouches: GoogleClickTouchState = currentGoogleTouch
-      ? {
-          version: 'GOOGLE_CLICK_TOUCH_V1',
-          first: priorGoogleTouches.first || currentGoogleTouch,
-          latest: currentGoogleTouch,
-        }
-      : priorGoogleTouches;
-
-    if (!next.first_landing_page) next.first_landing_page = landingPage;
-    if (!next.first_source_path) next.first_source_path = sourcePath;
-    if (!next.first_referrer && referrer) next.first_referrer = referrer;
-    next.landing_page = next.first_landing_page || landingPage;
-    next.source_path = next.first_source_path || sourcePath;
-    if (referrer && !next.referrer) next.referrer = referrer;
-
-    ATTRIBUTION_KEYS.forEach((key) => {
-      if (GOOGLE_CLICK_KEYS.includes(key as (typeof GOOGLE_CLICK_KEYS)[number])) return;
-      const value = ap.get(key) || (key === 'utm_content' && ap.get('campaign_content'));
-      if (!value) return;
-      const firstKey = `first_${key}`;
-      if (!next[firstKey]) next[firstKey] = value;
-      next[key] = value;
-    });
-
-    GOOGLE_CLICK_KEYS.forEach((key) => {
-      delete next[key];
-      delete next[`first_${key}`];
-      if (googleTouches.latest?.[key]) next[key] = googleTouches.latest[key];
-      if (googleTouches.first?.[key]) next[`first_${key}`] = googleTouches.first[key];
-    });
-
-    if (currentGoogleTouch) writeGoogleClickTouchState(googleTouches);
-    const sanitized = browserAttribution(next);
-    writeStoredAttribution(sanitized);
-    return sanitized;
-  }
-
-  function buildSubmitAttributionPayload(): Record<string, string | null> {
-    const stored = captureWizardAttribution();
-    const ap = new URLSearchParams(location.search);
-    const currentUrl = safeCurrentUrl();
-    const currentPath = location.pathname || '/';
-    const currentReferrer = safeDocumentReferrer();
-    const pick = (key: string) => ap.get(key) || stored[key] || null;
-    const googleTouches = readGoogleClickTouchState();
-    const selectedGoogleTouch = googleTouches.latest;
-    const out: Record<string, string | null> = {
-      source_page: currentPath,
-      landing_page: stored.first_landing_page || currentUrl,
-      source_path: stored.first_source_path || currentPath,
-      referrer: stored.first_referrer || currentReferrer || null,
-      first_landing_page: stored.first_landing_page || currentUrl,
-      first_source_path: stored.first_source_path || currentPath,
-      first_referrer: stored.first_referrer || null,
-      submit_landing_page: currentUrl,
-      submit_source_path: currentPath,
-      submit_referrer: currentReferrer || null,
-    };
-
-    ATTRIBUTION_KEYS.forEach((key) => {
-      if (GOOGLE_CLICK_KEYS.includes(key as (typeof GOOGLE_CLICK_KEYS)[number])) return;
-      out[key] = pick(key);
-      out[`first_${key}`] = stored[`first_${key}`] || stored[key] || null;
-      out[`submit_${key}`] = ap.get(key) || stored[key] || null;
-    });
-    GOOGLE_CLICK_KEYS.forEach((key) => {
-      out[key] = selectedGoogleTouch?.[key] || null;
-      out[`first_${key}`] = googleTouches.first?.[key] || null;
-      out[`submit_${key}`] = selectedGoogleTouch?.[key] || null;
-    });
-
-    return out;
-  }
-
-  captureWizardAttribution();
-
   const quoteForm = qs<HTMLFormElement>('#wizard-quote-form');
   quoteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (submitting || submitted || currentStep !== 8) return;
     hide(qs('#step8-fallback-cta'));
-    const { valid, errors, firstField } = validateStep(8, answers as Parameters<typeof validateStep>[1]);
-    hide(qs('#step8-error'));
-    if (!valid) {
-      showValidationError(errors[0], firstField);
+    for (let step = 1; step <= 6; step++) {
+      if (!validateStep(step, answers as Parameters<typeof validateStep>[1]).valid ||
+          (step === 6 && answers.eventDate && isDateInPast(answers.eventDate))) {
+        funnel?.error(8);
+        currentStep=step;
+        showStep(step);
+        const alert = qs('#wizard-validation-error');
+        if (alert) { alert.textContent='Please check this step before submitting.'; show(alert); }
+        return;
+      }
+    }
+    const { valid, errors } = validateStep(8, answers as Parameters<typeof validateStep>[1]);
+    const consent=qs<HTMLInputElement>('#field-consent5');
+    if (!valid || !consent?.checked) {
+      if (!consent?.checked) {
+        errors.push('Please allow contact about your quote request.');
+        consent?.focus();
+      }
+      funnel?.error(8);
+      const errEl = qs('#step8-error');
+      if (errEl) { errEl.textContent = errors.join(' '); show(errEl); }
       return;
     }
-    clearValidationError();
+    hide(qs('#step8-error'));
 
     const selectedPreferredContactMethod = answers.preferredContactMethod;
     const honeypot = quoteForm.querySelector<HTMLInputElement>('input[name="honeypot"]');
@@ -1797,15 +1570,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (back) back.disabled = true;
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending your request…'; }
     if (status) status.textContent = 'Sending your request…';
+    quoteForm.setAttribute('aria-busy', 'true');
+    quoteForm.inert = true;
     try {
-      const token = await verifyForm(quoteForm);
-      if (!token) return;
-      quoteForm.setAttribute('aria-busy', 'true');
-      quoteForm.inert = true;
       // Build payload — NO internal fields, NO Stripe credentials
       const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
-      const attributionPayload = buildSubmitAttributionPayload();
-      const googleTouchState = readGoogleClickTouchState();
       const payload = {
         eventType: answers.eventType ?? '',
         services: answers.services,
@@ -1844,39 +1613,31 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         wizardVersion: 'guided-wizard-v1',
         submittedAt: new Date().toISOString(),
         preferredContactMethod: selectedPreferredContactMethod,
-        ...attributionPayload,
+        source_page: location.pathname,
+        landing_page: location.pathname,
+        wave4: window.hflaMeasure?.snapshot(),
       };
 
       const { response: res } = await submitOutcomeMeasurementBrowserRoute({
         routeId: 'PLAN_MY_PARTY',
         fetchImpl: submitWithTimeout,
-        basePayload: { ...payload, 'cf-turnstile-response': token },
-        selectedGoogleTouch: googleTouchState.latest,
-        firstGoogleTouch: googleTouchState.first,
+        basePayload: payload,
       });
       const data: unknown = await res.json();
-      if ((data as {code?: string} | null)?.code === 'verification_required') {
-        quoteForm.inert = false;
-        quoteForm.removeAttribute('aria-busy');
-        return verificationFailed(quoteForm);
-      }
       if (res.status !== 200 || res.redirected || !validReceipt(data)) {
         throw new Error('Submission failed');
       }
       submitted = true;
       showConfirmation(data.leadId);
-      track('hfla_quote_submit', {
-        source: answers.lookbookInspirations.length ? 'party_lookbook' : 'wizard',
-        lead_id: data.leadId,
-        public_look_slug: answers.publicLookSlug || undefined,
-        inspiration_count: answers.lookbookInspirations.length || undefined,
-      });
+      funnel?.complete(data);
+      void window.hflaMeasure?.finish('PLAN_MY_PARTY', data, 'hfla_quote_submit');
     } catch {
       const errEl = qs('#step8-error');
       if (errEl) {
         errEl.textContent = 'We could not confirm your request. Retry or use the contact options below.';
         show(errEl);
       }
+      funnel?.error(8);
       show(qs('#step8-fallback-cta'));
     } finally {
       submitting = false;
@@ -1905,7 +1666,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       if (nameEl) {
         nameEl.textContent =
           `Thank you, ${answers.firstName}! Your party plan request was received. ` +
-          `We'll review your event details and check availability.`;
+          `Happy Faces LA will review it and follow up about availability and your official quote.`;
       }
       const referenceEl = qs('#wizard-confirm-reference');
       if (referenceEl) {
@@ -1935,20 +1696,21 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // ── Navigation ────────────────────────────────────────────────
   qs('#btn-next')?.addEventListener('click', async () => {
     if (!initialized || eligibilityRequest || currentStep > 6) return;
-    const { valid, errors, firstField } = validateStep(currentStep, answers as Parameters<typeof validateStep>[1]);
+    const { valid, errors } = validateStep(currentStep, answers as Parameters<typeof validateStep>[1]);
     if (!valid) {
-      const exact = currentStep === 3 && answers.kidsCountBucket !== null;
-      showValidationError(errors[0], exact ? 'step3-exact' : firstField);
+      funnel?.error(currentStep);
+      const errEl = qs('#wizard-validation-error');
+      if (errEl) { errEl.textContent = errors.join(' '); show(errEl); }
       return;
     }
-    clearValidationError();
+    hide(qs('#wizard-validation-error'));
 
     // Special hooks before advancing
     if (currentStep === 4) {
       // Reset duration selection so step 5 can pre-select freshly
       answers.selectedDurationOption = null;
       document.querySelectorAll<HTMLInputElement>('#step5-options input[type="radio"]').forEach(r => { r.checked = false; });
-      document.querySelectorAll('#step5-options .wizard-option.selected').forEach(o => o.classList.remove('selected'));
+      document.querySelectorAll('.wizard-option[data-wizard-step] .wizard-option').forEach(o => o.classList.remove('selected'));
     }
     if (currentStep === 5) {
       initDurationStep(); // updates badges/subheading; no-op if already done
@@ -1956,7 +1718,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (currentStep === 6) {
       // Validate date not in past
       if (answers.eventDate && isDateInPast(answers.eventDate)) {
-        showValidationError('Please choose a future date for your event.', 'eventDate');
+        funnel?.error(currentStep);
+        const errEl = qs('#wizard-validation-error');
+        if (errEl) { errEl.textContent = 'Please choose a future date for your event.'; show(errEl); }
         return;
       }
       await advanceToPlan();
@@ -1993,12 +1757,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // selection or field on the current step.
   const stepsContainer = qs('#wizard-steps-container');
   for (const eventName of ['input', 'change']) {
-    stepsContainer?.addEventListener(eventName, (event) => {
+    stepsContainer?.addEventListener(eventName, () => {
       if (!initialized || submitted || submitting) return;
       cancelEligibility();
       clearValidationError();
       persistWizardProgress();
-      trackFirstAnswer(event);
     });
   }
   window.addEventListener('pagehide', cancelEligibility);
@@ -2006,8 +1769,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   function initWizard() {
     if (initialized) return;
     initialized = true;
-    restoreWizardProgress();
-    applyLookbookPrefill();
+    if (!restoreWizardProgress()) applyLookbookPrefill();
     hydrateWizardControls();
     wireStep7Cta();
     if (currentStep >= 5) initDurationStep();

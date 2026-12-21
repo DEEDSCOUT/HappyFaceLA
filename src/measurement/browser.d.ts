@@ -1,0 +1,49 @@
+type HflaConsent = import('../lib/outcome-measurement/submission-attribution').MeasurementConsent;
+type HflaAttribution = import('../lib/outcome-measurement/submission-attribution').SubmissionAttribution;
+type HflaAction =
+  | 'hfla_quote_start' | 'quote_form_start' | 'hire_face_painter_form_start' | 'packages_form_start'
+  | 'phone_click' | 'sms_click' | 'instagram_click' | 'package_click' | 'soccer_book_click'
+  | 'hfla_gallery_to_wizard' | 'hfla_gallery_view' | 'hfla_gallery_filter'
+  | 'hfla_gallery_inspiration_select' | 'hfla_gallery_image_open' | 'pricing_view' | 'testimonial_form_submit';
+type HflaConversion = 'hfla_quote_submit' | 'generate_lead' | 'hire_face_painter_form_submit';
+type HflaDiagnostic = 'hfla_planner_step' | 'hfla_planner_error' | 'hfla_planner_exit' | 'hfla_planner_accepted';
+type HflaStep = Readonly<{
+  planner_step: number;
+  planner_steps: 4 | 8;
+  viewport_group: 'mobile' | 'desktop';
+}>;
+
+type HflaSignal = Readonly<
+  | { name: 'page_view' | HflaAction }
+  | ({ name: HflaDiagnostic; click_evidence: 'google_marker' | 'unknown' } & HflaStep)
+  | { name: HflaConversion; lead_id: string; event_id: string; transaction_id: string }
+>;
+type HflaPolicy = Readonly<{
+  defaults: Readonly<HflaConsent>;
+  consent: Readonly<HflaConsent>;
+  expiresAt: number;
+  redactAdsData: true;
+  urlPassthrough: false;
+  automaticPageViews: false;
+  signals: false;
+  personalization: false;
+  enhancedConversions: false;
+}>;
+
+// Implemented only by an independently approved host. See docs/measurement-transport.md.
+interface HflaMeasurementTransport {
+  readonly version: 1;
+  readonly configure: (policy: HflaPolicy) => boolean;
+  readonly send: (signal: HflaSignal) => boolean;
+  readonly stop: () => void;
+}
+
+interface Window {
+  readonly hflaMeasurementTransport?: HflaMeasurementTransport;
+  hflaMeasure?: Readonly<{
+    event: (name: string) => boolean;
+    finish: (route: string, result: unknown, name: string) => Promise<boolean>;
+    snapshot: () => HflaAttribution;
+    planner: (name: HflaDiagnostic, detail: HflaStep) => boolean;
+  }>;
+}

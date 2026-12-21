@@ -8,7 +8,6 @@ import { createDb } from '../../scripts/phase2a-db.mjs';
 import { validReceipt } from '../../src/lib/forms/receipt.ts';
 import { submitOutcomeMeasurementBrowserRoute as submit } from '../../src/lib/outcome-measurement/browser-route.ts';
 import { validateStep } from '../../src/lib/wizard/validation.ts';
-import { turnstileFixture } from './turnstile-fixture.mjs';
 
 const email = ['fixture', 'example.invalid'].join('@');
 const number = ['202', '555', '01', '09'].join('');
@@ -62,22 +61,20 @@ function setup(t) {
     return stmt;
   };
 
-  const verification = turnstileFixture('fixture.invalid');
-  const env = { ...verification.bindings, QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: 'true',
+  const env = { QUOTE_REQUESTS_D1: db, PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://receiver.invalid' };
   const calls = [];
-  t.mock.method(globalThis, 'fetch', verification.provider(async (_target, init) => {
+  t.mock.method(globalThis, 'fetch', async (_target, init) => {
     calls.push(JSON.parse(init.body));
     return new Response(null, { status: 202 });
-  }));
+  });
 
   async function post(routeId, basePayload) {
-    const handler = routeId === 'PLAN_MY_PARTY' ? quote : lead;
-    const expectedPath = handler === quote ? '/api/quote-request' : '/api/lead';
     const { response } = await submit({
-      routeId, basePayload: { ...basePayload, ...verification.proof(expectedPath) }, selectedGoogleTouch: null,
+      routeId, basePayload, selectedGoogleTouch: null,
       fetchImpl: (path, init) => {
-        assert.equal(path, expectedPath);
+        const handler = routeId === 'PLAN_MY_PARTY' ? quote : lead;
+        assert.equal(path, handler === quote ? '/api/quote-request' : '/api/lead');
         const request = new Request('https://fixture.invalid' + path, {
           ...init, headers: { ...init.headers, 'cf-connecting-ip': crypto.randomUUID() },
         });

@@ -1,4 +1,5 @@
 import type { D1Database, D1Value } from '../booking/availability-types.ts';
+import { adsAllowed, sanitizeSubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
 import type { CanonicalPlanMyPartyLead } from './canonical-lead.ts';
 
 export type OfflineConversionEventName = 'qualified_lead' | 'quote_sent' | 'booked_event';
@@ -41,17 +42,18 @@ export function makeOfflineOrderId(leadId: string, eventName: OfflineConversionE
   return `hfla:${leadId}:${eventName}`.slice(0, 140);
 }
 
-function selectedClickId(lead: CanonicalPlanMyPartyLead): { gclid: string | null; gbraid: string | null; wbraid: string | null } {
-  if (lead.gclid) return { gclid: lead.gclid, gbraid: null, wbraid: null };
-  if (lead.submitGclid) return { gclid: lead.submitGclid, gbraid: null, wbraid: null };
-  if (lead.firstGclid) return { gclid: lead.firstGclid, gbraid: null, wbraid: null };
-  if (lead.gbraid) return { gclid: null, gbraid: lead.gbraid, wbraid: null };
-  if (lead.submitGbraid) return { gclid: null, gbraid: lead.submitGbraid, wbraid: null };
-  if (lead.firstGbraid) return { gclid: null, gbraid: lead.firstGbraid, wbraid: null };
-  if (lead.wbraid) return { gclid: null, gbraid: null, wbraid: lead.wbraid };
-  if (lead.submitWbraid) return { gclid: null, gbraid: null, wbraid: lead.submitWbraid };
-  if (lead.firstWbraid) return { gclid: null, gbraid: null, wbraid: lead.firstWbraid };
-  return { gclid: null, gbraid: null, wbraid: null };
+function selectedClickId(lead: CanonicalPlanMyPartyLead) {
+  const { consent, latest } = sanitizeSubmissionAttribution(lead.wave4);
+  if (!adsAllowed(consent)) return { reason: 'missing_ad_consent' } as const;
+  const { gclid = null, gbraid = null, wbraid = null } = latest?.params ?? {};
+  const count = [gclid, gbraid, wbraid].filter(Boolean).length;
+  if (count === 0) return { reason: 'missing_google_click_id' } as const;
+  if (count !== 1) return { reason: 'ambiguous_google_click_id' } as const;
+  if (gclid !== lead.gclid || gbraid !== lead.gbraid || wbraid !== lead.wbraid
+    || gclid !== lead.submitGclid || gbraid !== lead.submitGbraid || wbraid !== lead.submitWbraid) {
+    return { reason: 'click_snapshot_conflict' } as const;
+  }
+  return { gclid, gbraid, wbraid } as const;
 }
 
 function eventValueCents(lead: CanonicalPlanMyPartyLead, eventName: OfflineConversionEventName, outcome: OfflineConversionOutcomeInput): number | null {
@@ -94,7 +96,7 @@ function suppressionReason(
   const qualifiedStatus = effectiveQualifiedStatus(lead, outcome);
   if (qualifiedStatus !== 'qualified') return `qualified_status_${qualifiedStatus || 'missing'}`;
   const clickId = selectedClickId(lead);
-  if (!clickId.gclid && !clickId.gbraid && !clickId.wbraid) return 'missing_google_click_id';
+  if (clickId.reason) return clickId.reason;
   if (eventName === 'quote_sent' && (outcome.quoteSentStatus ?? lead.quoteSentStatus) !== 'sent') return 'quote_not_sent';
   if (eventName === 'booked_event') {
     if ((outcome.bookedStatus ?? lead.bookedStatus) !== 'booked') return 'not_booked';
@@ -137,6 +139,7 @@ export async function queueOfflineConversionOutboxEvent(
   if (!eligibility.eligible) return { queued: false, eventName, reason: eligibility.reason };
 
   const clickId = selectedClickId(lead);
+  if (clickId.reason) return { queued: false, eventName, reason: clickId.reason };
   const orderId = makeOfflineOrderId(lead.leadId, eventName);
   const timestamp = nowIso();
   const valueCents = eventValueCents(lead, eventName, outcome);
@@ -155,7 +158,7 @@ export async function queueOfflineConversionOutboxEvent(
     clickId.wbraid,
     null,
     null,
-    null,
+    'GRANTED',
     lead.sourceConfidence,
     outcome.qualifiedStatus ?? lead.qualifiedStatus,
     outcome.quoteSentStatus ?? lead.quoteSentStatus,
@@ -174,7 +177,7 @@ export async function queueOfflineConversionOutboxEvent(
     timestamp,
   ];
 
-  await db.prepare(
+  const inserted = await db.prepare(
     `INSERT INTO google_ads_offline_conversion_outbox (
       outbox_id, lead_id, event_name, conversion_action_name,
       conversion_time_utc, conversion_time_pacific, conversion_value, currency_code,
@@ -190,6 +193,8 @@ export async function queueOfflineConversionOutboxEvent(
     ON CONFLICT(lead_id, event_name) DO NOTHING`,
   ).bind(...values).run();
 
+  if (inserted.success !== true) return { queued: false, eventName, reason: 'storage_unconfirmed' };
+  if (inserted.meta?.changes === 0) return { queued: false, eventName, reason: 'already_queued' };
   return { queued: true, eventName, orderId };
 }
 

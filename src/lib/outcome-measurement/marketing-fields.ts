@@ -90,3 +90,30 @@ export function filterMarketingFields<T extends Record<string, unknown>>(input: 
 export function browserAttribution<T extends Record<string, unknown>>(input: T): T {
   return filterMarketingFields(input, true).fields;
 }
+
+// The browser and direct callers can supply nested touches. Filter their
+// optional labels against the submitted names before canonicalization too.
+// Raw top-level values never supply a fallback for either snapshot.
+export function filterSubmissionMarketing<T extends Record<string, unknown>>(input: T) {
+  const filtered = filterMarketingFields(input);
+  const wave = input.wave4;
+  if (!wave || typeof wave !== 'object' || Array.isArray(wave)) return filtered;
+  const envelope: Record<string, unknown> = { ...wave };
+  for (const key of ['first', 'latest']) {
+    const snapshot = envelope[key];
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue;
+    const params = Reflect.get(snapshot, 'params');
+    if (!params || typeof params !== 'object' || Array.isArray(params)) continue;
+    const names = submittedNames(input);
+    const labels: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(params)) {
+      if (field.startsWith('utm_') && !safeLabel(field, value, names)) {
+        filtered.discarded++;
+      } else {
+        labels[field] = value;
+      }
+    }
+    envelope[key] = { at: Reflect.get(snapshot, 'at'), params: labels };
+  }
+  return { fields: { ...filtered.fields, wave4: envelope } as T, discarded: filtered.discarded };
+}

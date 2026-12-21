@@ -1,0 +1,184 @@
+// Run the two inline scripts as compiled. The document records script requests
+// without making them, and the only receiver is the in-memory acknowledgement.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {measurementBuild} from '../../src/measurement/destination.mjs';
+import {day, flags, granted, origin} from '../wave4-browser-fixture.mjs';
+
+const source=['google-transport.js','consent.js'].map(file=>
+  readFileSync(new URL('../../src/measurement/'+file,import.meta.url),'utf8')).join('\n');
+const live=measurementBuild({HFLA_CPF_PRODUCTION_GOOGLE:'approved'});
+const capture=measurementBuild({HFLA_CPF_PREVIEW_ORIGIN:'https://hfla-staging-preview.pages.dev'});
+const pref='hfla_measurement_preference_v4', reserved='hfla_emitted_v4';
+const id='lead_'+'a'.repeat(28);
+const receipt={ok:true,persisted:true,received:true,duplicate:false,conversion_eligible:true,
+  lead_id:id,leadId:id,website_lead_id:id,conversion_permit:crypto.randomUUID()};
+
+function browser(build=live){
+  const scripts=[], captured=[], posts=[], rows=new Map(), handlers={};
+  const location=new URL('/plan-my-party/',build===live ? origin : 'https://abcdfabc.hfla-staging-preview.pages.dev');
+  const dataset={...build,cpfMode:build.mode};
+  const navigator={globalPrivacyControl:false};
+  let now=Date.now();
+  const localStorage={getItem:key=>rows.get(key)??null,setItem:(key,value)=>rows.set(key,value),
+    removeItem:key=>rows.delete(key)};
+  const panel={querySelector:key=>({addEventListener:(_,fn)=>{handlers[key]=fn;}})};
+  const document={currentScript:{dataset},cookie:'',getElementById:key=>key==='hfla-choice'?panel:null,
+    querySelector:()=>null,addEventListener:(type,fn)=>{if(type==='DOMContentLoaded')handlers.dom=fn;},
+    createElement:()=>({remove(){this.isConnected=false;}}),
+    head:{appendChild(node){scripts.push(node);node.isConnected=true;}}};
+  const window={location,navigator,localStorage,addEventListener(){},setTimeout:()=>1,clearTimeout(){},
+    async fetch(path,init){
+      assert.equal(path,'/api/conversion-handoff');
+      assert.equal(init.method,'POST');
+      posts.push(init);
+      return Response.json(granted(id));
+    }};
+  Object.defineProperty(window,'hflaGoogleCapture',{value:Object.freeze((...args)=>{captured.push(args);return true;})});
+  runInNewContext(source,{...window,window,document,URL,Response,AbortController,Date:class extends Date{static now(){return now;}}});
+  handlers.dom();
+  return {window,location,navigator,dataset,rows,localStorage,scripts,posts,captured,
+    accept:()=>handlers['[data-accept]'](),reject:()=>handlers['[data-reject]'](),
+    queue:()=>window[live.queue],load:()=>scripts[0].onload({isTrusted:true,target:scripts[0]}),
+    advance:ms=>{now+=ms;},event:()=>window.hflaMeasure.event('phone_click'),
+    finish:()=>window.hflaMeasure.finish('PLAN_MY_PARTY',receipt,'hfla_quote_submit')};
+}
+const commands=queue=>Array.from(queue,row=>row[0]==='js'?'js':row[0]+' '+row[1]);
+const safe=['consent default','set ads_data_redaction','set url_passthrough'];
+const started=[...safe,'consent update','js','config '+live.measurement,'event page_view'];
+const noGrant=queue=>assert.doesNotMatch(JSON.stringify(queue),/granted|config|event|page_view/);
+
+test('pin the reviewed loader, keep commands private and leave the one-use handoff untouched until load',async()=>{
+  const b=browser();
+  Object.assign(b.dataset,{script:'https://outside.example.test/x.js',queue:'other',measurement:'other',cpfMode:'capture'});
+  b.accept();
+  b.accept();
+  assert.equal(b.scripts.length,1);
+  assert.equal(b.scripts[0].src,live.script);
+  assert.equal(b.window.other,undefined);
+  assert(b.event());
+  assert.deepEqual(commands(b.queue()),safe);
+  noGrant(b.queue());
+  assert.equal(await b.finish(),false);
+  assert.equal(b.posts.length,0);
+  assert(!b.rows.has(reserved));
+  b.load();
+  b.load();
+  assert.deepEqual(commands(b.queue()),[...started,'event phone_click']);
+  assert.equal(b.queue()[5][2].send_page_view,false);
+  assert.equal(await b.finish(),true);
+  assert.equal(await b.finish(),false);
+  assert.equal(b.posts.length,1);
+  assert.equal(commands(b.queue()).at(-1),'event hfla_quote_submit');
+});
+
+for(const [why,change] of Object.entries({
+  withdrawal:b=>b.reject(),
+  deletion:b=>b.rows.delete(pref),
+  reduction:b=>{const saved=JSON.parse(b.rows.get(pref));saved.consent.ad_storage='denied';b.rows.set(pref,JSON.stringify(saved));},
+  malformed:b=>b.rows.set(pref,'{'),
+  unavailable:b=>{b.localStorage.getItem=()=>{throw Error('unavailable');};},
+  expired:b=>b.advance(180*day),
+  future:b=>b.advance(-day),
+  privacy:b=>{b.navigator.globalPrivacyControl=true;},
+  sensitive:b=>{b.location.pathname='/checkout/';},
+  detached:b=>{b.window[live.queue]=[];},
+  removed:b=>b.scripts[0].remove(),
+  failed:b=>b.scripts[0].onerror(),
+  forged:b=>b.scripts[0].onload({isTrusted:false}),
+})){
+  test('late load closes without grants, events or reservations after '+why,async()=>{
+    const b=browser();
+    b.accept();
+    assert(b.event());
+    const old=b.queue();
+    change(b);
+    b.load();
+    assert.equal(b.window['ga-disable-'+live.measurement],true);
+    assert.equal(await b.finish(),false);
+    assert.equal(b.posts.length,0);
+    assert(!b.rows.has(reserved));
+    assert.equal(b.event(),false);
+    noGrant(old);
+    noGrant(b.queue());
+  });
+}
+
+test('a known failure or unusable queue after loading blocks the first reservation and server request',async()=>{
+  for(const fail of [b=>b.scripts[0].onerror(),b=>{b.window[live.queue]=[];},b=>Object.freeze(b.queue())]){
+    const b=browser();
+    b.accept();b.load();fail(b);
+    assert.equal(await b.finish(),false);
+    assert(!b.rows.has(reserved));
+    assert.equal(b.posts.length,0);
+  }
+});
+
+test('a tag error aborts an outstanding request and suppresses a late acknowledgement',async()=>{
+  const b=browser(), deferred=Promise.withResolvers();
+  b.accept();b.load();
+  let signal;
+  b.window.fetch=(_path,init)=>{signal=init.signal;return deferred.promise;};
+  const result=b.finish();
+  assert.equal(signal.aborted,false);
+  b.scripts[0].onerror();
+  assert.equal(signal.aborted,true);
+  deferred.resolve(Response.json(granted(id)));
+  assert.equal(await result,false);
+  noGrant(b.queue());
+});
+
+test('each command rechecks storage while draining the private buffer',()=>{
+  const b=browser();
+  b.accept();
+  const queue=b.queue(), pushed=[];
+  queue.push=row=>{
+    pushed.push(row);
+    if(row[1]==='update')b.rows.delete(pref);
+    return Array.prototype.push.call(queue,row);
+  };
+  b.load();
+  assert.equal(b.window['ga-disable-'+live.measurement],true);
+  assert.deepEqual(commands(pushed),['consent update','consent update']);
+  assert.deepEqual({...pushed.at(-1)[2]},flags());
+});
+
+test('queued fetch and beacon recheck consent on send without blocking site requests',async()=>{
+  const b=browser(), calls=[];
+  b.window.fetch=async input=>{calls.push(input);return new Response(null,{status:204});};
+  b.navigator.sendBeacon=input=>{calls.push(input);return true;};
+  b.accept(); b.load();
+  const event=live.collector+'/g/collect?tid='+live.measurement;
+  const ads='https://www.google.com/measurement/conversion?tid='+live.measurement;
+  const send=b.window.fetch, beacon=b.navigator.sendBeacon;
+  assert.equal((await send(event)).status,204);
+  assert.equal(beacon(ads),true);
+  assert.equal((await send(event+'other')).status,403);
+  b.reject();
+  assert.equal((await send(event)).status,403);
+  assert.equal(beacon(ads),false);
+  assert.equal((await send('/api/quote-request')).status,204);
+  assert.deepEqual(calls,[event,ads,'/api/quote-request']);
+});
+
+test('pending cross-tab revocation and GPC disable delayed hits before a storage notification',async()=>{
+  for (const revoke of [b=>b.rows.delete(pref),b=>{b.navigator.globalPrivacyControl=true;}]) {
+    const b=browser();
+    b.accept(); b.load(); revoke(b);
+    assert.equal((await b.window.fetch('https://analytics.google.com/g/collect?tid='+live.measurement)).status,403);
+    assert.equal(b.posts.length,0);
+  }
+});
+
+test('capture retains synchronous initialization and handoff with no loader',async()=>{
+  const b=browser(capture);
+  b.accept();
+  assert.deepEqual(commands(b.captured),started);
+  assert.equal(b.scripts.length,0);
+  assert.equal(b.queue(),undefined);
+  assert(await b.finish());
+  assert.equal(b.posts.length,1);
+  assert.equal(commands(b.captured).at(-1),'event hfla_quote_submit');
+});

@@ -1,5 +1,4 @@
 ---
-import Turnstile from "./Turnstile.astro";
 interface Props {
   formVariant?: "standard" | "soccer-b2b";
   title?: string;
@@ -163,7 +162,6 @@ const hiddenLeadSource = leadSource || currentPath;
     I agree to be contacted about my event request by phone, SMS, and email.
   </label>
 
-  <Turnstile />
   <button type="submit" data-submit-button class="mt-5 rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600">
     Request My Quote
   </button>
@@ -175,171 +173,11 @@ const hiddenLeadSource = leadSource || currentPath;
 
 <script>
   import { submitOutcomeMeasurementBrowserRoute } from "../../lib/outcome-measurement/browser-route.ts";
-  import { browserAttribution } from "../../lib/outcome-measurement/marketing-fields.ts";
   import { directFields } from "../../lib/forms/payload.ts";
   import { requestAttempt, submitWithTimeout } from "../../lib/forms/client.ts";
-  import { verificationFailed, verifyForm } from "../../lib/forms/turnstile.ts";
   import { validReceipt } from "../../lib/forms/receipt.ts";
 
   (() => {
-    type GoogleClickKey = "gclid" | "gbraid" | "wbraid";
-    type GoogleClickTouch = Record<GoogleClickKey, string | null>;
-
-    const ATTR_KEYS = [
-      "utm_source",
-      "utm_medium",
-      "utm_campaign",
-      "utm_term",
-      "utm_content",
-      "gclid",
-      "gbraid",
-      "wbraid",
-      "fbclid",
-      "msclkid"
-    ];
-    const GOOGLE_CLICK_KEYS = new Set(["gclid", "gbraid", "wbraid"]);
-    const GOOGLE_CLICK_KEY_LIST: GoogleClickKey[] = ["gclid", "gbraid", "wbraid"];
-    const GOOGLE_CLICK_TOUCH_STORAGE_KEY = "hfla_google_click_touch_v1";
-
-    function attributionValue(key: string, value: unknown): string {
-      const text = String(value || "");
-      return GOOGLE_CLICK_KEYS.has(key) ? text : text.trim();
-    }
-
-    function readAttrStore(): Record<string, unknown> {
-      try {
-        const session = JSON.parse(sessionStorage.getItem("hfla_attribution") || "{}");
-        const local = JSON.parse(localStorage.getItem("hfla_attribution") || "{}");
-        return { ...local, ...session } as Record<string, unknown>;
-      } catch {
-        return {};
-      }
-    }
-
-    function validGoogleClickTouch(value: unknown): GoogleClickTouch | null {
-      if (!value || typeof value !== "object") return null;
-      const record = value as Record<string, unknown>;
-      const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-      let present = false;
-      GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-        const item = record[key];
-        if (typeof item === "string" && item !== "") {
-          touch[key] = item;
-          present = true;
-        }
-      });
-      return present ? touch : null;
-    }
-
-    function readGoogleClickTouchState() {
-      for (const storage of [sessionStorage, localStorage]) {
-        try {
-          const value = JSON.parse(storage.getItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY) || "null");
-          if (value?.version !== "GOOGLE_CLICK_TOUCH_V1") continue;
-          const first = validGoogleClickTouch(value.first);
-          const latest = validGoogleClickTouch(value.latest);
-          if (first && latest) return { version: "GOOGLE_CLICK_TOUCH_V1", first, latest };
-        } catch {
-          /* noop */
-        }
-      }
-      return { version: "GOOGLE_CLICK_TOUCH_V1", first: null, latest: null };
-    }
-
-    function currentGoogleClickTouch() {
-      const params = new URLSearchParams(window.location.search);
-      const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-      let present = false;
-      GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-        const value = params.get(key);
-        if (value !== null && value !== "") {
-          touch[key] = value;
-          present = true;
-        }
-      });
-      return present ? touch : null;
-    }
-
-    function selectedGoogleClickTouch() {
-      const state = readGoogleClickTouchState();
-      const current = currentGoogleClickTouch();
-      if (!current) return state.latest;
-      const next = {
-        version: "GOOGLE_CLICK_TOUCH_V1",
-        first: state.first || current,
-        latest: current
-      };
-      try {
-        const payload = JSON.stringify(next);
-        sessionStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-        localStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-      } catch {
-        /* noop */
-      }
-      return current;
-    }
-
-    function readUrlAttribution(): Record<string, string> {
-      const out: Record<string, string> = {};
-      try {
-        const params = new URLSearchParams(window.location.search);
-        ATTR_KEYS.forEach((key) => {
-          if (GOOGLE_CLICK_KEYS.has(key)) return;
-          const value = attributionValue(key, params.get(key) || (key === "utm_content" && params.get("campaign_content")));
-          if (value) {
-            out[key] = value;
-          }
-        });
-      } catch {
-        /* noop */
-      }
-      return out;
-    }
-
-    function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
-      window.dataLayer = window.dataLayer || [];
-      window.dataLayer.push({ event: eventName, ...params });
-      if (typeof window.gtag === "function") {
-        window.gtag("event", eventName, params);
-      }
-    }
-
-    function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
-      try { emitExistingEvent(eventName, params); } catch {
-        // A tracking failure cannot invalidate a persisted receipt.
-      }
-    }
-
-    function hydrateAttribution(form: HTMLFormElement): GoogleClickTouch | null {
-      // Merge stored attribution with the current URL; the current landing URL
-      // wins so first-touch ad params populate even before BaseLayout writes storage.
-      const values = browserAttribution({ ...readAttrStore(), ...readUrlAttribution() });
-      const googleTouch = selectedGoogleClickTouch();
-      GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-        delete values[key];
-        if (googleTouch?.[key]) values[key] = googleTouch[key];
-      });
-      ATTR_KEYS.forEach((key) => {
-        const input = form.querySelector(`input[name="${key}"]`);
-        if (!(input instanceof HTMLInputElement)) {
-          return;
-        }
-        const next = GOOGLE_CLICK_KEYS.has(key)
-          ? googleTouch?.[key as GoogleClickKey] || ""
-          : attributionValue(key, values[key]);
-        input.value = next;
-      });
-      // Persist the merged (current-touch) attribution so later pages keep these values.
-      try {
-        const payload = JSON.stringify(values);
-        sessionStorage.setItem("hfla_attribution", payload);
-        localStorage.setItem("hfla_attribution", payload);
-      } catch {
-        // fail silently; the form must still submit visible fields
-      }
-      return googleTouch;
-    }
-
     /**
      * Prefill service checkboxes (and a helpful message) from a `?service=` URL param.
      * Accepted values: face-painting, soccer-fan-paint-bar, balloon-twisting, glitter-tattoos, face-gems, party-package
@@ -397,7 +235,6 @@ const hiddenLeadSource = leadSource || currentPath;
         return;
       }
 
-      hydrateAttribution(form);
       prefillFromQuery(form);
       syncSelectedPackage(form);
 
@@ -426,7 +263,7 @@ const hiddenLeadSource = leadSource || currentPath;
           return;
         }
         hasStarted = true;
-        trackEvent("quote_form_start", { source_page: window.location.pathname });
+        window.hflaMeasure?.event("quote_form_start");
       };
 
       form.addEventListener("input", startTracking);
@@ -451,33 +288,21 @@ const hiddenLeadSource = leadSource || currentPath;
           errorNode.textContent = "";
         }
 
-        // Refresh attribution at submit time so hidden fields reflect the current
-        // URL/storage regardless of initial page-load script order.
         try {
-          const googleTouch = hydrateAttribution(form);
-          const token = await verifyForm(form);
-          if (!token) return;
           const payload = directFields(new FormData(form));
-          const { response, payload: submittedPayload } = await submitOutcomeMeasurementBrowserRoute({
+          const { response } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "QUOTE_FORM",
-            basePayload: { ...payload, "cf-turnstile-response": token, quoteRequestIdempotencyKey: await attempt.key(payload) },
+            basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload), wave4: window.hflaMeasure?.snapshot() },
             fetchImpl: submitWithTimeout,
-            selectedGoogleTouch: googleTouch,
           });
 
           const result = await response.json().catch(() => ({ ok: false }));
-          if (result?.code === "verification_required") return verificationFailed(form);
           if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
           attempt.complete();
-          if (result.duplicate !== true) {
-            const source_page = submittedPayload.source_page || window.location.pathname;
-            trackEvent("quote_form_submit", { source_page });
-            trackEvent("generate_lead", { source_page, lead_id: result.leadId });
-          }
+          void window.hflaMeasure?.finish("QUOTE_FORM", result, "generate_lead");
 
           hasStarted = false;
           form.reset();
-          hydrateAttribution(form);
           syncSelectedPackage(form);
 
           const sourceAfterReset = form.querySelector('input[name="source_page"]');

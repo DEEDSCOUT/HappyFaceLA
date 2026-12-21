@@ -1,7 +1,5 @@
 ---
-import Turnstile from "../components/conversion/Turnstile.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
-import ResponsivePhoto from "../components/content/ResponsivePhoto.astro";
 import { business } from "../data/business";
 import { packages } from "../data/packages";
 import { faqJsonLd, localBusinessJsonLd, serviceJsonLd } from "../utils/schema";
@@ -64,33 +62,30 @@ const faqs = [
             No payment required to request availability.
           </p>
 
-          <div class="mt-6 flex flex-wrap items-center gap-3">
+          <div class="mt-6 flex flex-wrap gap-3">
             <a
-              class="inline-flex items-center justify-center rounded-xl bg-orange-700 px-4 py-3 text-sm font-bold text-white hover:bg-orange-800"
+              class="inline-flex items-center justify-center rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2"
+              href={`tel:${business.phone}`}
+              data-track-event="phone_click"
+            >
+              Call/Text {business.displayPhone}
+            </a>
+            <a
+              class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-900 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
               href="#availability-form"
             >
               Check Availability
             </a>
             <a
-              class="px-2 py-3 text-sm font-bold text-slate-900 underline"
-              href={`tel:${business.phone}`}
-              data-track-event="phone_click"
-            >
-              Call
-            </a>
-            <a
-              class="px-2 py-3 text-sm font-bold text-emerald-800 underline"
+              class="inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-800 hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2"
               href={`sms:${business.phone}`}
               data-track-event="sms_click"
             >
-              Text
+              Text {business.displayPhone}
             </a>
           </div>
 
-        </div>
-
-        <div class="order-last lg:order-none lg:col-start-1">
-          <div class="rounded-lg border-2 border-orange-200 bg-orange-50 p-5 shadow-sm">
+          <div class="mt-6 rounded-lg border-2 border-orange-200 bg-orange-50 p-5 shadow-sm">
             <h2 class="text-xl font-bold leading-tight text-slate-950">
               Want the easiest way to get the right party quote?
             </h2>
@@ -133,14 +128,15 @@ const faqs = [
           </dl>
         </div>
 
-        <div class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-start">
-          <ResponsivePhoto
-            hero
+        <div class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          <img
             src="/images/services/happy-faces-la-face-painting-service.webp"
-            widths={[384, 520, 768, 1040]}
-            sizes="(min-width: 1152px) 517px, (min-width: 1024px) 45vw, calc(100vw - 32px)"
+            width="1400"
+            height="2489"
             alt="Happy Faces LA face painting at a birthday party in Los Angeles"
             class="aspect-[4/3] w-full object-cover"
+            loading="eager"
+            decoding="async"
           />
           <div class="p-5">
             <h2 class="text-lg font-bold text-slate-950">Face painting availability request</h2>
@@ -277,7 +273,7 @@ const faqs = [
         </div>
 
         <label class="mt-4 block text-sm font-semibold text-slate-700">
-          Notes (optional)
+          Notes
           <textarea
             name="notes"
             rows="4"
@@ -300,7 +296,6 @@ const faqs = [
           text, or email about my event request.
         </p>
 
-        <Turnstile />
         <button
           type="submit"
           class="mt-5 w-full rounded-xl bg-orange-500 px-6 py-3 text-base font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
@@ -333,16 +328,18 @@ const faqs = [
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
           {[
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp",
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp",
-            "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp",
-          ].map((src, index) => (
-            <ResponsivePhoto
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-001.webp", height: 1365 },
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-010.webp", height: 1820 },
+            { src: "/images/party-lookbook/face-painting/happy-faces-la-face-painting-022.webp", height: 1821 },
+          ].map(({ src, height }, index) => (
+            <img
               src={src}
-              widths={[192, 320, 384, 640, 768, 1024]}
-              sizes="(min-width: 1024px) 182px, (min-width: 640px) 31vw, calc(100vw - 32px)"
+              width="1024"
+              height={height}
               alt={`Happy Faces LA face painting lookbook example ${index + 1}`}
               class="aspect-square w-full rounded-lg border border-slate-200 object-cover"
+              loading="lazy"
+              decoding="async"
             />
           ))}
         </div>
@@ -404,127 +401,9 @@ const faqs = [
     import { submitOutcomeMeasurementBrowserRoute } from "../lib/outcome-measurement/browser-route.ts";
     import { hireFields } from "../lib/forms/payload.ts";
     import { requestAttempt, submitWithTimeout } from "../lib/forms/client.ts";
-    import { verificationFailed, verifyForm } from "../lib/forms/turnstile.ts";
     import { validReceipt } from "../lib/forms/receipt.ts";
 
     (() => {
-      type GoogleClickKey = "gclid" | "gbraid" | "wbraid";
-      type GoogleClickTouch = Record<GoogleClickKey, string | null>;
-
-      const ATTR_KEYS = [
-        "utm_source",
-        "utm_medium",
-        "utm_campaign",
-        "utm_term",
-        "utm_content",
-        "gclid",
-        "gbraid",
-        "wbraid",
-        "fbclid",
-        "msclkid"
-      ];
-      const GOOGLE_CLICK_KEYS = new Set(["gclid", "gbraid", "wbraid"]);
-      const GOOGLE_CLICK_KEY_LIST: GoogleClickKey[] = ["gclid", "gbraid", "wbraid"];
-      const GOOGLE_CLICK_TOUCH_STORAGE_KEY = "hfla_google_click_touch_v1";
-
-      function emitExistingEvent(eventName: string, params: Record<string, unknown> = {}) {
-        window.dataLayer = window.dataLayer || [];
-        window.dataLayer.push({ event: eventName, ...params });
-        if (typeof window.gtag === "function") {
-          window.gtag("event", eventName, params);
-        }
-      }
-
-      function trackEvent(eventName: string, params: Record<string, unknown> = {}) {
-        try { emitExistingEvent(eventName, params); } catch {
-          // A tracking failure cannot invalidate a persisted receipt.
-        }
-      }
-
-      function readAttrStore(): Record<string, unknown> {
-        try {
-          const session = JSON.parse(sessionStorage.getItem("hfla_attribution") || "{}");
-          const local = JSON.parse(localStorage.getItem("hfla_attribution") || "{}");
-          return { ...local, ...session } as Record<string, unknown>;
-        } catch {
-          return {};
-        }
-      }
-
-      function validGoogleClickTouch(value: unknown): GoogleClickTouch | null {
-        if (!value || typeof value !== "object") return null;
-        const record = value as Record<string, unknown>;
-        const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-        let present = false;
-        GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-          const item = record[key];
-          if (typeof item === "string" && item !== "") {
-            touch[key] = item;
-            present = true;
-          }
-        });
-        return present ? touch : null;
-      }
-
-      function readGoogleClickTouchState() {
-        for (const storage of [sessionStorage, localStorage]) {
-          try {
-            const value = JSON.parse(storage.getItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY) || "null");
-            if (value?.version !== "GOOGLE_CLICK_TOUCH_V1") continue;
-            const first = validGoogleClickTouch(value.first);
-            const latest = validGoogleClickTouch(value.latest);
-            if (first && latest) return { version: "GOOGLE_CLICK_TOUCH_V1", first, latest };
-          } catch {
-            /* noop */
-          }
-        }
-        return { version: "GOOGLE_CLICK_TOUCH_V1", first: null, latest: null };
-      }
-
-      function selectedGoogleClickTouch() {
-        const params = new URLSearchParams(window.location.search);
-        const touch: GoogleClickTouch = { gclid: null, gbraid: null, wbraid: null };
-        let present = false;
-        GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-          const value = params.get(key);
-          if (value !== null && value !== "") {
-            touch[key] = value;
-            present = true;
-          }
-        });
-        if (!present) return readGoogleClickTouchState().latest;
-        const state = readGoogleClickTouchState();
-        const next = {
-          version: "GOOGLE_CLICK_TOUCH_V1",
-          first: state.first || touch,
-          latest: touch
-        };
-        try {
-          const payload = JSON.stringify(next);
-          sessionStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-          localStorage.setItem(GOOGLE_CLICK_TOUCH_STORAGE_KEY, payload);
-        } catch {
-          /* noop */
-        }
-        return touch;
-      }
-
-      function readAttribution(): Record<string, string> {
-        const params = new URLSearchParams(window.location.search);
-        const stored = readAttrStore();
-        const next: Record<string, string> = {};
-        ATTR_KEYS.forEach((key) => {
-          if (GOOGLE_CLICK_KEYS.has(key)) return;
-          const current = params.get(key) || (key === "utm_content" && params.get("campaign_content"));
-          next[key] = String(current || stored[key] || "").trim();
-        });
-        const googleTouch = selectedGoogleClickTouch();
-        GOOGLE_CLICK_KEY_LIST.forEach((key) => {
-          next[key] = googleTouch?.[key] || "";
-        });
-        return next;
-      }
-
       const form = document.querySelector("[data-hire-face-painter-form]");
       if (!(form instanceof HTMLFormElement)) return;
 
@@ -537,9 +416,7 @@ const faqs = [
       const trackStart = () => {
         if (started) return;
         started = true;
-        trackEvent("hire_face_painter_form_start", {
-          source_page: window.location.pathname,
-        });
+        window.hflaMeasure?.event("hire_face_painter_form_start");
       };
 
       form.addEventListener("input", trackStart);
@@ -566,28 +443,16 @@ const faqs = [
         }
 
         try {
-          const token = await verifyForm(form);
-          if (!token) return;
-          const payload = { ...hireFields(new FormData(form)), ...readAttribution() };
-          const googleTouchState = readGoogleClickTouchState();
-          const googleTouch = selectedGoogleClickTouch();
+          const payload = hireFields(new FormData(form));
           const { response } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "HIRE_FACE_PAINTER",
-            basePayload: { ...payload, "cf-turnstile-response": token, quoteRequestIdempotencyKey: await attempt.key(payload) },
+            basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload), wave4: window.hflaMeasure?.snapshot() },
             fetchImpl: submitWithTimeout,
-            selectedGoogleTouch: googleTouch,
-            firstGoogleTouch: googleTouchState.first,
           });
           const result = await response.json().catch(() => ({ ok: false }));
-          if (result?.code === "verification_required") return verificationFailed(form);
           if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
           attempt.complete();
-          if (result.duplicate !== true) {
-            trackEvent("hire_face_painter_form_submit", {
-              source_page: window.location.pathname,
-              lead_id: result.leadId,
-            });
-          }
+          void window.hflaMeasure?.finish("HIRE_FACE_PAINTER", result, "hire_face_painter_form_submit");
 
           form.reset();
           started = false;

@@ -45,10 +45,7 @@ const pricingFaqs = [
   />
   <PageIntro
     title="Face Painting & Party Entertainment Pricing in Los Angeles"
-    description="Tell us your date, location, guest count and services. We’ll confirm availability and send a personalized quote. No payment is required to ask."
-    showCtas
-    primaryCtaLabel="Request My Quote"
-    primaryCtaHref="#quote"
+    description="Pricing is quote-first and depends on event date, location, number of guests, services requested, and artist count. Submit your event details for an accurate quote."
   />
 
   <section class="mx-auto grid w-full max-w-6xl gap-10 px-4 py-10">
@@ -99,21 +96,10 @@ const pricingFaqs = [
       <p class="mt-3 text-sm"><a class="underline" href="/packages/">Compare party packages</a></p>
     </section>
 
-    <div id="quote">
-      <QuoteForm />
-    </div>
+    <QuoteForm />
   </section>
 
   <script is:inline>
-    window.dataLayer = window.dataLayer || [];
-    window.dataLayer.push({
-      event: "pricing_view",
-      source_page: window.location.pathname,
-    });
-    if (typeof window.gtag === "function") {
-      window.gtag("event", "pricing_view", {
-        source_page: window.location.pathname,
-      });
-    }
+    window.hflaMeasure?.event("pricing_view");
   </script>
 </BaseLayout>

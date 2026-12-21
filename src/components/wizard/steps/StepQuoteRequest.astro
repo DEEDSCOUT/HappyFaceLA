@@ -1,11 +1,11 @@
 ---
-import Turnstile from "../../conversion/Turnstile.astro";
+import { business } from '../../../data/business';
 ---
 <!-- Step 8: Contact / Quote Request. Managed by WizardShell client-side script. -->
 <div class="wizard-step" data-wizard-step="8">
   <h2 class="text-2xl font-bold text-slate-900">Almost there — let's get your quote request in.</h2>
   <p class="mt-2 text-slate-600">
-    Tell us how to reach you with your custom quote.
+    Enter your contact details. No payment is due — we'll review your request and send your official quote.
   </p>
 
   <form id="wizard-quote-form" method="post" action="/api/quote-request" novalidate class="mt-5 flex flex-col gap-4">
@@ -92,13 +92,21 @@ import Turnstile from "../../conversion/Turnstile.astro";
     <!-- Honeypot — hidden from real users -->
     <input type="text" name="honeypot" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true" />
 
-    <!-- Quote request only -->
+    <!-- Payment boundary notices -->
     <div class="wizard-notice mt-2">
-      <strong>Your date is not reserved yet.</strong> We'll check availability and send your custom
-      quote using your preferred contact method.
+      <strong>No payment is required at this stage.</strong> We'll confirm availability, then send your
+      official quote.
+    </div>
+    <div class="wizard-notice mt-1">
+      <strong>Your date is not reserved yet.</strong> If an instant quote is available, a 20% Availability
+      Hold authorizes the retainer. Your booking is not confirmed until Happy Faces LA confirms artist
+      availability and sends confirmation.
     </div>
 
-    <Turnstile />
+    <label class="flex items-center gap-3 min-h-11 text-sm">
+      <input id="field-consent5" type="checkbox" class="h-5 w-5 shrink-0" required />
+      I agree that Happy Faces LA may contact me about this quote request.
+    </label>
     <button
       id="btn-submit-quote"
       type="submit"
@@ -108,8 +116,15 @@ import Turnstile from "../../conversion/Turnstile.astro";
       Send My Quote Request →
     </button>
 
-    <p id="step8-error" class="text-rose-700 text-sm hidden" role="alert"></p>
-    <a id="step8-fallback-cta" class="hidden text-sm underline" href="/contact/">Contact</a>
+    <div class="planner-feedback">
+    <p id="step8-error" tabindex="-1" class="text-rose-700 text-sm hidden" role="alert"></p>
+    <div id="step8-fallback-cta" class="hidden">
+      <a class="inline-flex min-h-11 items-center underline" href="/contact/">Contact</a>
+      <p>Your answers are still here. Check for confirmation before trying again.</p>
+      <a class="inline-flex min-h-11 items-center underline" href={`tel:${business.phone}`}>Call {business.displayPhone}</a>
+      <a class="ml-4 inline-flex min-h-11 items-center underline" href={`sms:${business.phone}`}>Text us</a>
+    </div>
+    </div>
   </form>
   <button id="btn-step8-back" type="button" class="mt-5 text-sm text-orange-700 underline disabled:opacity-40" aria-label="Back to your plan">
     ← Back

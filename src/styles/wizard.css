@@ -5,7 +5,7 @@
 /* ── Step visibility ────────────────────────────────────────── */
 .wizard-step {
   display: none;
-  scroll-margin-block-start: 8.5rem;
+  scroll-margin-block-start: 6rem;
 }
 .wizard-step.active {
   display: block;
@@ -13,21 +13,6 @@
 
 #wizard-nav[aria-busy="true"] #btn-next {
   cursor: progress;
-}
-
-@media (max-width: 767px) {
-  #wizard-nav {
-    position: sticky;
-    bottom: 0;
-    z-index: 10;
-    padding-block: .75rem calc(.75rem + env(safe-area-inset-bottom, 0px));
-    background: #f8fafc;
-    border-top: 1px solid #cbd5e1;
-  }
-  #hfla-wizard:has(.wizard-step.active :is(select, textarea, input:not([type="radio"], [type="checkbox"])):focus) #wizard-nav {
-    position: static;
-  }
-  #btn-next { min-width: 50%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -206,3 +191,17 @@
   outline: 2px solid #f97316;
   outline-offset: 2px;
 }
+
+/* Server and client use the same first paint and progress geometry. */
+#hfla-wizard { min-width: 0; overflow-wrap: anywhere; }
+#hfla-wizard .wizard-step { scroll-margin-top: 7.5rem; min-block-size: clamp(16rem, 42svh, 27rem); }
+#hfla-wizard .wizard-step[data-wizard-step="7"] { min-block-size: 31rem; }
+#hfla-wizard .planner-feedback { min-block-size: 3.5rem; }
+#hfla-wizard #step8-error { margin: 0; }
+#hfla-wizard #btn-next { min-inline-size: 8rem; }
+#hfla-wizard :is(button, select, input:not([type="radio"], [type="checkbox"], [type="hidden"])) { min-block-size: 44px; }
+#hfla-wizard :is(input, select, textarea) { min-width: 0; max-width: 100%; font-size: 1rem; scroll-margin-block: 8rem 5rem; }
+#hfla-wizard label { min-width: 0; }
+#hfla-wizard label:focus-within { outline: 2px solid #9a3412; outline-offset: 3px; }
+@media (max-height: 520px) { body:has(#hfla-wizard) > header { position: static; } }
+@media (prefers-reduced-motion: reduce) { #hfla-wizard * { transition: none; } }

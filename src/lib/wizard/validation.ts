@@ -3,13 +3,6 @@ import type { WizardAnswers } from './types.ts';
 export interface StepValidation {
   valid: boolean;
   errors: string[];
-  firstField?: keyof WizardAnswers;
-}
-
-function fieldErrors(issues: Partial<Record<keyof WizardAnswers, string>>): StepValidation {
-  const errors = Object.values(issues);
-  const firstField = Object.keys(issues)[0] as keyof WizardAnswers | undefined;
-  return { valid: errors.length === 0, errors, firstField };
 }
 
 export function validateStep(step: number, answers: WizardAnswers): StepValidation {
@@ -53,37 +46,37 @@ export function validateStep(step: number, answers: WizardAnswers): StepValidati
         : { valid: false, errors: ['Please select your service window.'] };
 
     case 6: {
-      const issues: Partial<Record<keyof WizardAnswers, string>> = {};
-      if (!answers.eventDate) issues.eventDate = 'Please enter your preferred event date.';
+      const errors: string[] = [];
+      if (!answers.eventDate) errors.push('Please enter your preferred event date.');
       if (!answers.eventTime) {
-        issues.eventTime = 'Please enter your preferred start time.';
+        errors.push('Please enter your preferred start time.');
       } else if (!isValidPartyStartTime(answers.eventTime)) {
-        issues.eventTime = 'Choose a start time between 6 AM and 11 PM.';
+        errors.push('Please choose a valid party start time.');
       }
-      if (!answers.eventCity.trim()) issues.eventCity = 'Please enter your event city or neighborhood.';
-      return fieldErrors(issues);
+      if (!answers.eventCity.trim()) errors.push('Please enter your event city or neighborhood.');
+      return { valid: errors.length === 0, errors };
     }
 
     case 7:
       return { valid: true, errors: [] }; // recommendation screen — no input required
 
     case 8: {
-      const issues: Partial<Record<keyof WizardAnswers, string>> = {};
-      if (!answers.firstName.trim()) issues.firstName = 'First name is required.';
-      if (!answers.lastName.trim()) issues.lastName = 'Last name is required.';
-      if (!answers.email.trim()) issues.email = 'Email address is required.';
+      const errors: string[] = [];
+      if (!answers.firstName.trim()) errors.push('First name is required.');
+      if (!answers.lastName.trim()) errors.push('Last name is required.');
+      if (!answers.email.trim()) errors.push('Email address is required.');
       else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(answers.email))
-        issues.email = 'Please enter a valid email address.';
+        errors.push('Please enter a valid email address.');
       if (!answers.preferredContactMethod) {
-        issues.preferredContactMethod = 'Please choose your preferred contact method.';
+        errors.push('Please choose your preferred contact method.');
       }
       if (
         (answers.preferredContactMethod === 'text' || answers.preferredContactMethod === 'phone') &&
         !answers.phone.trim()
       ) {
-        issues.phone = 'Phone number is required when you prefer text or call.';
+        errors.push('Phone number is required when you prefer text or call.');
       }
-      return fieldErrors(issues);
+      return { valid: errors.length === 0, errors };
     }
 
     default:

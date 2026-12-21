@@ -25,7 +25,6 @@ const canonicalPath = "/reviews/";
     </p>
   </section>
 
-  <GoogleReviewsSection heading="Latest Google reviews" />
   <TestimonialsSection />
 
   <section class="mx-auto w-full max-w-4xl px-4 pb-10">
@@ -33,4 +32,15 @@ const canonicalPath = "/reviews/";
       <p>After your event, we may ask for an honest review so other families can learn what to expect. Reviews are never invented, edited to mislead, or used with fake customer identities.</p>
     </div>
   </section>
+
+  <!-- Insert async reviews after the stable page content, never above it. -->
+  <GoogleReviewsSection heading="Latest Google reviews" />
 </BaseLayout>
+
+<style is:global>
+  /* Keep the footer below the first viewport while the optional feed resolves.
+     The header and footer margin already occupy at least eight rem together. */
+  main:has(> [data-google-reviews]) {
+    min-block-size: calc(100svh - 8rem);
+  }
+</style>

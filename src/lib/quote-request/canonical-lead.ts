@@ -16,6 +16,7 @@
 
 import { addMinutesToTime } from '../booking/availability-validation.ts';
 import { getTravelFee } from '../booking/pricing-engine.ts';
+import type { SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
 
 export type LeadEndpoint = 'quote-request' | 'lead-adapter';
 
@@ -57,6 +58,7 @@ export type QuoteSentStatus = 'not_sent' | 'sent' | 'not_needed' | 'cannot_deter
 export type BookedStatus = 'pending' | 'not_booked' | 'booked' | 'lost' | 'cannot_determine';
 
 export interface CanonicalLeadInput {
+  wave4?: SubmissionAttribution;
   endpoint: LeadEndpoint;
   leadId: string;
   createdAt: string;
@@ -135,6 +137,7 @@ export interface CanonicalLeadInput {
 }
 
 export interface CanonicalPlanMyPartyLead {
+  wave4?: SubmissionAttribution;
   leadId: string;
   endpoint: LeadEndpoint;
   createdAt: string;
@@ -380,6 +383,14 @@ function isPaidUtm(source: unknown, medium: unknown): boolean {
 }
 
 function deriveSourceConfidence(input: CanonicalLeadInput): SourceConfidence {
+  if (input.wave4) {
+    if (input.gclid) return 'gclid';
+    if (input.gbraid) return 'gbraid';
+    if (input.wbraid) return 'wbraid';
+    if (isPaidUtm(input.utmSource, input.utmMedium)) return 'utm_paid';
+    if (input.utmSource || input.utmMedium || input.utmCampaign) return 'utm_other';
+    return input.wave4.consent.analytics_storage === 'granted' ? 'direct' : 'unknown';
+  }
   if (hasValue(input.gclid) || hasValue(input.submitGclid) || hasValue(input.firstGclid)) return 'gclid';
   if (hasValue(input.gbraid) || hasValue(input.submitGbraid) || hasValue(input.firstGbraid)) return 'gbraid';
   if (hasValue(input.wbraid) || hasValue(input.submitWbraid) || hasValue(input.firstWbraid)) return 'wbraid';
@@ -461,6 +472,7 @@ export function buildCanonicalLead(input: CanonicalLeadInput): CanonicalPlanMyPa
 
   return {
     leadId: input.leadId,
+    wave4: input.wave4,
     endpoint: input.endpoint,
     createdAt: input.createdAt,
     sourcePage: input.sourcePage,
@@ -587,6 +599,8 @@ const CONTACT_METHOD_LABEL: Record<PreferredContactMethod, string> = {
 export function buildCanonicalNotificationPayload(lead: CanonicalPlanMyPartyLead): Record<string, unknown> {
   return {
     lead_id: lead.leadId,
+    leadId: lead.leadId,
+    internal_email_reference: `Lead ID ${lead.leadId}`,
     source: 'plan-my-party',
     source_endpoint: lead.endpoint,
     source_page: lead.sourcePage,

@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { syntheticGrant } from '../tests/wave4-server-fixtures.mjs';
 
 import {
   buildLeadAttributionCaptureInput,
@@ -177,9 +178,15 @@ async function executeRouteDataFlow(route, identifierCase, mutations) {
   const firstTouch = { ...FIRST_TOUCH_VALUES };
   await submitBrowserRoute({
     routeId: route.id,
-    basePayload: basePayload(route),
-    selectedGoogleTouch: selectedTouch,
-    firstGoogleTouch: firstTouch,
+    basePayload: {
+      ...basePayload(route),
+      quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID(),
+      wave4: {
+        consent: syntheticGrant,
+        first: { at: Date.now() - 2000, params: firstTouch },
+        latest: { at: Date.now() - 1000, params: selectedTouch },
+      },
+    },
     fetchImpl,
   });
   if (!requestPayload) throw new Error('Browser request payload was not executed');
@@ -217,22 +224,20 @@ async function executeRouteDataFlow(route, identifierCase, mutations) {
   const db = new TraceD1(mutations.storageValues);
   await persistLeadAttributionRecord(db, record);
   const expected = identifierCase.identifiers;
-  const browserIdentifiers = {
-    gclid: requestPayload.gclid ?? null,
-    gbraid: requestPayload.gbraid ?? null,
-    wbraid: requestPayload.wbraid ?? null,
-  };
+  const browserIdentifiers = requestPayload.wave4?.latest?.params ?? {};
   const stageValues = [browserIdentifiers, parsedIdentifiers, captureInput, record, db.row];
   const fieldPass = Object.fromEntries(CLICK_FIELDS.map((field) => [
     field,
     stageValues.every((stage) => (stage?.[field] ?? null) === expected[field]),
   ]));
-  const quoteSubmitExact = route.endpoint === '/api/lead' || CLICK_FIELDS.every((field) => (
-    (requestPayload[`submit_${field}`] ?? null) === expected[field]
+  const cleanWire = CLICK_FIELDS.every((field) => (
+    !Object.hasOwn(requestPayload, field) && !Object.hasOwn(requestPayload, `first_${field}`)
+    && !Object.hasOwn(requestPayload, `submit_${field}`)
   ));
   const atomicTouch = exactIdentifiers(browserIdentifiers, expected)
     && exactIdentifiers(captureInput, expected)
-    && quoteSubmitExact;
+    && exactIdentifiers(requestPayload.wave4?.first?.params, FIRST_TOUCH_VALUES)
+    && cleanWire;
 
   return {
     fieldPass,
@@ -242,16 +247,22 @@ async function executeRouteDataFlow(route, identifierCase, mutations) {
   };
 }
 
+function mutateLatest(payload, patch) {
+  const copy = structuredClone(payload);
+  Object.assign(copy.wave4.latest.params, patch);
+  return copy;
+}
+
 export function outcomeMeasurementCoverageMutationCases() {
   return [
     {
       name: 'browser_serialization_gbraid_drop',
-      mutations: { browserPayload: (payload) => ({ ...payload, gbraid: null, submit_gbraid: null }) },
+      mutations: { browserPayload: (payload) => mutateLatest(payload, { gbraid: null }) },
     },
     {
       name: 'browser_late_overwrite_gbraid_drop',
       mutations: {
-        serializedBody: (body) => JSON.stringify({ ...JSON.parse(body), gbraid: null, submit_gbraid: null }),
+        serializedBody: (body) => JSON.stringify(mutateLatest(JSON.parse(body), { gbraid: null })),
       },
     },
     {
@@ -275,23 +286,17 @@ export function outcomeMeasurementCoverageMutationCases() {
     },
     {
       name: 'browser_wbraid_drop',
-      mutations: { browserPayload: (payload) => ({ ...payload, wbraid: null, submit_wbraid: null }) },
+      mutations: { browserPayload: (payload) => mutateLatest(payload, { wbraid: null }) },
     },
     {
       name: 'browser_gclid_drop',
-      mutations: { browserPayload: (payload) => ({ ...payload, gclid: null, submit_gclid: null }) },
+      mutations: { browserPayload: (payload) => mutateLatest(payload, { gclid: null }) },
     },
     {
       name: 'mixed_touch_assembly',
       mutations: {
-        browserPayload(payload, context) {
-          return {
-            ...payload,
-            gclid: context.selectedGoogleTouch?.gclid ?? null,
-            gbraid: context.firstGoogleTouch?.gbraid ?? null,
-            submit_gclid: context.selectedGoogleTouch?.gclid ?? null,
-            submit_gbraid: context.firstGoogleTouch?.gbraid ?? null,
-          };
+        browserPayload(payload) {
+          return mutateLatest(payload, { gbraid: payload.wave4.first.params.gbraid });
         },
       },
     },

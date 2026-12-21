@@ -11,57 +11,16 @@ import { onRequestPost as eligibility } from '../functions/api/booking-eligibili
 import { onRequest as checkout } from '../functions/api/create-checkout-session.ts';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
-const port = 4382;
+const port = 4372;
 const host = '127.0.0.1:' + port;
 const origin = 'http://'+host;
 const db = createDb();
 db.sql.exec(await readFile(new URL('../migrations/d1/0001_d1_availability_source.sql', import.meta.url), 'utf8'));
-// Test provider is confined to this Node process. Never load user credentials.
-const env = Object.freeze({ AVAILABILITY_D1: db, TURNSTILE_HOSTNAME: '127.0.0.1', TURNSTILE_SECRET_KEY: crypto.randomUUID() });
-const tokens = new Map();
-const badge = '<aside id="preview-only" style="background:#113544;color:white;padding:9px 12px;text-align:center;font:600 13px/1.5 system-ui;letter-spacing:.02em">LOCAL PREVIEW · Synthetic details only · No external delivery <span style="color:#9ef3e1">/ Turnstile simulation</span></aside>';
-const widget = `
-  window.turnstile = {
-    render(element, options) {
-      const status = document.createElement('small');
-      status.textContent = 'Turnstile · local verification only';
-      status.style.cssText = 'display:block;border:1px solid #397763;padding:10px;color:#135d47;background:#edfff7;border-radius:8px';
-      element.replaceChildren(status);
-      setTimeout(() => options.callback(options.action + '.' + crypto.randomUUID()), 700);
-      return 'local-only';
-    },
-    remove() {}
-  };`;
-// The in-process widget ignores the site key. Supply a conspicuous non-key
-// on loopback only, even after a clean build with no provider configuration.
-const markup = html => html
-  .replace(/<div data-turnstile(?=[\s>])(?: data-sitekey="[^"]*")?/g,
-    '<div data-turnstile data-sitekey="local-simulation"')
-  .replace(/<script\b[^>]*src=["'](?:https?:)?\/\/[^>]+>[\s\S]*?<\/script>/gi, '')
-  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, tag => tag.includes('clarity.ms') ? '' : tag)
-  .replace(/(<a\b[^>]*?href=)["'](?:https?:|tel:|mailto:|sms:|\/\/)[^"']*["']/gi,'$1"#preview-only"')
-  .replace(/<link\b[^>]*rel=["'](?:preconnect|dns-prefetch)["'][^>]*>/gi,'')
-  .replace(/<body([^>]*)>/i, '<body$1>'+badge+'<script src="/__local-widget.js"></script>');
-const headerText = await readFile(resolve(dist, '_headers'), 'utf8');
-const hashes = headerText.match(/'sha256-[\w+/=]+'/g);
-if (!hashes?.length) throw Error('Build the local site before starting the preview');
-const csp = "default-src 'self'; script-src 'self' "+hashes.join(' ')+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'";
+const env = Object.freeze({ AVAILABILITY_D1:db });
+const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'";
 const handlers = new Map([['/api/lead',direct],['/api/quote-request',quote],['/api/create-checkout-session',checkout]]);
 const mime = {'.css':'text/css','.html':'text/html; charset=utf-8','.js':'text/javascript','.webp':'image/webp','.avif':'image/avif','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.svg':'image/svg+xml','.woff':'font/woff','.woff2':'font/woff2','.ico':'image/x-icon','.xml':'application/xml','.txt':'text/plain'};
-globalThis.fetch = async (url, init) => {
-  if (url !== 'https://challenges.cloudflare.com/turnstile/v0/siteverify' || init?.method !== 'POST')
-    throw new Error('No outbound network in preview');
-  const fields = new URLSearchParams(init.body);
-  const token = fields.get('response') || '';
-  const action = token.split('.')[0];
-  const success = fields.get('secret') === env.TURNSTILE_SECRET_KEY &&
-    /^intake_(?:lead|quote)\.[a-f0-9-]{36}$/.test(token) && !tokens.has(token);
-  if (success) {
-    if (tokens.size >= 256) tokens.delete(tokens.keys().next().value);
-    tokens.set(token, true);
-  }
-  return Response.json({success, action, hostname:env.TURNSTILE_HOSTNAME});
-};
+globalThis.fetch = async () => {throw new Error('No outbound network in preview');};
 const server = createServer(async (req,res) => {
   res.setHeader('cache-control','no-store');
   res.setHeader('x-robots-tag','noindex, nofollow');
@@ -73,10 +32,6 @@ const server = createServer(async (req,res) => {
     if(req.headers.host!==host || !req.url.startsWith('/') || req.url.startsWith('//'))return stop(403);
     const url=new URL(req.url,origin);
     if(url.origin!==origin)return stop(403);
-    if(url.pathname==='/__local-widget.js' && req.method==='GET'){
-      res.setHeader('content-type','text/javascript; charset=utf-8');
-      res.end(widget);return;
-    }
     if(url.pathname.startsWith('/api/')){
       if(req.method!=='POST'||url.search||req.headers.origin!==origin)return stop(403);
       if(!handlers.has(url.pathname)&&url.pathname!=='/api/booking-eligibility')return stop(404);
@@ -92,9 +47,7 @@ const server = createServer(async (req,res) => {
         await handlers.get(url.pathname)({request,env});
       res.setHeader('content-type',response.headers.get('content-type')||'application/json');
       res.writeHead(response.status);
-      if (response.headers.get('content-type')?.includes('text/html')) res.end(markup(await response.text()));
-      else res.end(Buffer.from(await response.arrayBuffer()));
-      return;
+      res.end(Buffer.from(await response.arrayBuffer()));return;
     }
     if(!['GET','HEAD'].includes(req.method))return stop(405);
     const path=decodeURIComponent(url.pathname);
@@ -104,7 +57,12 @@ const server = createServer(async (req,res) => {
     if(!target.startsWith(dist)||!target.includes(sep)||!Object.hasOwn(mime,ext))return stop(404);
     let data=await readFile(target);
     if(ext==='.html'){
-      data=markup(data.toString('utf8'));
+      // Preview-only visual warning. Prevent outbound navigation and
+      // third-party scripts, including real click-to-call or review links.
+      data=data.toString('utf8')
+        .replace(/<script\b[^>]*src=["'](?:https?:)?\/\/[^>]+>[\s\S]*?<\/script>/gi,'')
+        .replace(/(<a\b[^>]*?href=)["'](?:https?:|tel:|mailto:|sms:|\/\/)[^"']*["']/gi,'$1"#preview-only"')
+        .replace(/<body([^>]*)>/i,'<body$1><aside id="preview-only" style="background:#173446;color:white;padding:8px;text-align:center;font:600 14px system-ui">LOCAL PREVIEW · Synthetic details only · No delivery, booking or payment</aside>');
     }
     res.setHeader('content-type',mime[ext]);res.end(data);
   }catch{stop(404);}

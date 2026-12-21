@@ -1,7 +1,5 @@
 // Run only via scripts/rehearse_handlers.py --phase2a under denied networking.
 // Receive generated form data in memory. Print only counts or a failing case label.
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('preview.invalid');
 import {createDb} from '../../scripts/phase2a-db.mjs';
 import {onRequest as direct} from '../../functions/api/lead.ts';
 import {onRequest as quote} from '../../functions/api/quote-request.ts';
@@ -24,33 +22,21 @@ try{
     const db=createDb();
     const handler=endpoint==='/api/lead'?direct:quote;
     const root='https://preview.invalid';
-    const env={...verification.bindings,AVAILABILITY_D1:db,PHASE2A_DISPATCH_ENABLED:'true',QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://sink.invalid/test'};
+    const env={AVAILABILITY_D1:db,PHASE2A_DISPATCH_ENABLED:'true',QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://sink.invalid/test'};
     const makeReq=(value=body,origin=root)=>new Request(root+endpoint,{method:'POST',headers:{'cf-connecting-ip':'192.0.2.'+index,'Content-Type':kind==='html'?'application/x-www-form-urlencoded':'application/json',Origin:origin},body:kind==='html'?value:JSON.stringify(value)});
     let outbound,committed=false;
-    globalThis.fetch=verification.provider(async (url,init)=>{
+    globalThis.fetch=async (url,init)=>{
       calls++;
       if(url!=='https://sink.invalid/test')throw new Error('unexpected');
       outbound=JSON.parse(init.body);
       const receipt=db.sql.prepare('SELECT website_lead_id FROM website_intake').all();
       committed=receipt.length===1&&outbound.lead_id===receipt[0].website_lead_id;
       return new Response('Accepted');
-    });
+    };
     const before=calls;
     phase='invoke';
     const run=async (request,config=env)=>handler({request,env:config});
-    if(kind==='html'){
-      const rejection=await run(makeReq());
-      check(rejection.status===403&&(await rejection.text()).includes('Verification required'),'native_denied');
-      check(db.sql.prepare('SELECT count(*) n FROM website_intake').get().n===0&&calls===before,'native_no_write');
-      // Retain the original verified-native mapping and idempotency coverage.
-    }
-    const verifiedBody=()=>{
-      if(kind==='json') return {...body,...verification.proof(endpoint)};
-      const params = new URLSearchParams(body);
-      params.set('cf-turnstile-response',verification.proof(endpoint)['cf-turnstile-response']);
-      return params.toString();
-    };
-    const response=await run(makeReq(kind==='html'?verifiedBody():body));
+    const response=await run(makeReq());
     check(response.status===200,'receipt_status_'+response.status);
     check(committed && calls===before+1,'order');
     check(fields.every(k=>Object.hasOwn(outbound,k)) && outbound.lead_id===outbound.website_lead_id,'shape');
@@ -67,13 +53,13 @@ try{
       check(ack.ok && ack.persisted && ack.received && ack.leadId===outbound.lead_id && !ack.duplicate,'receipt');
       check([ack.ownerNotificationSent,ack.sheetWritten,ack.crmPosted].every(x=>x===false),'independent');
     }
-    const retry=await run(makeReq(verifiedBody()));
+    const retry=await run(makeReq());
     check(retry.status===200,'retry_status_'+retry.status);
     if(kind==='json'){
       const ack=await retry.json();
       check(ack.duplicate&&ack.leadId===outbound.lead_id,'duplicate');
     }
-    const fail=await run(makeReq(verifiedBody()),verification.bindings);
+    const fail=await run(makeReq(),{});
     check(!fail.ok && calls===before+1,'storage_error');
     check(db.sql.prepare('SELECT count(*) n FROM website_intake').get().n===1,'one_row');
     check(db.sql.prepare("SELECT count(*) n FROM website_intake_effects WHERE state='pending'").get().n===3,'three_pending');

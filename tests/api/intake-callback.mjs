@@ -1,5 +1,3 @@
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('fixture.invalid');
 // Synthetic receipts only. Mock delivery before a handler can dispatch.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -42,16 +40,16 @@ async function post(env, body, overrides = {}) {
 function setup(t) {
   const db = createDb();
   t.after(() => db.sql.close());
-  const env = { ...verification.bindings, ...config(), QUOTE_REQUESTS_D1: db };
+  const env = { ...config(), QUOTE_REQUESTS_D1: db };
   const deliveries = [];
-  t.mock.method(globalThis, 'fetch', verification.provider(async (_, init) => {
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
     deliveries.push({ body: JSON.parse(init.body), headers: init.headers });
     return new Response(null, { status: 200 });
-  }));
+  });
   const submit = async (key = random()) => {
     const request = new Request('https://fixture.invalid/api/lead', {
       method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': random() },
-      body: JSON.stringify({ ...verification.proof('/api/lead'), first_name: 'Synthetic', consent_to_contact: true, source_page: '/contact/',
+      body: JSON.stringify({ first_name: 'Synthetic', consent_to_contact: true, source_page: '/contact/',
         email: ['fixture','example.invalid'].join('@'), quoteRequestIdempotencyKey: key }),
     });
     const response = await lead({ request, env });

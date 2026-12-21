@@ -1,5 +1,3 @@
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('happyfacesla.com');
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
@@ -11,7 +9,7 @@ import { createDb } from '../../scripts/phase2a-db.mjs';
 const url='https://happyfacesla.com/api/lead';
 const run=randomBytes(12).toString('hex'), key=randomBytes(32);
 const now=Math.floor(Date.now()/1000), end=now+180;
-const input={...verification.proof('/api/lead'),source_page:'/contact/',first_name:'Test',last_name:'Canary',
+const input={source_page:'/contact/',first_name:'Test',last_name:'Canary',
   email:['test','example.invalid'].join('@'),phone:['202','555','0135'].join(''),
   event_date:'2099-12-12',event_city:'Los Angeles',event_start_time:'15:00',event_type:'Other',
   estimated_guest_count:'10',services_requested:['Face Painting'],
@@ -59,20 +57,20 @@ test('frozen hosts, forged selector, altered body and incomplete configuration d
 
 test('concurrent authenticated attempts create one receipt, one dispatch, no capture or credential leakage',async t=>{
   const db=createDb(), native=randomBytes(20).toString('hex');
-  const env={...verification.bindings,AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
+  const env={AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
     OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',PHASE2A_DISPATCH_ENABLED:'native',MAKE_WEBHOOK_API_KEY:native,
     QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://'+['hook','make','com'].join('.')+'/offline-'+run};
   let sent=0,unexpected=0;
   const old=globalThis.fetch;
   t.after(()=>{db.sql.close();globalThis.fetch=old;});
-  globalThis.fetch=verification.provider(async(_,opts)=>{
+  globalThis.fetch=async(_,opts)=>{
     sent++;
     const out=new Headers(opts.headers);
     if(out.has('x-hfla-canary-run')||out.has('x-hfla-canary-bypass')||
        out.get('x-make-apikey')!==native||opts.body.includes(auth)||opts.body.includes(key.toString('hex'))||
        JSON.parse(opts.body).is_internal_test!==true)unexpected++;
     return new Response(null,{status:204});
-  });
+  };
   const submit=()=>lead({request:makeReq(),env,waitUntil(){unexpected++;}});
   const attempts=await Promise.all([submit(),submit()]);
   assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
@@ -96,15 +94,15 @@ test('concurrent authenticated attempts create one receipt, one dispatch, no cap
 test('callback authority expires at the active signer boundary, including at D1 commit and on replay',async t=>{
   const db=createDb(), random=()=>randomBytes(32).toString('hex');
   t.after(()=>db.sql.close());
-  const env={...verification.bindings,AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
+  const env={AVAILABILITY_D1:db,HFLA_INTAKE_MAINTENANCE:'canary',CANARY_BYPASS_SECRET:secret,
     OUTCOME_MEASUREMENT_CAPTURE_ENABLED:'false',PHASE2A_DISPATCH_ENABLED:'native',MAKE_WEBHOOK_API_KEY:random(),
     MAKE_CALLBACK_API_KEY:random(),MAKE_CALLBACK_PROOF_KEY:random(),
     QUOTE_REQUEST_MAKE_WEBHOOK_URL:'https://'+['hook','make','com'].join('.')+'/offline-'+run};
   const sent=[];
-  t.mock.method(globalThis,'fetch',verification.provider(async(_,init)=>{
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
     sent.push(JSON.parse(init.body));
     return new Response(null,{status:204});
-  }));
+  });
   const normal={HFLA_INTAKE_MAINTENANCE:'0',CANARY_BYPASS_SECRET:undefined};
   // A public submission with the exact same marker has no signed run permit.
   assert.equal((await lead({request:makeReq(url,{}),env:{...env,...normal}})).status,200);

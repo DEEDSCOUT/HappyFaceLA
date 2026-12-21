@@ -4,16 +4,10 @@ import { validReceipt } from "./receipt.ts";
 const MAX_BYTES = 64 * 1024;
 
 // Static messages only. Never echo inputs, downstream errors or a reference in HTML or a redirect.
-function notice(status: number, verification = false) {
+function notice(status: number) {
   const accepted = status === 200;
-  const unavailable = verification && status === 503;
-  const title = unavailable ? "Verification unavailable" : verification ? "Verification required"
-    : accepted ? "Request received" : "We could not confirm your request";
-  const detail = unavailable
-    ? "Your request was not saved. Please try again later or use the contact options below."
-    : verification
-    ? "Your request was not saved. Go back, enable JavaScript and allow the security check to load before trying again. You can also use the contact options below."
-    : accepted
+  const title = accepted ? "Request received" : "We could not confirm your request";
+  const detail = accepted
     ? "Thank you. We will follow up about availability. Your event still needs confirmation."
     : "Go back and check your details. If you are unsure whether your request arrived, please contact us before trying again.";
   return new Response(
@@ -111,13 +105,7 @@ export async function wrapNative(
   headers.delete("referer");
   headers.set("content-type", "application/json");
   try {
-    const token = data.get("cf-turnstile-response");
-    const body = JSON.stringify(token === null ? payload : { ...payload, "cf-turnstile-response": token });
-    const response = await handler(new Request(url, { method: "POST", headers, body }));
-    if (response.status === 403 || response.status === 503) {
-      const info = await response.json().catch(() => null) as { code?: string } | null;
-      return notice(response.status, info?.code === "verification_required");
-    }
+    const response = await handler(new Request(url, { method: "POST", headers, body: JSON.stringify(payload) }));
     if (response.status !== 200 || response.redirected) return notice(response.status >= 400 ? response.status : 502);
     return notice(validReceipt(await response.json()) ? 200 : 502);
   } catch {

@@ -1,5 +1,4 @@
 ---
-import ResponsivePhoto from "../content/ResponsivePhoto.astro";
 interface Props {
   title: string;
   subtitle: string;
@@ -29,16 +28,16 @@ const {
   <div class="absolute -left-16 top-8 h-52 w-52 rounded-full bg-orange-200/50 blur-2xl"></div>
   <div class="absolute -right-16 bottom-0 h-64 w-64 rounded-full bg-cyan-200/50 blur-2xl"></div>
 
-  <div class="relative mx-auto w-full max-w-6xl px-4 py-8 md:py-14">
+  <div class="relative mx-auto w-full max-w-6xl px-4 py-16 md:py-24">
     <div class={heroImage ? "grid gap-8 md:grid-cols-2 md:items-center" : ""}>
       <div>
-        <h1 class="text-balance text-3xl font-extrabold leading-tight text-slate-900 sm:text-4xl lg:text-5xl">{title}</h1>
-        <p class="mt-4 text-base text-slate-700 md:text-lg">{subtitle}</p>
-        <div class="mt-6 flex flex-wrap gap-3">
-          <a class="rounded-xl bg-orange-700 px-5 py-3 text-base font-bold text-white hover:bg-orange-800" href={primaryCtaHref}>
+        <h1 class="text-4xl font-extrabold leading-tight text-slate-900 md:text-6xl">{title}</h1>
+        <p class="mt-5 text-lg text-slate-700">{subtitle}</p>
+        <div class="mt-8 flex flex-wrap gap-3">
+          <a class="rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600" href={primaryCtaHref}>
             {primaryCtaLabel}
           </a>
-          <a class="inline-flex min-h-11 items-center text-sm font-semibold text-slate-900 underline" href={secondaryCtaHref} data-track-event="phone_click">
+          <a class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900" href={secondaryCtaHref} data-track-event="phone_click">
             {secondaryCtaLabel}
           </a>
         </div>
@@ -46,13 +45,15 @@ const {
       </div>
       {heroImage && (
         <div class="flex justify-center md:justify-end">
-          <ResponsivePhoto
-            hero
+          <img
             src={heroImage}
-            widths={[384, 448, 768, 896]}
-            sizes="(min-width: 960px) 448px, (min-width: 768px) calc(50vw - 32px), min(384px, 100vw - 32px)"
             alt={heroImageAlt}
-            class="aspect-[4/5] w-full max-w-sm rounded-3xl object-cover object-top shadow-xl md:max-w-md"
+            width="560"
+            height="700"
+            class="w-full max-w-sm rounded-3xl object-cover shadow-xl md:max-w-md"
+            style="aspect-ratio:4/5; object-position: center top;"
+            loading="eager"
+            decoding="async"
           />
         </div>
       )}

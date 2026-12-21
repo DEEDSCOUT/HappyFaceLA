@@ -1,0 +1,30 @@
+<button id="hfla-manage" class="block mx-auto underline p-4 text-sm" type="button" aria-controls="hfla-choice">Privacy choices</button>
+<aside id="hfla-choice" aria-labelledby="hfla-title" hidden>
+  <h2 id="hfla-title">Your privacy choices</h2>
+  <p>Optional Google measurement helps us understand which visits lead to quotes. You can decline and still request a quote. <a href="/privacy-policy/">Privacy policy</a></p>
+  <p id="hfla-gpc" hidden>Global Privacy Control is on. Optional measurement stays off.</p>
+  <details>
+    <summary>Choose by purpose</summary>
+    <label><input type="checkbox" name="analytics_storage" /> Analytics storage</label>
+    <label><input type="checkbox" name="ad_storage" /> Advertising storage</label>
+    <label><input type="checkbox" name="ad_user_data" /> Share data with Google for ad measurement</label>
+    <label><input type="checkbox" name="ad_personalization" /> Personalized advertising</label>
+    <button type="button" data-save>Save choices</button>
+  </details>
+  <div>
+    <button type="button" data-reject>Decline optional</button>
+    <button type="button" data-accept>Allow all</button>
+  </div>
+</aside>
+<style>
+  #hfla-choice { position: fixed; z-index: 120; inset: auto 1rem 1rem auto; background: white;
+    color: #14283a; box-shadow: 0 4px 36px #132f4535; border: 1px solid #c9d6df; max-width: min(26rem, calc(100vw - 2rem));
+    border-radius: 1rem; max-height: 82dvh; overflow: auto; padding: 1rem; font-size: .93rem; line-height: 1.45; }
+  h2 { font-size: 1.15rem; font-weight: 750; margin-bottom: .35rem; }
+  a,summary { text-decoration: underline; cursor: pointer; }
+  summary,label { display: block; padding: .55rem 0; }
+  div { display: flex; gap: .45rem; }
+  aside button { flex: 1; min-height: 44px; cursor: pointer; margin-top: .4rem; padding: .5rem; color: white; background: #174862; border-radius: .6rem; font-weight: 650; }
+  :focus-visible { outline: 3px solid #df7625; outline-offset: 2px; }
+  #hfla-manage { margin-bottom: 6rem; }
+</style>

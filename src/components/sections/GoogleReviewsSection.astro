@@ -15,15 +15,12 @@ interface Props {
 }
 
 const { heading = "Google reviews", limit = 5 } = Astro.props;
-// Private upstream credentials are deliberately omitted from branch previews.
-const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRANCH) && process.env.CF_PAGES_BRANCH !== 'main';
 ---
 
 <section
   class="mx-auto w-full max-w-6xl px-4 py-10"
   data-google-reviews
   data-limit={String(limit)}
-  data-preview-reviews-disabled={preview ? "true" : undefined}
   hidden
 >
   <div class="flex flex-wrap items-end justify-between gap-3">
@@ -32,7 +29,7 @@ const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRA
       <span data-google-reviews-rating></span>
       <a
         data-google-reviews-link
-        href="#"
+        hidden
         rel="noopener noreferrer"
         target="_blank"
         class="ml-2 text-orange-600 underline-offset-2 hover:underline"
@@ -45,15 +42,13 @@ const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRA
   ></div>
   <p class="mt-4 text-xs text-slate-500">
     Reviews and ratings sourced live from the Happy Faces LA Google Business
-    Profile. Customer names and photos are shown exactly as they appear on
-    Google.
+    Profile. Customer names are shown as they appear on Google.
   </p>
 </section>
 
 <script>
   type Review = {
     authorName: string;
-    authorPhotoUri: string | null;
     rating: number;
     relativeTime: string;
     text: string;
@@ -79,12 +74,24 @@ const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRA
     return "★".repeat(full) + "☆".repeat(5 - full);
   }
 
+  function mapsLink(uri: string | null): string | null {
+    if (!uri) return null;
+    try {
+      const url = new URL(uri);
+      if (url.protocol !== "https:" || url.username || url.password) return null;
+      if (url.host === "maps.google.com" || url.host === "maps.app.goo.gl") return url.href;
+      if (["www.google.com", "google.com", "goo.gl"].includes(url.host) && /^\/maps(?:\/|$)/.test(url.pathname)) {
+        return url.href;
+      }
+    } catch {
+      // A missing or malformed link should not suppress the reviews.
+    }
+    return null;
+  }
+
   async function render(): Promise<void> {
     const section = document.querySelector<HTMLElement>("[data-google-reviews]");
     if (!section) return;
-    // A preview artifact served on a custom domain must still fetch the feed.
-    if (section.dataset.previewReviewsDisabled === "true" &&
-        location.hostname.endsWith(".happyfacesla.pages.dev")) return;
     const limit = Number(section.dataset.limit ?? "5");
 
     let payload: Payload;
@@ -96,32 +103,40 @@ const preview = process.env.CF_PAGES === '1' && Boolean(process.env.CF_PAGES_BRA
       return;
     }
 
-    if (!payload.reviews || payload.reviews.length === 0) return;
+    if (!Array.isArray(payload?.reviews)) return;
+    const reviews = payload.reviews.filter((r) =>
+      typeof r?.authorName === "string" && typeof r.text === "string" && typeof r.relativeTime === "string"
+    );
+    if (reviews.length === 0) return;
 
     const ratingEl = section.querySelector<HTMLElement>("[data-google-reviews-rating]");
-    if (ratingEl && payload.rating != null) {
+    if (ratingEl && typeof payload.rating === "number") {
       ratingEl.textContent = `${payload.rating.toFixed(1)} ★ · ${payload.userRatingCount ?? 0} Google reviews`;
     }
 
     const linkEl = section.querySelector<HTMLAnchorElement>("[data-google-reviews-link]");
-    if (linkEl && payload.googleMapsUri) linkEl.href = payload.googleMapsUri;
+    const href = mapsLink(payload.googleMapsUri);
+    if (linkEl && href) {
+      linkEl.href = href;
+      linkEl.hidden = false;
+    }
 
     const listEl = section.querySelector<HTMLElement>("[data-google-reviews-list]");
     if (!listEl) return;
 
-    listEl.innerHTML = payload.reviews
+    listEl.innerHTML = reviews
       .slice(0, limit)
       .map((r) => {
-        const photo = r.authorPhotoUri
-          ? `<img src="${escapeHtml(r.authorPhotoUri)}" alt="" width="32" height="32" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="h-8 w-8 rounded-full" />`
-          : "";
+        // Keep the avatar local and the same size even when Google supplies a photo.
+        const initial = Array.from(r.authorName.trim())[0]?.toUpperCase() ?? "?";
+        const rating = Number.isFinite(r.rating) ? r.rating : 0;
         return `
-          <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <article class="min-w-0 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm [overflow-wrap:anywhere]">
             <div class="flex items-center gap-3">
-              ${photo}
-              <div>
+              <span data-google-review-avatar aria-hidden="true" class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-orange-100 text-sm font-semibold text-orange-900">${escapeHtml(initial)}</span>
+              <div class="min-w-0">
                 <p class="text-sm font-semibold text-slate-900">${escapeHtml(r.authorName)}</p>
-                <p class="text-xs text-amber-500" aria-label="${r.rating} out of 5 stars">${stars(r.rating)}</p>
+                <p class="text-xs text-amber-500" aria-label="${rating} out of 5 stars">${stars(rating)}</p>
               </div>
             </div>
             <blockquote class="mt-3 text-sm leading-relaxed text-slate-700">

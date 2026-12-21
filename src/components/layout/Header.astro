@@ -3,40 +3,38 @@ import { Image } from "astro:assets";
 import { business } from "../../data/business";
 import { navigation } from "../../data/navigation";
 import logoSrc from "../../assets/happy-faces-la-logo.png";
+const onPlanner = Astro.url.pathname.replace(/\/$/, "") === "/plan-my-party";
 ---
 
 <header class="sticky top-0 z-50 border-b border-orange-200 bg-white/95 backdrop-blur">
-  <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 py-2 md:py-[10px]">
+  <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-2 md:py-[10px]">
     <a class="flex shrink-0 items-center" href="/" aria-label={business.name}>
       <Image
         src={logoSrc}
+        width={onPlanner ? 376 : logoSrc.width}
         alt={`${business.name} logo`}
-        width={408}
-        height={136}
-        widths={[126, 156, 204, 312, 408, 612]}
-        sizes="(min-width: 768px) 204px, (min-width: 380px) 156px, 126px"
-        class="h-[42px] w-auto min-[380px]:h-[52px] md:h-[68px]"
+        class:list={["h-[52px] w-auto sm:h-14 md:h-[68px]", { "max-w-[35vw] object-contain": onPlanner }]}
         loading="eager"
-        decoding="async"
+        fetchpriority="high"
       />
     </a>
 
-    <nav class="hidden items-center gap-4 lg:flex">
+    <nav class:list={["hidden items-center gap-4", onPlanner ? "lg:flex" : "md:flex"]}>
       {navigation.desktop.map((item) => (
         <a class="text-sm font-medium text-slate-700 hover:text-orange-600" href={item.href}>{item.label}</a>
       ))}
     </nav>
 
     <a
-      class="rounded-full border border-orange-300 bg-orange-50 px-3 py-2 text-center text-sm font-semibold text-orange-900 hover:bg-orange-100"
+      class:list={["shrink-0 rounded-full bg-orange-500 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600", { "inline-flex min-h-11 items-center gap-1": onPlanner }]}
       href={`tel:${business.phone}`}
       data-track-event="phone_click"
     >
-      Call/Text {business.displayPhone}
+      <span class:list={[{ "max-sm:hidden": onPlanner }]}>Call/Text </span>{business.displayPhone}
     </a>
   </div>
 
-  <nav class="mx-auto flex w-full max-w-6xl gap-3 overflow-x-auto px-4 pb-3 lg:hidden">
+  <nav class:list={["mx-auto flex w-full max-w-6xl gap-3 overflow-x-auto px-4 pb-3", onPlanner ? "lg:hidden" : "md:hidden"]}>
     {navigation.mobile.map((item) => (
       <a class="whitespace-nowrap text-sm font-medium text-slate-700" href={item.href}>{item.label}</a>
     ))}

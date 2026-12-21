@@ -42,14 +42,6 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     def intercept(route):
         req = route.request
         url = urlsplit(req.url)
-        if req.method == "GET" and req.url == "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit":
-            return route.fulfill(content_type="application/javascript", body="""window.turnstile = {
-              render(element, options) {
-                setTimeout(() => options.callback(options.action + '.synthetic-token'), 1);
-                return 'mock';
-              },
-              remove() {}
-            };""")
         same = req.url == ORIGIN + url.path
         if same and req.method == "GET":
             file = (DIST / url.path.lstrip("/")).resolve()
@@ -113,6 +105,7 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     page.locator("#field-lastName").fill("Fixture")
     page.locator("#field-email").fill("fixture" + chr(64) + "example.invalid")
     page.locator("#field-contact-method").select_option("email")
+    page.locator("#field-consent5").check()
     page.locator("#btn-submit-quote").tap()
     page.locator("#wizard-confirm-reference").wait_for()
     page.wait_for_timeout(650)

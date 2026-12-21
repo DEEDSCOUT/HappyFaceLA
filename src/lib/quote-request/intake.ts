@@ -1,21 +1,20 @@
 import type { D1Database } from '../booking/availability-types.ts';
 import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
+import { adsAllowed } from '../outcome-measurement/submission-attribution.ts';
+import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
 import { makeCandidate } from './intake-effects.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
-import { verifyIntake, type TurnstileEnv } from '../forms/siteverify.ts';
 import {
   validateLeadNotificationPayload,
   type CanonicalPlanMyPartyLead,
 } from './canonical-lead.ts';
 
-export type IntakeEnv = TurnstileEnv & {
-  QUOTE_REQUESTS_D1?: D1Database;
+export type IntakeEnv = ConversionHandoffEnv & {
   AVAILABILITY_D1?: D1Database;
   PHASE2A_DISPATCH_ENABLED?: string;
   MAKE_WEBHOOK_API_KEY?: string;
   MAKE_CALLBACK_API_KEY?: string;
   MAKE_CALLBACK_PROOF_KEY?: string;
-  HFLA_INTAKE_MAINTENANCE?: string;
   QUOTE_REQUEST_MAKE_WEBHOOK_URL?: string;
   QUOTE_REQUEST_MAKE_SHARED_SECRET?: string;
 };
@@ -24,7 +23,6 @@ type Receipt = { website_lead_id: string; request_fingerprint: string };
 type Dispatch = 'disabled' | 'dispatching' | 'accepted' | 'failed' | 'unknown';
 type DeliveryCode = 'configuration' | 'http_error' | 'ack_unknown' | null;
 type IntakeRequest = {
-  url: URL;
   route: '/api/lead' | '/api/quote-request';
   raw: object;
   clientKey: unknown;
@@ -45,7 +43,7 @@ async function digest(text: string): Promise<string> {
 // notes. Attribution belongs to the first receipt and can drift on a retry.
 async function fingerprint(input: IntakeRequest): Promise<string> {
   const fields = Object.fromEntries(Object.entries(input.raw).filter(([key]) =>
-    !/^(quoteRequestIdempotencyKey|submittedAt|submitted_at|sourcePage|source_page|lead_source|(?:first_|submit_)?(?:utm_.*|gclid|gbraid|wbraid|fbclid|msclkid|landing_page|source_path|referrer))$/.test(key)));
+    !/^(wave4|campaign|quoteRequestIdempotencyKey|submittedAt|submitted_at|sourcePage|source_page|lead_source|(?:first_|submit_)?(?:utm_.*|gad_.*|campaign_content|gclid|gbraid|wbraid|fbclid|msclkid|landing_page|source_path|referrer))$/.test(key)));
   const content = JSON.stringify([input.route, input.canonical.sourcePage, fields], (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
@@ -67,13 +65,11 @@ function response(body: object, status = 200): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-export function intakeFailure(status = 503, verification = false): Response {
-  const message = verification ? 'Verification failed. Please try again or contact us directly.'
-    : status === 409 ? 'Request changed. Please start a new inquiry.'
+export function intakeFailure(status = 503): Response {
+  const message = status === 409 ? 'Request changed. Please start a new inquiry.'
     : status === 400 ? 'Please check your request.' : 'We could not save your request. Please retry.';
   return response({
-    ...(verification && { code: 'verification_required' }),
-    ok: false, received: false, persisted: false, ownerNotificationQueued: false,
+    ok: false, received: false, persisted: false, conversion_eligible: false, ownerNotificationQueued: false,
     ownerNotificationSent: false, sheetWritten: false, crmPosted: false, message, error: message,
   }, status);
 }
@@ -133,9 +129,12 @@ async function duplicateReceipt(db: D1Database, id: string): Promise<Response> {
   return success(id, true, new Set((snapshot.results ?? []).map(row => row.effect)));
 }
 
-function success(id: string, duplicate: boolean, confirmed = new Set<string>()): Response {
+function success(id: string, duplicate: boolean, confirmed = new Set<string>(), eligible = false): Response {
   return response({
-    ok: true, received: true, persisted: true, leadId: id, website_lead_id: id, duplicate,
+    ok: true, received: true, persisted: true, leadId: id, lead_id: id, website_lead_id: id, duplicate,
+    conversion_eligible: !duplicate && eligible,
+    notification_ack: confirmed.has('owner'), sheet_ack: confirmed.has('sheet'), crm_ack: confirmed.has('crm'),
+    delivery_verified: confirmed.has('owner') && confirmed.has('sheet') && confirmed.has('crm'),
     ownerNotificationQueued: true, ownerNotificationSent: confirmed.has('owner'),
     sheetWritten: confirmed.has('sheet'), crmPosted: confirmed.has('crm'),
     message: 'Your request was received.',
@@ -143,12 +142,6 @@ function success(id: string, duplicate: boolean, confirmed = new Set<string>()):
 }
 
 export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promise<Response> {
-  // Both Pages routes, including native POSTs, pass through this gate before
-  // any storage lookup. The token never enters the fingerprint or a receipt.
-  const token = Reflect.get(input.raw, 'cf-turnstile-response');
-  Reflect.deleteProperty(input.raw, 'cf-turnstile-response');
-  const status = await verifyIntake(env, input.url, input.route, token);
-  if (status !== 200) return intakeFailure(status, true);
   const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
   if (!db) return intakeFailure();
   const { canonical, clientKey, route } = input;
@@ -232,7 +225,11 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       // An ambiguous outcome never grants permission to repeat a full send.
     }
   }
-  return success(id, false);
+  const consent = canonical.wave4?.consent;
+  const eligible = !!clientKey && !input.canary && !!consent && adsAllowed(consent)
+    && consent.analytics_storage === 'granted' && canonical.consentAcknowledgement
+    && !canonical.isInternalTest && !canonical.duplicateOfLeadId;
+  return success(id, false, new Set(), eligible);
 }
 
 export { makeCandidate, reconcileEffect, retryEffect } from './intake-effects.ts';

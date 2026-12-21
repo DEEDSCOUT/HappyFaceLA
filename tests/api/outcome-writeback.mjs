@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { syntheticGrant } from '../wave4-server-fixtures.mjs';
 
 import { onRequest as handleOutcomeEndpoint } from '../../functions/api/admin/closed-loop-outcome-writeback.ts';
 import {
@@ -89,6 +90,11 @@ function test(name, fn) {
 
 function canonicalLead(overrides = {}) {
   return {
+    wave4: {
+      consent: syntheticGrant,
+      first: null,
+      latest: { at: Date.now() - 500, params: { gclid: overrides.gclid === null ? null : 'CjwK-test-gclid' } },
+    },
     leadId: 'lead_a810f5a4a912428aa748b24d25ba',
     createdAt: '2026-07-07T15:05:11.677Z',
     sourceConfidence: 'gclid',

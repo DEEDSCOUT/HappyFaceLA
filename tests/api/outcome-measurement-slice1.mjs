@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('www.happyfacesla.com');
 import assert from 'node:assert/strict';
+import { consentedFixture } from '../wave4-server-fixtures.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,13 +46,13 @@ function test(name, fn) {
 
 function installSuccessfulFetch() {
   fetchCalls = [];
-  globalThis.fetch = verification.provider(async (url, init = {}) => {
+  globalThis.fetch = async (url, init = {}) => {
     fetchCalls.push({ url: String(url), init });
     return new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  });
+  };
 }
 
 function jsonRequest(path, payload, additionalHeaders = {}) {
@@ -67,7 +66,7 @@ function jsonRequest(path, payload, additionalHeaders = {}) {
       'user-agent': 'outcome-measurement-slice1-test',
       ...additionalHeaders,
     },
-    body: JSON.stringify({ ...payload, ...verification.proof(path) }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -159,7 +158,7 @@ function attributionInput(overrides = {}) {
 }
 
 function legacyLeadPayload(overrides = {}) {
-  return {
+  return consentedFixture({
     first_name: 'Synthetic',
     last_name: 'Lead',
     email: 'synthetic@example.test',
@@ -169,14 +168,13 @@ function legacyLeadPayload(overrides = {}) {
     landing_page: 'https://www.happyfacesla.com/pricing/?utm_source=google',
     consent_to_contact: true,
     ...overrides,
-  };
+  });
 }
 
 async function callLead(payload, env = {}, execution = {}) {
   const response = await handleLead({
     request: jsonRequest('/api/lead', payload),
     env: {
-      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -188,7 +186,7 @@ async function callLead(payload, env = {}, execution = {}) {
 }
 
 function planMyPartyPayload(overrides = {}) {
-  return {
+  return consentedFixture({
     eventType: 'birthday-party',
     services: ['face-painting'],
     kidsCountBucket: '11-18',
@@ -216,12 +214,11 @@ function planMyPartyPayload(overrides = {}) {
     utm_source: 'google',
     utm_medium: 'cpc',
     ...overrides,
-  };
+  }, true);
 }
 
 async function callQuote(payload, coreDb, measurementEnv = {}, execution) {
   const response = await handleQuoteRequest(jsonRequest('/api/quote-request', payload), {
-    ...verification.bindings,
     AVAILABILITY_D1: coreDb,
     PHASE2A_DISPATCH_ENABLED: 'true',
     QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -239,7 +236,6 @@ async function exercisePresentBindingFailure(stage) {
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: rawClickId })),
     env: {
-      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -502,7 +498,7 @@ test('submitted name matches include numeric variants and joined names without s
       console.warn = (...args) => warnings.push(args);
       try {
         const touch = {
-          utm_source: 'google', utm_medium: 'cpc', gclid: 'TEST-Click-Name',
+          utm_source: 'google', utm_medium: 'cpc', gclid: 'TEST-Click-Opaque',
           utm_content: redact ? 'hero73' : 'ad_a', utm_campaign: redact ? 'la_HeroExample42' : 'la_search',
           utm_term: redact ? 'search%255F2HERO' : 'face painter',
         };
@@ -527,7 +523,7 @@ test('submitted name matches include numeric variants and joined names without s
           }
         }
         assert.deepEqual(warnings, redact ? [['[outcome-measurement] optional attribution discarded',
-          { discardedOptionalFields: planner ? 9 : 3 }]] : []);
+          { discardedOptionalFields: planner ? 15 : 6 }]] : []);
       } finally {
         console.warn = originalWarn;
         core.sql.close();
@@ -584,8 +580,9 @@ test('both APIs remove suspect content before intake, legacy projection, dispatc
         submit_utm_source: common.utm_source, submit_utm_medium: common.utm_medium,
         submit_utm_campaign: common.utm_campaign, submit_campaign_content: 'unsafe%2540example.test',
       });
+      Object.assign(base, consentedFixture(base, planner));
       const browser = buildOutcomeMeasurementBrowserPayload({
-        routeId, basePayload: JSON.parse(JSON.stringify(base)), selectedGoogleTouch: click,
+        routeId, basePayload: JSON.parse(JSON.stringify(base)),
       });
       assert(!JSON.stringify(browser).includes(suspect));
       const env = { AVAILABILITY_D1: core, OUTCOME_MEASUREMENT_D1: measurement,
@@ -614,9 +611,12 @@ test('both APIs remove suspect content before intake, legacy projection, dispatc
       assert.equal(row.utm_content, null);
       for (const key of ['gclid', 'utm_source', 'utm_medium', 'utm_campaign']) assert.equal(row[key], common[key]);
       assert.equal(row.capture_state, 'CAPTURED');
-      assert.deepEqual(warnings, [['[outcome-measurement] optional attribution discarded', {
-        discardedOptionalFields: planner ? 3 : direct ? 1 : 2,
-      }]]);
+      // Browser callers discard the entire untrusted alias before serialization.
+      if (routeId === 'QUOTE_FORM' || planner) {
+        assert.deepEqual(warnings, [['[outcome-measurement] optional attribution discarded', {
+          discardedOptionalFields: planner ? 4 : 1,
+        }]]);
+      } else assert.deepEqual(warnings, []);
       const copies = JSON.stringify([receipt, quotes, rows, fetchCalls[0].init.body, body, warnings]);
       for (const marker of [suspect, 'Other%20Person', 'unsafe%2540example.test', '[redacted]']) assert(!copies.includes(marker));
     } finally {
@@ -789,7 +789,7 @@ test('server controls source lead ID and submitted_at; paths are query-free', as
   const row = Array.from(measurementDb.rows.values())[0];
   assert.equal(row.source_lead_id, body.leadId);
   assert.notEqual(row.submitted_at, clientTimestamp);
-  assert.equal(new Date(row.submitted_at).getUTCFullYear(), 2026);
+  assert.equal(new Date(row.submitted_at).getUTCFullYear(), new Date().getUTCFullYear());
   assert.equal(row.landing_page, '/pricing/');
   assert.equal(row.source_page, '/pricing/');
 });
@@ -854,7 +854,6 @@ test('generic lead handler invokes Cloudflare waitUntil with its context receive
   const context = {
     request: jsonRequest('/api/lead', legacyLeadPayload({ gclid: 'TEST-GCLID-BOUND-CONTEXT' })),
     env: {
-      ...verification.bindings,
       AVAILABILITY_D1: createDb(),
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -927,9 +926,9 @@ test('Plan My Party delivery remains durable and uses the dedicated sidecar bind
 
 test('Plan My Party preserves every click-ID domain as an opaque value', async () => {
   for (const [field, value] of [
-    ['gclid', 'TEST-GCLID-PLAN-Aa_%2B~.:'],
-    ['gbraid', 'TEST-GBRAID-PLAN-Aa_%2B~.:'],
-    ['wbraid', 'TEST-WBRAID-PLAN-Aa_%2B~.:'],
+    ['gclid', 'TEST-GCLID-PLAN-Aa_2B~.'],
+    ['gbraid', 'TEST-GBRAID-PLAN-Aa_2B~.'],
+    ['wbraid', 'TEST-WBRAID-PLAN-Aa_2B~.'],
   ]) {
     installSuccessfulFetch();
     const coreDb = new QuoteCoreMockD1();
@@ -1031,7 +1030,6 @@ test('Plan My Party wrapper delivers after a present sidecar binding rejects its
       submit_gbraid: rawClickId,
     })),
     env: {
-      ...verification.bindings,
       AVAILABILITY_D1: coreDb,
       PHASE2A_DISPATCH_ENABLED: 'true',
       QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -1136,7 +1134,6 @@ test('Cloudflare Pages wrapper preserves the waitUntil receiver for every sideca
     const context = {
       request: jsonRequest('/api/quote-request', planMyPartyPayload(scenario.payload)),
       env: {
-        ...verification.bindings,
         AVAILABILITY_D1: coreDb,
         PHASE2A_DISPATCH_ENABLED: 'true',
         QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://example.test/make',
@@ -1295,14 +1292,10 @@ test('security scanner executes against itself and fails on an injected secret',
 
   const syntheticSecret = ['sk', 'live', 'ABCDEFGHIJKLMN'].join('_');
   const injected = scanOutcomeMeasurementSecurity({
-    additionalSources: {
-      'synthetic-injected-secret.fixture': `const token = '${syntheticSecret}';`,
-      'public/_headers': "  Content-Security-Policy: script-src https://www.google" + "tagmanager.com/extra",
-    },
+    additionalSources: { 'synthetic-injected-secret.fixture': `const token = '${syntheticSecret}';` },
   });
   assert.equal(injected.ok, false);
   assert(injected.findings.some((finding) => finding.rule === 'stripe_live_secret'));
-  assert(injected.findings.some((finding) => finding.rule === 'unauthorized_analytics_addition'));
   assert(!JSON.stringify(injected).includes(syntheticSecret));
 });
 

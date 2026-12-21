@@ -1,6 +1,4 @@
 // node --permission --allow-fs-read=. tests/api/planner-estimates.mjs
-import { turnstileFixture } from './turnstile-fixture.mjs';
-const verification = turnstileFixture('planner.invalid');
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createDb } from '../../scripts/phase2a-db.mjs';
@@ -11,7 +9,6 @@ import { onRequest as checkout } from '../../functions/api/create-checkout-sessi
 import { onRequest as quote } from '../../functions/api/quote-request.ts';
 
 assert.equal(process.permission?.has('net'), false, 'Run with Node network permission denied');
-globalThis.fetch = verification.provider();
 const db = createDb();
 db.sql.exec(readFileSync(new URL('../../migrations/d1/0001_d1_availability_source.sql', import.meta.url), 'utf8'));
 
@@ -20,7 +17,7 @@ async function call(handler, body, database = db) {
   const request = new Request('https://planner.invalid/api/' + path, {
     method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
   });
-  const response = await handler({ request, env: { ...verification.bindings, AVAILABILITY_D1: database } });
+  const response = await handler({ request, env: { AVAILABILITY_D1: database } });
   assert.equal(response.status, 200);
   return response.json();
 }

@@ -1,36 +1,25 @@
 ---
 import { business } from "../../data/business";
-
-const page = Astro.url.pathname;
-const actions: Record<string, [string, string]> = {
-  "/packages/": ["#availability", "Check Availability"],
-  "/hire-face-painter-los-angeles/": ["#availability-form", "Check Availability"],
-  "/pricing/": ["#quote", "Request My Quote"],
-};
-const [href, label] = actions[page] ?? ["/plan-my-party/", "Plan My Party"];
 ---
 
-<!-- The planner already has sticky step controls. Linking to itself would restart it. -->
-{page !== "/plan-my-party/" && (
-<nav data-sticky-actions aria-label="Quick actions" class="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white p-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] md:hidden">
-  <div class="mx-auto grid max-w-6xl grid-cols-[1fr_1fr_2.3fr] gap-2 text-center text-sm font-semibold">
+{Astro.url.pathname.replace(/\/$/, "") !== "/plan-my-party" && <div class="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white p-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] md:hidden">
+  <div class="mx-auto grid max-w-6xl grid-cols-3 gap-2">
     <a
-      class="rounded-lg bg-slate-100 py-3 text-slate-900"
+      class="rounded-lg bg-slate-900 px-3 py-2 text-center text-sm font-semibold text-white"
       href={`tel:${business.phone}`}
       data-track-event="phone_click"
     >
       Call
     </a>
     <a
-      class="rounded-lg bg-emerald-50 py-3 text-emerald-900"
+      class="rounded-lg bg-emerald-600 px-3 py-2 text-center text-sm font-semibold text-white"
       href={`sms:${business.phone}`}
       data-track-event="sms_click"
     >
       Text
     </a>
-    <a class="grid place-items-center rounded-lg bg-orange-700 px-1 py-2 text-white hover:bg-orange-800" href={href}>
-      {label}
+    <a class="rounded-lg bg-orange-500 px-3 py-2 text-center text-sm font-semibold text-white" href="/plan-my-party/">
+      Plan My Party
     </a>
   </div>
-</nav>
-)}
+</div>}

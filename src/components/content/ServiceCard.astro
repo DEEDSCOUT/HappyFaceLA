@@ -1,6 +1,4 @@
 ---
-import ResponsivePhoto from "./ResponsivePhoto.astro";
-
 interface Props {
   title: string;
   description: string;
@@ -22,12 +20,14 @@ const {
 
 <article class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">
   {image && (
-    <ResponsivePhoto
+    <img
       src={image}
       alt={imageAlt}
-      widths={[384, 560, 768, 1120]}
-      sizes="(min-width: 1152px) 552px, (min-width: 768px) calc(50vw - 24px), calc(100vw - 32px)"
+      width="600"
+      height="750"
       class="aspect-[4/5] w-full bg-slate-100 object-cover object-center"
+      loading="lazy"
+      decoding="async"
     />
   )}
   <div class="p-6">
