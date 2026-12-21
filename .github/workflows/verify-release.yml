@@ -46,3 +46,18 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Install isolated review test browser
+        run: |
+          python3 -m pip install playwright==1.66.1
+          python3 -m playwright install --with-deps chromium
+
+      - name: Verify populated reviews and preview isolation under both policies
+        run: |
+          CF_PAGES=1 CF_PAGES_BRANCH=review-fixture npm run build
+          for stage in enforce report-only; do
+            export HFLA_CSP_STAGE="$stage"
+            node scripts/build-headers.mjs
+            node --test tests/browser/edge-headers.mjs
+            python3 -B tests/browser/review-csp.py
+          done
