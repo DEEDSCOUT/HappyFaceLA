@@ -1,0 +1,35 @@
+---
+import { Image, Picture } from "astro:assets";
+
+interface Props {
+  src: string;
+  alt: string;
+  class: string;
+  sizes: string;
+  widths: number[];
+  hero?: boolean;
+}
+
+// Keep the original public URLs intact. Only render variants of photos used
+// on these pages, never URLs supplied by a browser or a remote image service.
+const photos = import.meta.glob<{ default: ImageMetadata }>([
+  "/public/images/hero/*.webp",
+  "/public/images/services/*.webp",
+  "/public/images/gallery/*/*.webp",
+  "/public/images/party-lookbook/face-painting/happy-faces-la-face-painting-{001,010,022}.webp",
+]);
+const { src, hero = false, widths, ...attributes } = Astro.props;
+const load = photos[`/public${src}`];
+if (!load) throw new Error(`Missing local photo: ${src}`);
+const { default: photo } = await load();
+const width = Math.min(photo.width, widths[widths.length - 1]);
+const height = Math.round(width * photo.height / photo.width);
+const props = { ...attributes, src: photo, widths, width, height };
+---
+
+{hero ? (
+  <Picture {...props} formats={["avif"]} fallbackFormat="webp" pictureAttributes={{ class: "contents" }}
+    loading="eager" fetchpriority="high" decoding="async" />
+) : (
+  <Image {...props} format="webp" loading="lazy" decoding="async" />
+)}

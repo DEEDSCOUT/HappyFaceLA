@@ -42,6 +42,14 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     def intercept(route):
         req = route.request
         url = urlsplit(req.url)
+        if req.method == "GET" and req.url == "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit":
+            return route.fulfill(content_type="application/javascript", body="""window.turnstile = {
+              render(element, options) {
+                setTimeout(() => options.callback(options.action + '.synthetic-token'), 1);
+                return 'mock';
+              },
+              remove() {}
+            };""")
         same = req.url == ORIGIN + url.path
         if same and req.method == "GET":
             file = (DIST / url.path.lstrip("/")).resolve()

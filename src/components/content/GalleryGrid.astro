@@ -1,12 +1,15 @@
 ---
 import type { GalleryItem } from "../../data/gallery";
+import ResponsivePhoto from "./ResponsivePhoto.astro";
 
 interface Props {
   title?: string;
+  responsive?: boolean;
   images: Pick<GalleryItem, "src" | "alt" | "width" | "height">[];
 }
 
-const { title = "Event gallery", images } = Astro.props;
+const { title = "Event gallery", images, responsive = false } = Astro.props;
+const photoClass = "h-full w-full object-cover object-top transition-transform duration-300 ease-out group-hover:scale-105";
 ---
 
 <section>
@@ -15,15 +18,14 @@ const { title = "Event gallery", images } = Astro.props;
     {images.map((image) => (
       <figure class="group overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div class="aspect-[4/5] w-full overflow-hidden">
-          <img
-            loading="lazy"
-            decoding="async"
-            src={image.src}
-            alt={image.alt}
-            width={image.width}
-            height={image.height}
-            class="h-full w-full object-cover object-top transition-transform duration-300 ease-out group-hover:scale-105"
-          />
+          {responsive ? (
+            <ResponsivePhoto src={image.src} alt={image.alt} class={photoClass}
+              widths={[192, 288, 384, 640]}
+              sizes="(min-width: 1152px) 271px, (min-width: 1024px) 24vw, (min-width: 640px) 32vw, 48vw" />
+          ) : (
+            <img loading="lazy" decoding="async" src={image.src} alt={image.alt}
+              width={image.width} height={image.height} class={photoClass} />
+          )}
         </div>
       </figure>
     ))}

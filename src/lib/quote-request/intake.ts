@@ -2,12 +2,13 @@ import type { D1Database } from '../booking/availability-types.ts';
 import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
 import { makeCandidate } from './intake-effects.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
+import { verifyIntake, type TurnstileEnv } from '../forms/siteverify.ts';
 import {
   validateLeadNotificationPayload,
   type CanonicalPlanMyPartyLead,
 } from './canonical-lead.ts';
 
-export type IntakeEnv = {
+export type IntakeEnv = TurnstileEnv & {
   QUOTE_REQUESTS_D1?: D1Database;
   AVAILABILITY_D1?: D1Database;
   PHASE2A_DISPATCH_ENABLED?: string;
@@ -23,6 +24,7 @@ type Receipt = { website_lead_id: string; request_fingerprint: string };
 type Dispatch = 'disabled' | 'dispatching' | 'accepted' | 'failed' | 'unknown';
 type DeliveryCode = 'configuration' | 'http_error' | 'ack_unknown' | null;
 type IntakeRequest = {
+  url: URL;
   route: '/api/lead' | '/api/quote-request';
   raw: object;
   clientKey: unknown;
@@ -65,10 +67,12 @@ function response(body: object, status = 200): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-export function intakeFailure(status = 503): Response {
-  const message = status === 409 ? 'Request changed. Please start a new inquiry.'
+export function intakeFailure(status = 503, verification = false): Response {
+  const message = verification ? 'Verification failed. Please try again or contact us directly.'
+    : status === 409 ? 'Request changed. Please start a new inquiry.'
     : status === 400 ? 'Please check your request.' : 'We could not save your request. Please retry.';
   return response({
+    ...(verification && { code: 'verification_required' }),
     ok: false, received: false, persisted: false, ownerNotificationQueued: false,
     ownerNotificationSent: false, sheetWritten: false, crmPosted: false, message, error: message,
   }, status);
@@ -139,6 +143,12 @@ function success(id: string, duplicate: boolean, confirmed = new Set<string>()):
 }
 
 export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promise<Response> {
+  // Both Pages routes, including native POSTs, pass through this gate before
+  // any storage lookup. The token never enters the fingerprint or a receipt.
+  const token = Reflect.get(input.raw, 'cf-turnstile-response');
+  Reflect.deleteProperty(input.raw, 'cf-turnstile-response');
+  const status = await verifyIntake(env, input.url, input.route, token);
+  if (status !== 200) return intakeFailure(status, true);
   const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
   if (!db) return intakeFailure();
   const { canonical, clientKey, route } = input;

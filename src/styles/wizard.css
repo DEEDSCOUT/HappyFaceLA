@@ -5,7 +5,7 @@
 /* ── Step visibility ────────────────────────────────────────── */
 .wizard-step {
   display: none;
-  scroll-margin-block-start: 6rem;
+  scroll-margin-block-start: 8.5rem;
 }
 .wizard-step.active {
   display: block;
@@ -13,6 +13,21 @@
 
 #wizard-nav[aria-busy="true"] #btn-next {
   cursor: progress;
+}
+
+@media (max-width: 767px) {
+  #wizard-nav {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    padding-block: .75rem calc(.75rem + env(safe-area-inset-bottom, 0px));
+    background: #f8fafc;
+    border-top: 1px solid #cbd5e1;
+  }
+  #hfla-wizard:has(.wizard-step.active :is(select, textarea, input:not([type="radio"], [type="checkbox"])):focus) #wizard-nav {
+    position: static;
+  }
+  #btn-next { min-width: 50%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

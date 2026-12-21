@@ -3,7 +3,7 @@ import Header from "../components/layout/Header.astro";
 import Footer from "../components/layout/Footer.astro";
 import MobileStickyCtas from "../components/layout/MobileStickyCtas.astro";
 import SeoHead from "../components/seo/SeoHead.astro";
-import "../styles/global.css";
+import globalStyles from "../styles/global.css?url";
 
 interface Props {
   title: string;
@@ -27,6 +27,8 @@ const {
 <!doctype html>
 <html lang="en">
   <head>
+    <!-- Load the layout rules before scripts can trigger an unstyled paint. -->
+    <link rel="stylesheet" href={globalStyles} />
     <SeoHead title={title} description={description} canonicalPath={canonicalPath} noindex={noindex} jsonLd={jsonLd} />
     {homepageVisualBaseline && (
       <meta name="hfla-homepage-visual-baseline" content={homepageVisualBaseline} />
