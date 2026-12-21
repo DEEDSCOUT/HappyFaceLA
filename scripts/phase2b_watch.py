@@ -7,13 +7,14 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = "https://happyfacesla.com"
@@ -72,7 +73,8 @@ def check_sample(row):
     require(not row["violations"], "csp")
     require(not row["errors"], "browser_error")
     require(row["executed"] == GATEWAY, "gateway_execution")
-    require(row["beacon_script"] and row["beacon_attempt"], "beacon_execution")
+    require(row["beacon_script"] and row["beacon_executed"] and row["beacon_attempt"],
+            "beacon_execution")
     require(row["forms_safe"], "form_safety")
 
 
@@ -86,6 +88,8 @@ def check_sweep(samples, routes):
 
 async def watch(guard, sweep, verify_restored, routes, *, clock=time.monotonic, sleep=asyncio.sleep):
     """Start observing only after the caller has matched the serving candidate."""
+    # The sole initial certification, before any public request. A failed initial
+    # read cannot authorize recovery. All subsequent reads are inside the guard.
     guard.preflight()
     start = clock()
     count = 0
@@ -113,20 +117,140 @@ async def watch(guard, sweep, verify_restored, routes, *, clock=time.monotonic, 
         return {"passed": False, "reason": reason, "restored": True, "sweeps": count}
 
 
-async def executed_pins(session, url):
-    """Count executed inline code by digest, never tag text or mere DOM presence."""
+async def execution_evidence(session, url):
+    """Coverage counters reset on read. Inspect both inline and external code at once."""
     result = await session.send("Profiler.takePreciseCoverage")
     found = set()
+    beacon = False
     for script in result["result"]:
-        if script["url"] != url or not any(r["count"] > 0 for fn in script["functions"]
-                                           for r in fn["ranges"] if r["startOffset"] == 0):
+        if not any(r["count"] > 0 for fn in script["functions"]
+                   for r in fn["ranges"] if r["startOffset"] == 0):
+            continue
+        if script["url"] != url:
+            if is_beacon(script["url"]):
+                beacon = True
             continue
         source = (await session.send("Debugger.getScriptSource",
                                      {"scriptId":script["scriptId"]}))["scriptSource"]
         digest = "sha256-" + base64.b64encode(hashlib.sha256(source.encode()).digest()).decode()
         if digest in GATEWAY:
             found.add(digest)
-    return found
+    return found, beacon
+
+
+async def executed_pins(session, url):
+    return (await execution_evidence(session, url))[0]
+
+
+def is_beacon(url):
+    return bool(re.fullmatch(r"https://static\.cloudflareinsights\.com/beacon\.min\.js(?:/[A-Za-z0-9_-]+)?", url))
+
+
+def is_rum(url):
+    u = urlsplit(url)
+    return (u.scheme == "https" and u.netloc in ("happyfacesla.com", "cloudflareinsights.com")
+            and u.path in ("/cdn-cgi/rum", "/cdn-cgi/rum/"))
+
+
+# Public, query-free gateway JS paths verified by isolated GET. Never relay
+# a new opaque path, cookie or query from the browser to a collector.
+GATEWAY_ASSETS = frozenset((
+    "312b826fcb72e8329dd76c1a5619c22ba5ca484e38333ee225475e0f23ce47f2",
+    "3b6756ba1e1f68029b3498bf1d1cc05c06389503d43ba82851a386eaf4eff887",
+    "5697c6454b8d1804972d1c2e2d72a26355d89f2e7de0a468ec5fbbe6a97ea952",
+))
+
+
+def _script_target(url):
+    """Reconstruct the static request. Never relay a browser query or request headers."""
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        raise Stop("script_url") from None
+    require(u.scheme == "https" and not u.fragment and not re.search(r"[\s\\]", url), "script_url")
+    host, path = u.netloc, u.path
+    static = "https://" + host + path
+    if is_beacon(url):
+        return "beacon", static
+    if host == "happyfacesla.com":
+        if (not u.query and re.fullmatch(r"/z2lt/[a-zA-Z0-9_-]{48,51}", path)
+                and hashlib.sha256(path[6:].encode()).hexdigest() in GATEWAY_ASSETS):
+            return "gateway", static
+        if path == "/z2lt/" and not u.query:
+            return "gateway", static
+        if re.fullmatch(r"/_astro/[\w.-]+\.m?js", path, re.ASCII):
+            return "asset", static
+    if ((host == "www.clarity.ms" and re.fullmatch(r"/tag/[a-z0-9]+", path)) or
+            (host == "scripts.clarity.ms" and re.fullmatch(r"/\d+\.\d+\.\d+(?:-beta)?/clarity\.js", path))):
+        return "clarity", static
+    if ((host == "www.googletagmanager.com" and path in ("/gtag/js", "/gtag/destination", "/gtm.js"))
+            or (host == "happyfacesla.com" and path in ("/z2lt/", "/z2lt/gtag/js", "/z2lt/gtag/destination"))):
+        ids = parse_qs(u.query).get("id", [])
+        require(len(ids) == 1 and re.fullmatch(r"(?:G|GT|GTM|AW|DC)-[A-Z0-9]{2,24}", ids[0]), "script_id")
+        return "gateway", static + "?id=" + ids[0]
+    if host == "googleads.g.doubleclick.net" and re.fullmatch(r"/pagead/viewthroughconversion/\d+/?", path):
+        return "viewthrough", None
+    if host == "challenges.cloudflare.com" and path == "/turnstile/v0/api.js":
+        return "turnstile", None
+    raise Stop("script_target")
+
+
+def _script_get(url):
+    """One direct GET with no ambient credentials, cookies, referrer or automatic redirects."""
+    u = urlsplit(url)
+    conn = http.client.HTTPSConnection(u.netloc, timeout=12)
+    try:
+        conn.request("GET", u.path + ("?" + u.query if u.query else ""),
+                     headers={"Accept-Encoding": "identity"})
+        res = conn.getresponse()
+        return res.status, res.headers, res.read(4_194_305) if res.status == 200 else b""
+    except (OSError, http.client.HTTPException):
+        raise Stop("script_transport") from None
+    finally:
+        conn.close()
+
+
+async def serve_script(route, *, get=_script_get):
+    """Only reviewed script families may redirect. Fulfill the original request locally."""
+    req = route.request
+    require(req.method == "GET" and req.resource_type == "script", "script_method")
+    kind, target = _script_target(req.url)
+    if target is None:
+        # No outbound measurement or interactive widget. These are isolation fixtures,
+        # never evidence of provider execution or successful delivery.
+        await route.fulfill(status=200, content_type="application/javascript", body="/* isolated */")
+        return kind, 0
+    visited = set()
+    while True:
+        require(target not in visited and len(visited) < 3, "script_redirect_limit")
+        visited.add(target)
+        status, headers, body = await asyncio.to_thread(get, target)
+        if status == 200:
+            break
+        location = headers.get("location", "")
+        require(status in (301, 302, 303, 307, 308) and location
+                and not re.search(r"[\s\\#]|(?:^|/)\.\.?(?:/|$)", location)
+                and "%" not in location.partition("?")[0], "script_redirect")
+        if "?" in location:
+            # The public gateway sometimes redirects the loader to the canonical
+            # tag host. Rebuild a GET from the validated tag ID only.
+            require(kind == "gateway" and target.startswith(LIVE + "/z2lt/")
+                    and location.partition("?")[0] == "https://www.googletagmanager.com/gtag/js",
+                    "script_redirect_query")
+        try:
+            next_kind, next_url = _script_target(urljoin(target, location))
+        except ValueError:
+            raise Stop("script_redirect") from None
+        require(next_kind == kind and next_url and kind in ("clarity", "beacon", "gateway"),
+                "script_redirect_target")
+        target = next_url
+    mime = headers.get("content-type", "").partition(";")[0].strip().lower()
+    require(mime in ("text/javascript", "application/javascript", "application/x-javascript")
+            and 0 < len(body) <= 4_194_304, "script_response")
+    safe = {k: headers[k] for k in ("access-control-allow-origin", "cross-origin-resource-policy")
+            if k in headers}
+    await route.fulfill(status=200, content_type=mime, headers=safe, body=body)
+    return kind, len(visited) - 1
 
 
 async def sample(browser, profile, path, expected, sha):
@@ -140,26 +264,28 @@ async def sample(browser, profile, path, expected, sha):
         req = route.request
         u = urlsplit(req.url)
         same = u.scheme == "https" and u.netloc == "happyfacesla.com"
-        script = req.method == "GET" and req.resource_type == "script"
-        allowed_script = u.scheme == "https" and u.netloc in (
-            BEACON,"www.googletagmanager.com","www.clarity.ms","scripts.clarity.ms")
-        rum = (same and u.path.startswith("/cdn-cgi/rum")) or (
-            u.scheme == "https" and u.netloc == "cloudflareinsights.com" and u.path.startswith("/cdn-cgi/rum"))
+        if req.resource_type == "script":
+            try:
+                kind, _ = await serve_script(route)
+            except Stop:
+                row["errors"] += 1
+                return await route.abort()
+            if kind == "beacon":
+                row["beacon_script"] = True
+            return
+        rum = is_rum(req.url)
         if rum and req.method == "POST":
             row["beacon_attempt"] = True
         # Do not relay diagnostics or telemetry. No production API submissions.
-        if not rum and req.method=="GET" and (
-                (same and (req.url == url or (req.resource_type in ("image","font","stylesheet","script")
-                  and not u.path.startswith("/api/")) or u.path == "/api/google-reviews"))
-                or (script and allowed_script)):
+        if same and not rum and req.method=="GET" and not u.query and (
+                req.url == url or (req.resource_type in ("image","font","stylesheet")
+                  and not u.path.startswith(("/api/", "/cdn-cgi/"))) or u.path == "/api/google-reviews"):
             res = await route.fetch(max_redirects=0, timeout=12000)
             if 300 <= res.status < 400:
                 row["errors"] += 1
                 return await route.abort()
-            if u.netloc == BEACON and u.path.startswith("/beacon.min.js") and res.status == 200:
-                row["beacon_script"] = True
             return await route.fulfill(response=res)
-        if req.is_navigation_request() or script:
+        if req.is_navigation_request():
             row["errors"] += 1
             return await route.abort()
         return await route.fulfill(status=204,headers={
@@ -181,7 +307,7 @@ async def sample(browser, profile, path, expected, sha):
         response = await page.goto(url, wait_until="load", timeout=25000)
         row.update(status=response.status, headers=matches(response.headers,expected,sha))
         await page.wait_for_timeout(2200)
-        row["executed"] = await executed_pins(session,url)
+        row["executed"], row["beacon_executed"] = await execution_evidence(session,url)
         row["forms_safe"] = await page.evaluate("""()=>[...document.forms].every(f=>
               f.method==='post' && f.hasAttribute('action') && new URL(f.action).origin===location.origin)""")
         row["violations"] = await page.evaluate("window.auditEvents.length")
@@ -227,16 +353,16 @@ async def baseline_http(api):
     return False
 
 
-async def run_live(stage):
+async def run_live(stage, *, settings=None):
     from pages_rollback import PagesRollback
     from playwright.async_api import async_playwright
-    guard = PagesRollback.from_env()
+    # The guard retains the bearer privately. Never pass it to Git or browser children.
+    guard = PagesRollback.from_env(settings)
     sha = guard.candidate_sha
     routes, expected = contract()
     require((OBSERVE in expected) == (stage=="report-only"), "stage")
     require(subprocess.check_output(["git","rev-parse","HEAD"], cwd=ROOT, text=True).strip() == sha
             and expected.get("x-hfla-revision") == sha, "revision")
-    guard.preflight()
     async with async_playwright() as pw:
         # Do not pass deployment credentials to a browser subprocess.
         browser = await pw.chromium.launch(channel="msedge", env={k:v for k,v in os.environ.items()
@@ -258,7 +384,9 @@ if __name__ == "__main__":
     parser.add_argument("--watch-production",required=True,choices=("report-only","enforce"))
     args = parser.parse_args()
     try:
-        outcome = asyncio.run(run_live(args.watch_production))
+        settings = dict(os.environ)
+        os.environ.pop("CLOUDFLARE_API_TOKEN", None)
+        outcome = asyncio.run(run_live(args.watch_production, settings=settings))
         print(json.dumps(outcome))
         raise SystemExit(0 if outcome["passed"] else 1)
     except Exception as exc:
