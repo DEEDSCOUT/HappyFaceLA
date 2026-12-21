@@ -231,6 +231,12 @@ async def serve_script(route, *, get=_script_get):
         require(status in (301, 302, 303, 307, 308) and location
                 and not re.search(r"[\s\\#]|(?:^|/)\.\.?(?:/|$)", location)
                 and "%" not in location.partition("?")[0], "script_redirect")
+        # The static, cookie-free loader can return a same-path FPS flag
+        # before the tag-host redirect. Never accept it from a browser URL.
+        if (status == 302 and target == LIVE + "/z2lt/"
+                and re.fullmatch(r"/z2lt/\?fps=[A-Za-z0-9_-]{1,3}", location)):
+            target = LIVE + location
+            continue
         if "?" in location:
             # The public gateway sometimes redirects the loader to the canonical
             # tag host. Rebuild a GET from the validated tag ID only.

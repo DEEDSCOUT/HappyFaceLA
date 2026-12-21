@@ -162,6 +162,25 @@ class IsolatedScripts(unittest.IsolatedAsyncioTestCase):
                 await watch.serve_script(self.route(public), get=get)
             get.assert_called_once_with(public)
 
+    async def test_same_path_gateway_redirect_before_static_script(self):
+        public = watch.LIVE + "/z2lt/"
+        dest = "https://www.googletagmanager.com/gtag/js?id=G-TEST"
+        hop = "/z2lt/?fps=1"
+        get = Mock(side_effect=[(302, {"location":hop}, b""),
+                                (302, {"location":dest + "&fps=1"}, b""), self.good])
+        self.assertEqual(await watch.serve_script(self.route(public), get=get), ("gateway", 2))
+        self.assertEqual([arg.args for arg in get.call_args_list],
+                         [(public,), (watch.LIVE + hop,), (dest,)])
+        for bad in (hop+"&extra=1",hop+"234",hop+"#a",hop.replace("fps","other"),"//invalid.test"+hop):
+            get = Mock(return_value=(302, {"location":bad}, b""))
+            with self.assertRaises(watch.Stop):
+                await watch.serve_script(self.route(public), get=get)
+            get.assert_called_once_with(public)
+        get = Mock()
+        with self.assertRaises(watch.Stop):
+            await watch.serve_script(self.route(public + "?fps=1"), get=get)
+        get.assert_not_called()
+
     async def test_unknown_opaque_resource_never_sent(self):
         get = Mock()
         with self.assertRaises(watch.Stop):
