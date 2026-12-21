@@ -97,6 +97,12 @@ async def exercise(browser, policy, path, profile, case):
             await section.wait_for(state="visible")
             for image in await photos.all():
                 await image.scroll_into_view_if_needed()
+                # Headless Chromium can reach decode() before a lazy request starts.
+                await page.wait_for_function(
+                    "img => img.complete && img.naturalWidth === 32",
+                    arg=await image.element_handle(),
+                    timeout=5000,
+                )
                 await image.evaluate("img => img.decode()")
             assert await photos.count() == expected
             assert sorted(seen) == sorted([feed, *IMAGES[:expected]])
