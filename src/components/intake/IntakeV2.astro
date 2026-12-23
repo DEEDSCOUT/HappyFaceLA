@@ -105,21 +105,18 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
           <label><input name="countMode" type="radio" value="unsure" />Not sure yet</label>
         </fieldset>
         <label data-count>Number of children<input name="children" type="number" min="1" step="1" inputmode="numeric" /></label>
-        <div data-mix>
-          <label>Will each child receive all selected services?
-            <select name="allServices">
-              <option value="">Choose an answer</option>
-              <option value="yes">Yes, each child gets all services</option>
-              <option value="no">No, children choose different activities</option>
-              <option value="unsure">Not sure yet</option>
-            </select>
-          </label>
-          <label>How would you like the activities arranged?
-            <select name="staffingModel">
-              <option value="multi_skill">Artists who offer the full combination</option>
-              <option value="dedicated_stations">Separate stations for each activity</option>
-            </select>
-          </label>
+        <div data-mix hidden>
+          <fieldset>
+            <legend>Will each child receive all selected services?</legend>
+            <label class="iv-card"><input type="radio" name="allServices" value="yes" /><span>Yes, each child gets all services</span></label>
+            <label class="iv-card"><input type="radio" name="allServices" value="no" /><span>No, children choose different activities</span></label>
+            <label class="iv-card"><input type="radio" name="allServices" value="unsure" /><span>Not sure yet</span></label>
+          </fieldset>
+          <fieldset data-staffing hidden>
+            <legend>How would you like the activities arranged?</legend>
+            <label class="iv-card"><input type="radio" name="staffingModel" value="multi_skill" checked /><span>Artists who offer the full combination</span></label>
+            <label class="iv-card"><input type="radio" name="staffingModel" value="dedicated_stations" /><span>Separate stations for each activity</span></label>
+          </fieldset>
         </div>
         <p class="iv-help">Count only children who want to participate. If you’re unsure, we can plan the group size together.</p>
       </section>

@@ -9,7 +9,35 @@ offline=Path(sys.argv[1]).resolve().as_uri() if len(sys.argv)>1 else None
 date_str=(date.today()+timedelta(days=65)).isoformat()
 clock="""window.cls=0;window.csp=0;addEventListener('securitypolicyviolation',()=>window.csp++);
 if(PerformanceObserver.supportedEntryTypes?.includes("layout-shift"))new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput)window.cls+=e.value}).observe({type:'layout-shift',buffered:true})"""
-def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='17:00',reload=False,unsure=False,local=None):
+def check_mix(form,answer,staffing='multi_skill'):
+ # The native fallback must submit a single answer for each question.
+ assert form.evaluate("""form => {
+  const data = new FormData(form);
+  return [data.getAll('allServices'), data.getAll('staffingModel')];
+ }""") == [[answer],[staffing]]
+
+def choose_mix(form,answer,staffing='multi_skill'):
+ def group(name,values):
+  radios=form.locator(f'[type="radio"][name="{name}"]')
+  assert radios.evaluate_all('(els)=>els.map(el=>el.value)')==values
+  assert radios.evaluate_all("""els=>els.every((el,i)=>{
+   const card=el.closest('label'),text=card.querySelector('span'),box=card.getBoundingClientRect();
+   return !!el.closest('fieldset').querySelector('legend') && box.height>=44 &&
+    text.scrollWidth<=text.clientWidth+1 && text.scrollHeight<=text.clientHeight+1 &&
+    (!i || box.top>=els[i-1].closest('label').getBoundingClientRect().bottom-1);
+  })""")
+ group('allServices',['yes','no','unsure'])
+ assert not form.locator('[name=allServices]:checked').count()
+ assert form.locator('[data-staffing]').is_hidden()
+ form.locator(f'[name=allServices][value="{answer}"]').check()
+ if answer=='yes':
+  group('staffingModel',['multi_skill','dedicated_stations'])
+  assert form.locator('[name=staffingModel][value=multi_skill]').is_checked()
+  form.locator(f'[name=staffingModel][value="{staffing}"]').check()
+ else:assert form.locator('[data-staffing]').is_hidden()
+ check_mix(form,answer,staffing)
+
+def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='17:00',reload=False,unsure=False,local=None,stations=False):
  errors=[]
  c=browser.new_context(viewport={'width':390 if mobile else 1360,'height':844 if mobile else 920},is_mobile=mobile,has_touch=mobile,service_workers='block')
  c.set_default_timeout(4400)
@@ -67,7 +95,12 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
  if run=='approx':choose('countMode','approximate')
  if n:ctrl('children').fill(str(n))
  else:choose('countMode','unsure')
- if ctrl('allServices').is_visible():ctrl('allServices').select_option('unsure' if unsure else 'yes')
+ if f.locator('[data-mix]').is_visible():
+  if run=='two':
+   go();phase(3)
+   assert f.locator('[data-error]').inner_text()
+  choose_mix(f,'unsure' if unsure else 'yes','dedicated_stations' if stations else 'multi_skill')
+ else:check_mix(f,'yes')
  go();phase(4)
  def expect():
   txt=f.locator('[data-options]').inner_text()
@@ -75,24 +108,32 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
   if expected is None:assert ctrl('coverageChoice').count()==1 and ctrl('coverageChoice').input_value()=='manual'
   else:
    assert str(expected)+' artist' in txt,txt[:130]
-   assert ('One artist —' in txt)==(expected>1)
+   assert ('One artist —' in txt)==(expected>1 and not stations)
+   if stations:assert '2 per station' in txt
    if time=='16:00':assert '90-minute' in txt and '4:30 PM' in txt
    if expected==3 and n==40:assert '5:30 PM' in txt
  expect()
  if reload:
   p.reload();f.wait_for();phase(4);expect();scores.append(safe())
   assert not f.locator('[value=balloon-twisting]').is_checked()
+  if stations:check_mix(f,'yes','dedicated_stations')
  if expected:choose('coverageChoice','recommended')
  go();phase(5)
  if reload:
   p.reload();f.wait_for();phase(5);scores.append(safe())
   assert ctrl('street').input_value()=='' and ctrl('city').input_value()==''
+  if stations:check_mix(f,'yes','dedicated_stations')
   loc()
  if run=='two':
   f.locator('[data-edit="3"]').click();ctrl('children').fill('36');go();phase(4)
   assert f.locator('[name=coverageChoice]:checked').count()==0
   choose('coverageChoice','limited');go();phase(5)
  assert not re.search(r'\$|20%|availability hold',f.inner_text(),re.I)
+ assert f.locator('[data-challenge]').evaluate("""el=>{
+  const range=document.createRange();
+  range.selectNodeContents(el);
+  return !!el.textContent && el.clientHeight<=range.getBoundingClientRect().height+10;
+ }""")
  ctrl('firstName').fill('HiddenPerson');ctrl('lastName').fill('Synthetic')
  ctrl('email').fill('local@example.test');ctrl('specialRequests').fill('SecretNote')
  ctrl('consent').check()
@@ -119,17 +160,35 @@ def quick(b):
   if path=='plan-my-party':p.locator('.v2-quick summary').click()
   f=p.locator('form[data-intake-v2][data-mounted]:not([data-planner])')
   def x(name):return f.locator('[name="'+name+'"]')
+  f.locator('[name=services][value=face-painting]').check()
+  balloons=f.locator('[name=services][value=balloon-twisting]')
+  balloons.check()
+  choose_mix(f,'yes','dedicated_stations')
   if path=='contact':
    f.locator('[value=general]').check()
    assert x('zip').is_hidden()
+   assert f.locator('[data-mix] input:enabled').count()==0
    x('specialRequests').fill('Synthetic question')
   else:
    x('eventType').select_option('birthday-party')
-   f.locator('[name=services][value=face-painting]').check()
    x('eventDate').fill(date_str);x('startTime').fill('15:00');x('endTime').fill('17:00')
    x('city').fill('TestCity');x('children').fill('40')
    assert x('coverageChoice').count()==0
    x('zip').fill('93001')
+   assert '2 per station' in f.locator('[data-options]').inner_text()
+   f.locator('[name=allServices][value=no]').check()
+   assert f.locator('[data-staffing]').is_hidden()
+   check_mix(f,'no')
+   assert x('coverageChoice').input_value()=='manual'
+   f.locator('[name=allServices][value=yes]').check()
+   check_mix(f,'yes')
+   assert not f.locator('[name=coverageChoice]:checked').count()
+   balloons.uncheck()
+   assert f.locator('[data-mix]').is_hidden()
+   check_mix(f,'yes')
+   balloons.check()
+   assert x('coverageChoice').count()==0
+   choose_mix(f,'yes')
    f.locator('[value=limited]').check()
   x('firstName').fill('Synthetic');x('lastName').fill('Fixture');x('email').fill('local@example.test')
   x('consent').check()
@@ -148,6 +207,7 @@ with sync_playwright() as pw:
  test(b,True,'large',two,257,None)
  test(b,True,'unknown',one,None,None,time=None)
  test(b,True,'mixed',two,40,None,unsure=True)
+ test(b,True,'stations',one+',glitter-tattoos',40,4,reload=True,stations=True)
  for i in range(3):test(b,True,'gallery'+str(i),gems,12,1,reload=True,full=True)
  quick(b)
  if offline:test(b,True,'offline',two,40,3,local=offline)

@@ -22,11 +22,11 @@ export function draft(form:HTMLFormElement) {
   const services=SERVICE_CHOICES.filter(k=>Array.isArray(saved?.services)?saved.services.includes(k):freshServices.includes(k));
   for(const field of form.querySelectorAll<HTMLInputElement>('input[name="services"]'))field.checked=services.some(k=>k===field.value);
   if (saved) {
-    for (const name of ['eventType','eventDate','startTime','endTime','children','allServices','staffingModel']) {
+    for (const name of ['eventType','eventDate','startTime','endTime','children']) {
       const field=form.querySelector<HTMLInputElement|HTMLSelectElement>('[name="'+name+'"]')!;
       field.value=typeof saved[name]==='string'||typeof saved[name]==='number'?String(saved[name]):'';
     }
-    for(const radio of form.querySelectorAll<HTMLInputElement>('[name=locationMode],[name=countMode]')){
+    for(const radio of form.querySelectorAll<HTMLInputElement>('[name=locationMode],[name=countMode],[name=allServices],[name=staffingModel]')){
       radio.checked=radio.value===saved[radio.name];
     }
     form.querySelector<HTMLInputElement>('[name=timeUnsure]')!.checked=saved.timeUnsure===true;

@@ -147,6 +147,11 @@ def fill_planner(page, press):
     enter("zip", "90001")
     advance()
     enter("children", "40")
+    require(form.locator("[data-mix]").is_hidden() and form.evaluate("""form => {
+        const data = new FormData(form);
+        return data.getAll('allServices').join() === 'yes' &&
+               data.getAll('staffingModel').join() === 'multi_skill';
+    }"""), "single-service")
     advance()
     option = form.locator('[name="coverageChoice"][value="recommended"]')
     option.check()
@@ -161,6 +166,8 @@ def fill_planner(page, press):
     enter("email", "fixture@example.test")
     form.locator('[name="consent"]').check()
     wait_javascript(page, "() => window.__widgetReady === true")
+    require(form.locator("[data-challenge]").evaluate(
+        "el => el.clientHeight >= (el.clientWidth < 300 ? 148 : 74)"), "widget-space")
     return form.locator("button[data-send]:visible")
 
 

@@ -40,6 +40,9 @@
 .iv2 .iv-card input{margin-top:.18rem}
 .iv2 .iv-card strong{color:#87310d;font-size:.96rem;display:block;margin-top:.5rem}
 .iv2 .iv-card small{font-size:.91rem}
+.iv2 [data-mix] fieldset{grid-template-columns:minmax(0,1fr);gap:.5rem}
+.iv2 [data-mix] .iv-card{padding:.75rem .85rem;font-size:.94rem;min-height:46px}
+.iv2 [data-mix] .iv-card span{min-width:0;white-space:normal}
 .iv-actions{margin-top:1.05rem}
 .iv2 button{cursor:pointer;min-height:46px;border-radius:.72rem;font-weight:700;padding:.6rem .9rem;color:var(--accent)}
 .iv2 button:disabled{cursor:wait;opacity:.7}
@@ -53,7 +56,8 @@
 .iv2 dt{color:var(--quiet);font-size:.85rem;min-width:4.3rem}
 .iv2 dd{flex:1;font-size:.94rem;font-weight:600}
 .iv2 dl button{font-size:.87rem;text-decoration:underline;padding:0 .35rem}
-.iv2 [data-challenge]{min-width:0;min-height:74px}
+.iv2 [data-challenge]{min-width:0}
+.iv2:not([data-demo]) [data-challenge]{min-height:74px}
 .iv2 [data-success]{padding:1.5rem;color:#105248;background:#ecfdf5;border-radius:.75rem}
 .iv2 [data-reentry]:empty{display:none}
 @container(max-width:420px){
@@ -65,4 +69,4 @@
  .iv2 dl button{grid-area:1/2/3/3}
  .iv2 input[type=time]{padding-inline:.32rem}
 }
-@container(max-width:305px){.iv2 .iv-services{grid-template-columns:1fr}.iv2 [data-challenge]{min-height:148px}}
+@container(max-width:305px){.iv2 .iv-services{grid-template-columns:1fr}.iv2:not([data-demo]) [data-challenge]{min-height:148px}}

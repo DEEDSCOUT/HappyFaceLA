@@ -8,33 +8,33 @@ const onPlanner = Astro.url.pathname.replace(/\/$/, "") === "/plan-my-party";
 
 <header class="sticky top-0 z-50 border-b border-orange-200 bg-white/95 backdrop-blur">
   <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-2 md:py-[10px]">
-    <a class="flex shrink-0 items-center" href="/" aria-label={business.name}>
+    <a class="flex min-w-0 items-center" href="/" aria-label={business.name}>
       <Image
         src={logoSrc}
         width={onPlanner ? 376 : logoSrc.width}
         alt={`${business.name} logo`}
-        class:list={["h-[52px] w-auto sm:h-14 md:h-[68px]", { "max-w-[35vw] object-contain": onPlanner }]}
+        class="h-[52px] w-auto max-w-full object-contain sm:h-14 md:h-[68px]"
         loading="eager"
         fetchpriority="high"
       />
     </a>
 
-    <nav class:list={["hidden items-center gap-4", onPlanner ? "lg:flex" : "md:flex"]}>
+    <nav class="hidden items-center gap-4 lg:flex">
       {navigation.desktop.map((item) => (
         <a class="text-sm font-medium text-slate-700 hover:text-orange-600" href={item.href}>{item.label}</a>
       ))}
     </nav>
 
     <a
-      class:list={["shrink-0 rounded-full bg-orange-500 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600", { "inline-flex min-h-11 items-center gap-1": onPlanner }]}
+      class="inline-flex min-h-11 shrink-0 flex-col items-center justify-center whitespace-nowrap rounded-full bg-orange-500 px-4 py-1 text-sm font-semibold text-white hover:bg-orange-600 sm:flex-row sm:gap-1 sm:py-2"
       href={`tel:${business.phone}`}
       data-track-event="phone_click"
     >
-      <span class:list={[{ "max-sm:hidden": onPlanner }]}>Call/Text </span>{business.displayPhone}
+      <span>Call/Text </span>{business.displayPhone}
     </a>
   </div>
 
-  <nav class:list={["mx-auto flex w-full max-w-6xl gap-3 overflow-x-auto px-4 pb-3", onPlanner ? "lg:hidden" : "md:hidden"]}>
+  <nav class="mx-auto flex w-full max-w-6xl gap-3 overflow-x-auto px-4 pb-3 lg:hidden">
     {navigation.mobile.map((item) => (
       <a class="whitespace-nowrap text-sm font-medium text-slate-700" href={item.href}>{item.label}</a>
     ))}

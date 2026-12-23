@@ -93,8 +93,14 @@ export function mountIntake(form:HTMLFormElement) {
     field('endTime').disabled=field('startTime').disabled=general||e.timeUnsure;
     q('[data-duration]').textContent=durationText(e);
     q('[data-count]').hidden=e.countMode==='unsure';
+    const staffing=several && e.allServices==='yes';
     q('[data-mix]').hidden=!several;
-    field('staffingModel').parentElement!.hidden=e.allServices!=='yes';
+    q('[data-staffing]').hidden=!staffing;
+    // Native posts need one canonical value per group even when that question is hidden.
+    if(!several)q<HTMLInputElement>('[name=allServices][value=yes]').checked=true;
+    if(!staffing||!val('staffingModel'))q<HTMLInputElement>('[name=staffingModel][value=multi_skill]').checked=true;
+    field('allServices').required=several;
+    field('staffingModel').required=staffing;
     field('phone').required=phone;
     q('[data-phone]').textContent=phone?'Phone number':'Phone number (optional)';
     field('specialRequests').required=general;
@@ -182,7 +188,9 @@ export function mountIntake(form:HTMLFormElement) {
       choice='';q('[data-options]').replaceChildren();
     }
     if(el.name==='locationMode'&&el.value==='zip_only')field('street').value='';
-    if(el.name==='services')field('allServices').value='';
+    if(el.name==='services'){
+      for(const radio of form.querySelectorAll<HTMLInputElement>('[data-mix] input'))radio.checked=radio.defaultChecked;
+    }
     if(!el.closest('[data-panel="5"]') || ['preferredContactMethod','locationMode'].includes(el.name))present();
     state?.save(step,read(),choice);
   };

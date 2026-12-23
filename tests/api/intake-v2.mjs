@@ -9,7 +9,7 @@ import { onRequest as confirm } from '../../functions/api/intake/confirm-effect.
 import { receiveConversion } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { CAPACITY_COLUMNS } from '../../src/lib/quote-request/notification-v2.ts';
 import { HIRE, LEAD_PAGES } from '../../src/lib/forms/payload.ts';
-import { gmailDraft, positions, rawAppend } from '../fixtures/v2/receiver.mjs';
+import { gmailDraft, legacyColumns, legacyRow, positions, rawAppend } from '../fixtures/v2/receiver.mjs';
 
 const migration = name => readFileSync(new URL('../../migrations/d1/' + name + '.sql', import.meta.url), 'utf8');
 const upgrade = migration('0011_intake_capacity_v2');
@@ -241,6 +241,56 @@ test('all form sources require V2 and only Contact accepts a general question', 
   assert.equal(candidate.event_zip, null);
   assert.equal(candidate.selected_capacity, null);
   assert.equal(candidate.manual_review_required, false);
+  const row = rawAppend(legacyRow(candidate), candidate).values[0];
+  assert.deepEqual(row.slice(42), ['2', 'general', ...Array(22).fill('')]);
+  const { html } = gmailDraft(candidate, 'fallback');
+  assert.ok(html.startsWith('<h2>General question</h2>') && html.includes('A question?'));
+  assert.ok(!html.includes('Recommended staffing') && !html.includes('Location / ZIP'));
+  assert.throws(() => rawAppend(row.slice(0, 42), { ...candidate, participating_children: 20 }));
+});
+
+test('receiver keeps V1 positional mappings, blank AQ–BN and an escaped fallback before and after upgrade', async t => {
+  const { post, env, deliveries, sql } = setup(t, { upgraded: false });
+  delete env.HFLA_INTAKE_V2_ENABLED;
+  const notes = '<b>Fixture</b> & "quoted"';
+  for (const [handler, fields] of [
+    [quote, { source_page: '/plan-my-party/', firstName: 'Fixture', specialRequests: notes,
+      services: ['face-painting', 'face-gems'], consentAcknowledgement: true }],
+    [lead, { source_page: '/contact/', first_name: 'Fixture', message: notes, consent_to_contact: true }],
+  ]) {
+    if (handler === lead) sql.exec(upgrade);
+    const input = { ...fields, email, quoteRequestIdempotencyKey: 'qrq_' + random() };
+    const receipt = await post(handler, input);
+    assert.ok(receipt.persisted && (await post(handler, input)).duplicate);
+    const { candidate } = deliveries.at(-1);
+    assert.equal(Object.hasOwn(candidate, 'intake_version'), false);
+    assert.equal(Object.hasOwn(candidate, 'owner_summary_html'), false);
+    const prior = legacyRow(candidate);
+    assert.equal(legacyColumns.length, 42);
+    assert.equal(legacyColumns[1], 'lead_id');
+    assert.equal(legacyColumns[41], 'event_venue_or_address');
+    assert.equal(prior[1], receipt.lead_id);
+    assert.equal(prior[1], candidate.website_lead_id);
+    assert.equal(prior[12], candidate.services_requested.join(', '));
+    assert.equal(prior[14], candidate.notes);
+    assert.ok(prior[14].includes(notes));
+    assert.equal(prior[24], prior[14]);
+    assert.equal(prior[36], candidate.manual_review_reasons.join(', '));
+    assert.ok(prior[37].startsWith('Lead ' + receipt.lead_id + ' | '));
+    assert.deepEqual(rawAppend(prior, candidate), {
+      valueInputOption: 'RAW', values: [[...prior, ...Array(24).fill('')]],
+    });
+    const { html, replyTo } = gmailDraft(candidate, 'fallback');
+    assert.equal(replyTo, email);
+    assert.ok(html.startsWith('<h2>Website inquiry</h2>') && html.includes(receipt.lead_id));
+    assert.ok(html.includes('&lt;b&gt;Fixture&lt;/b&gt; &amp; &quot;quoted&quot;') && !html.includes('<b>'));
+    assert.ok(!html.includes('Recommended staffing'));
+    for (const changes of [{ intake_version: '3' }, { inquiry_type: 'quote' }, { owner_summary_html: '<b>unsafe</b>' }]) {
+      assert.throws(() => rawAppend(prior, { ...candidate, ...changes }));
+      assert.throws(() => gmailDraft({ ...candidate, ...changes }, 'fallback'));
+    }
+  }
+  assert.equal(deliveries.length, 2);
 });
 
 test('escaped owner summary and complete RAW AQ–BN extension preserve the original 42 columns and leading zero', async t => {
@@ -253,7 +303,8 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   };
   const result = await post(lead, body);
   const { candidate } = deliveries[0];
-  const prior = Array.from({ length: 42 }, (_, i) => i === 1 ? result.lead_id : 'original-' + i);
+  const prior = legacyRow(candidate);
+  assert.equal(prior[1], result.lead_id);
   const append = rawAppend(prior, candidate);
   assert.deepEqual(CAPACITY_COLUMNS, Object.values(positions));
   assert.equal(new Set(CAPACITY_COLUMNS).size, 24);
@@ -271,6 +322,10 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   assert.deepEqual(candidate.gallery_slugs, ['festival-stars']);
   const draft = gmailDraft(candidate, 'fallback');
   assert.equal(draft.replyTo, email);
+  assert.equal(draft.html, candidate.owner_summary_html);
+  assert.deepEqual([...draft.html.matchAll(/<th scope="row">([^<]+)<\/th>/g)].slice(0, 6).map(match => match[1]),
+    ['Customer selection', 'Requested window', 'Recommended staffing', 'One-artist limited option',
+      'Flexible-time alternative', 'Location / ZIP']);
   assert.equal(gmailDraft({ ...candidate, email: email + '\r\nBcc: invalid' }, 'fallback').replyTo, 'fallback');
   assert.ok(draft.html.includes('One &amp; Two') && draft.html.includes('&lt;b&gt; &amp; &quot;quoted&quot; &#39;notes&#39;&lt;/b&gt;'));
   assert.ok(!draft.html.includes('<b>') && !draft.html.includes('$'));
@@ -282,6 +337,38 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   }
   assert.throws(() => rawAppend(prior.slice(1), candidate));
   assert.throws(() => rawAppend(prior, { ...candidate, website_lead_id: random() }));
+});
+
+test('receiver rejects ambiguous versions, malformed rows, invalid summaries and unsafe Reply-To values', async t => {
+  const { post, deliveries } = setup(t);
+  assert.ok((await post(quote, base('/plan-my-party/'))).persisted);
+  const { candidate } = deliveries[0];
+  const prior = legacyRow(candidate);
+  for (const key of Object.values(positions)) {
+    const partial = { ...candidate };
+    delete partial[key];
+    assert.throws(() => rawAppend(prior, partial));
+    assert.throws(() => gmailDraft(partial, 'fallback'));
+  }
+  for (const changes of [{ intake_version: '3' }, { intake_version: 2 }, { intake_version: null },
+    { lead_id: 'other' }, { website_lead_id: null }, { event_zip: 12345 }, { event_zip: '1234' },
+    { time_unsure: 'false' }, { selected_capacity: {} }, { recommended_artists: NaN }, { inquiry_type: 'unknown' }]) {
+    assert.throws(() => rawAppend(prior, { ...candidate, ...changes }));
+    assert.throws(() => gmailDraft({ ...candidate, ...changes }, 'fallback'));
+  }
+  const sparse = prior.slice();
+  delete sparse[3];
+  for (const row of [null, sparse, [...prior, ''], [{}, ...prior.slice(1)]]) assert.throws(() => rawAppend(row, candidate));
+  for (const owner_summary_html of [null, '', '<b>unsafe</b>',
+    candidate.owner_summary_html.replace('<td>', '<td><img src=x>')]) {
+    assert.throws(() => gmailDraft({ ...candidate, owner_summary_html }, 'fallback'));
+  }
+  assert.throws(() => gmailDraft(candidate, 'invalid\r\nheader'));
+  for (const invalid of [null, '', 'invalid', email + '\n', email + '\r\nBcc: unsafe', "apostrophe'" + email]) {
+    assert.equal(gmailDraft({ ...candidate, email: invalid }, 'fallback').replyTo, 'fallback');
+  }
+  const tagged = 'fixture%+~' + email;
+  assert.equal(gmailDraft({ ...candidate, email: tagged }, 'fallback').replyTo, tagged);
 });
 
 test('recommended, limited and flexible preserve the requested window separately from chosen service and booking minutes', async t => {
