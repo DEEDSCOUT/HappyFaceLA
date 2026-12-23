@@ -1,5 +1,6 @@
 import { parseEventV2, projectEventV2, validateSelection } from './event-v2.ts';
 import { verifyV2Challenge } from './challenge-v2.ts';
+import { formChanged, V2_ONLY } from './form-version.ts';
 import { isNativeRequest } from './native-post.ts';
 import { HIRE, LEAD_PAGES } from './payload.ts';
 import { buildCanonicalLead, type CanonicalPlanMyPartyLead, type LeadEndpoint } from '../quote-request/canonical-lead.ts';
@@ -141,13 +142,20 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
 export async function intakeV2(
   request: Request, env: IntakeEnv, input: Record<string, unknown>, context: VerifiedContext,
 ): Promise<CanonicalPlanMyPartyLead | Response | null> {
-  if (env.HFLA_INTAKE_V2_ENABLED !== 'true') {
-    return input.intakeVersion === undefined && input.inquiryType === undefined ? null : intakeFailure(400);
+  const unversioned = input.intakeVersion === undefined && input.inquiryType === undefined;
+  if (unversioned && V2_ONLY.some(key => key in input)) return intakeFailure(400);
+  const enabled = env.HFLA_INTAKE_V2_ENABLED;
+  if (enabled !== undefined && enabled !== 'false' && enabled !== 'true') return intakeFailure(503);
+  if (enabled !== 'true') {
+    if (unversioned) return null;
+    return input.intakeVersion === '2' && (input.inquiryType === 'quote' || input.inquiryType === 'general')
+      ? formChanged() : intakeFailure(400);
   }
   const site = request.headers.get('sec-fetch-site');
   if (request.headers.get('origin') !== new URL(request.url).origin || (site && site !== 'same-origin')) {
     return intakeFailure(403);
   }
+  if (unversioned) return formChanged();
   let canonical;
   try {
     canonical = buildReceipt(input, context, isNativeRequest(request));

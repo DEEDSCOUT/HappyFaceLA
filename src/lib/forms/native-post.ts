@@ -1,5 +1,6 @@
 import { directFields, hireFields, HIRE, LEAD_PAGES, PACKAGES, SOCCER } from "./payload.ts";
 import { validReceipt } from "./receipt.ts";
+import { isFormChange, V2_ONLY } from './form-version.ts';
 
 const MAX_BYTES = 64 * 1024;
 const nativeRequests = new WeakSet<Request>();
@@ -28,17 +29,21 @@ function nativeV2(data: URLSearchParams): Record<string, unknown> | null {
 }
 
 // Static messages only. Never echo inputs, downstream errors or a reference in HTML or a redirect.
-function notice(status: number) {
+function notice(status: number, freshPath?: string) {
   const accepted = status === 200;
-  const title = accepted ? "Request received" : "We could not confirm your request";
-  const detail = accepted
+  const title = freshPath ? "This form has changed" : accepted ? "Request received" : "We could not confirm your request";
+  const detail = freshPath
+    ? "This attempt was not sent. Open the current form in a new tab. Use Back here to review your previous answers."
+    : accepted
     ? "Thank you. We will follow up about availability. Your event still needs confirmation."
     : "Go back and check your details. If you are unsure whether your request arrived, please contact us before trying again.";
   return new Response(
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<title>' + title + ' | Happy Faces LA</title></head><body><main>' +
-    '<h1>' + title + '</h1><p>' + detail + '</p><a href="/contact/">Contact Happy Faces LA</a>' +
+    '<h1>' + title + '</h1><p>' + detail + '</p>' +
+    (freshPath ? '<a target="_blank" rel="noopener noreferrer" href="' + freshPath + '">Open current form</a>'
+      : '<a href="/contact/">Contact Happy Faces LA</a>') +
     '</main></body></html>',
     { status, headers: {
       "Content-Type": "text/html; charset=utf-8",
@@ -120,6 +125,7 @@ export async function wrapNative(
   }
   if (!data) return notice(413);
   const versioned = data.has('intakeVersion') || data.has('inquiryType');
+  if (!versioned && V2_ONLY.some(key => data.has(key))) return notice(400);
   if (data.get("honeypot")?.trim() || (!versioned && !validFields(data, url.pathname))) return notice(400);
 
   // Native submissions have no client-generated key. The server uses its normalized fallback.
@@ -135,6 +141,10 @@ export async function wrapNative(
     const adapted = new Request(url, { method: "POST", headers, body: JSON.stringify(payload) });
     nativeRequests.add(adapted);
     const response = await handler(adapted);
+    if (isFormChange(response)) {
+      const page = data.get('source_page') || '';
+      return notice(400, page === HIRE || LEAD_PAGES.has(page) ? page : '/contact/');
+    }
     if (response.status !== 200 || response.redirected) return notice(response.status >= 400 ? response.status : 502);
     return notice(validReceipt(await response.json()) ? 200 : 502);
   } catch {

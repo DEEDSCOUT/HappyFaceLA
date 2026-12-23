@@ -236,7 +236,8 @@ export function mountIntake(form:HTMLFormElement) {
       if(!general)try{
         Object.assign(payload,window.hflaMeasure?.landingPaths?.(),{wave4:window.hflaMeasure?.snapshot()});
       }catch{/* An unavailable measurement layer must not block intake. */}
-      const {response}=await submitOutcomeMeasurementBrowserRoute({routeId:route,basePayload:payload,fetchImpl:submitWithTimeout});
+      const { response, versionChanged } = await submitOutcomeMeasurementBrowserRoute({routeId:route,basePayload:payload,fetchImpl:submitWithTimeout});
+      if (versionChanged) return;
       const result=await response.json().catch(()=>null);
       if(response.status===200&&!response.redirected&&validReceipt(result)) {
         done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.');

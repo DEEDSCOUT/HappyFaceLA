@@ -423,11 +423,12 @@ const faqs = [
 
         try {
           const payload = hireFields(new FormData(form));
-          const { response } = await submitOutcomeMeasurementBrowserRoute({
+          const { response, versionChanged } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "HIRE_FACE_PAINTER",
             basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload), wave4: window.hflaMeasure?.snapshot() },
             fetchImpl: submitWithTimeout,
           });
+          if (versionChanged) return;
           const result = await response.json().catch(() => ({ ok: false }));
           if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
           attempt.complete();

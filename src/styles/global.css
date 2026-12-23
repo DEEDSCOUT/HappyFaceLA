@@ -4,6 +4,39 @@
     color-scheme: light;
 }
 
+dialog[data-form-version-changed] {
+    margin: auto;
+    width: min(25rem, 92vw);
+    max-height: 90dvh;
+    overflow: auto;
+    border-radius: 1rem;
+    padding: 1.5rem;
+    background: white;
+    color: #12264a;
+}
+dialog[data-form-version-changed]::backdrop { background: rgb(10 26 53 / 60%); }
+dialog[data-form-version-changed][role="alert"] {
+    display: block;
+    position: fixed;
+    inset: 0;
+    height: fit-content;
+    z-index: 10000;
+    box-shadow: 0 0 0 100vmax rgb(10 26 53 / 60%);
+}
+dialog[data-form-version-changed] h2 { font-size: 1.35rem; font-weight: bold; }
+dialog[data-form-version-changed] p { margin-block: .75rem 1.25rem; }
+dialog[data-form-version-changed] :is(a,button) {
+    display: block;
+    width: 100%;
+    padding: .8rem;
+    border-radius: .65rem;
+    font-weight: bold;
+    text-align: center;
+    cursor: pointer;
+}
+dialog[data-form-version-changed] a { background: #153962; color: white; }
+dialog[data-form-version-changed] button { margin-top: .4rem; text-decoration: underline; }
+
 html,
 body {
     margin: 0;
