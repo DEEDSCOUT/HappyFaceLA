@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { Miniflare, Response as LocalResponse } from 'miniflare';
 import { origin, site } from './wave4-browser-fixture.mjs';
 import { syntheticGrant } from './wave4-server-fixtures.mjs';
+import { seedIntakeSchema, verifySchema0010 } from './api/fixture-intake-schema.mjs';
 import { createDb } from '../scripts/phase2a-db.mjs';
 import { onRequest as lead } from '../functions/api/lead.ts';
 import { queueOfflineConversionOutboxEvent } from '../src/lib/quote-request/offline-conversion-outbox.ts';
@@ -282,7 +283,7 @@ test('Wave 7 faults cross the real browser and workerd receiver and survive a co
     assert.equal(options.method, 'POST');
     assert.equal(options.mode, 'same-origin');
     assert.equal(options.credentials, 'omit');
-    assert.equal(options.referrerPolicy, 'no-referrer');
+    assert.equal(options.referrerPolicy, 'strict-origin');
     assert.equal(options.redirect, 'error');
     assert.equal(options.cache, 'no-store');
     const body = JSON.parse(options.body);
@@ -391,21 +392,8 @@ test('local D1 retains the 0008 projection and confirmed evidence through 0009, 
     assert.equal(await db.prepare("SELECT COUNT(*) n FROM quote_requests WHERE idempotency_key NOT GLOB 'qrq_*'").first('n'), 0);
     assert.equal(await db.prepare("SELECT COUNT(*) n FROM website_intake WHERE NOT json_valid(canonical_payload_json)").first('n'), 0);
   };
-  if (process.env.C4_READ_SCHEMA === '1') {
-    const { seedCopies } = await import('../phase-c/schema-rehearsal.mjs');
-    await seedCopies(db, sidecar);
-  } else {
-    await migrate(db, '../migrations/d1/0001_d1_availability_source.sql');
-    // 0002–0004 are absent from this repository. Build a synthetic pre-0005
-    // predecessor from 0007's compatibility DDL and the known legacy key check.
-    await migrate(db, intake, sql => sql.split(/,\r?\n    landing_page TEXT/)[0]
-      .replace('idempotency_key TEXT NOT NULL UNIQUE', "$& CHECK (idempotency_key GLOB 'qrq_*')") + '\n);');
-    await migrate(db, '../migrations/d1/0005_closed_loop_ads_attribution_outbox.sql');
-    await migrate(sidecar, '../migrations/d1/0006_outcome_measurement_sidecar.sql');
-    await migrate(db, intake);
-    await migrate(db, projection);
-  }
-  const original = await originalSchema();
+  await seedIntakeSchema({ db, sidecar, migrate, intake, projection });
+  const predecessor = await originalSchema();
   const old = payload();
   const first = await post(quote, old);
   await post(lead, payload());
@@ -439,8 +427,10 @@ test('local D1 retains the 0008 projection and confirmed evidence through 0009, 
   assert.match(before[3][0].idempotency_key, /^qrq_request_/);
   const schema = () => db.prepare("SELECT name,sql FROM sqlite_schema WHERE name LIKE 'web_conversion_%' ORDER BY name").all();
   await migrate(db, migration);
-  const { test0010 } = await import('../phase-c/schema-rehearsal.mjs');
-  await test0010(db, state, before);
+  assert.deepEqual(await originalSchema(), predecessor);
+  await verifySchema0010({ db, sidecar, migrate, state, before });
+  // Preserve the entire verified successor schema through the 0009 rollback and retry.
+  const original = await originalSchema();
   const forward = (await schema()).results;
   assert.equal(forward.length, 5);
   assert.equal(await db.prepare('SELECT count(*) n FROM web_conversion_eligible_receipts_v1').first('n'), 0);

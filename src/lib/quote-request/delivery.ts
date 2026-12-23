@@ -1,5 +1,7 @@
 import { intakeFailure, persistIntake, type IntakeEnv } from './intake.ts';
-import { calculateCapacity, resolveKidsCount } from '../booking/capacity-engine.ts';
+import {
+  calculateCapacity, isServiceWindow, resolveKidsCount, supportsPaintingCapacity,
+} from '../booking/capacity-engine.ts';
 import { assessEligibility } from '../booking/eligibility.ts';
 import {
   buildCanonicalLead,
@@ -49,6 +51,7 @@ type SanitizedQuoteRequest = {
   kidsCountActual: number | null;
   designStyle: string;
   selectedDurationMinutes: number | null;
+  overEightHours: boolean;
   recommendedDurationMinutes: number | null;
   branch: string;
   quoteOutcome: string | null;
@@ -281,8 +284,8 @@ function normalizeWholeNumber(value: unknown): number | null {
 
 function normalizeDuration(value: unknown): number | null {
   const duration = normalizeWholeNumber(value);
-  if (duration === null) return null;
-  return duration > 0 && duration <= 480 ? duration : null;
+  // Retain a legacy hourly request for manual review without offering it as a package.
+  return duration === 60 || isServiceWindow(duration) ? duration : null;
 }
 
 function normalizeDate(value: unknown): string | null {
@@ -464,6 +467,21 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
     return { ok: false, message: 'Please confirm we may contact you about this request.' };
   }
 
+  // Legacy clients sent "custom" alongside an unrelated numeric suggestion.
+  // An explicitly unanswered window must never inherit that suggestion.
+  const choice = body.durationChoice;
+  const selected = body.selectedDurationMinutes;
+  const selectedDurationMinutes = normalizeDuration(selected);
+  if ((choice != null && choice !== 'over-8' && choice !== 'undecided') ||
+      (choice != null && selected != null) ||
+      (selected != null && selected !== 'custom' && selectedDurationMinutes === null)) {
+    return { ok: false, message: 'Please choose a service window or request help choosing one.' };
+  }
+  const suggestion = normalizeDuration(body.recommendedDurationMinutes);
+  const recommendedDurationMinutes = isServiceWindow(selectedDurationMinutes) && selectedDurationMinutes <= 240 &&
+    resolveKidsCount(kidsCountBucket, kidsCountActual) !== null && supportsPaintingCapacity(services) &&
+    isServiceWindow(suggestion) ? suggestion : null;
+
   return {
     ok: true,
     value: {
@@ -472,8 +490,9 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
       kidsCountBucket,
       kidsCountActual,
       designStyle,
-      selectedDurationMinutes: normalizeDuration(body.selectedDurationMinutes),
-      recommendedDurationMinutes: normalizeDuration(body.recommendedDurationMinutes),
+      selectedDurationMinutes,
+      recommendedDurationMinutes,
+      overEightHours: choice === 'over-8',
       branch: normalizeString(body.branch, 40) || 'custom-quote',
       quoteOutcome: normalizeNullableString(body.quoteOutcome, 80),
       eventDate,
@@ -512,24 +531,23 @@ function getTravelBand(travelMiles: number | null): string {
 }
 
 function buildCanonical(body: SanitizedQuoteRequest, leadId: string, now: string): CanonicalPlanMyPartyLead {
-  const durationMinutes = body.selectedDurationMinutes ?? body.recommendedDurationMinutes;
+  const durationMinutes = body.selectedDurationMinutes;
   const travelMiles = body.travelMiles;
   let requiredArtistCount: number | null = null;
-  let serviceWindowMinutes: number | null = null;
-  let quoteClassification = body.quoteOutcome ?? null;
+  const serviceWindowMinutes = durationMinutes;
+  const kidsCount = resolveKidsCount(body.kidsCountBucket, body.kidsCountActual);
+  let quoteClassification = 'custom-quote-required';
   let eventTotalCents: number | null = null;
   let retainerCents: number | null = null;
   let pricingModel: string | null = null;
 
-  if (durationMinutes !== null) {
-    const kidsCount = resolveKidsCount(body.kidsCountBucket, body.kidsCountActual);
+  if (isServiceWindow(durationMinutes) && kidsCount !== null && supportsPaintingCapacity(body.services)) {
     const capacity = calculateCapacity({
       kidsCount,
       designStyle: body.designStyle,
       bookedDurationMinutes: durationMinutes,
     });
     requiredArtistCount = capacity.requiredArtistCount;
-    serviceWindowMinutes = capacity.serviceWindowMinutes;
     const eligibility = assessEligibility({
       eventType: body.eventType,
       services: body.services,
@@ -539,10 +557,11 @@ function buildCanonical(body: SanitizedQuoteRequest, leadId: string, now: string
       travelMiles: travelMiles ?? 0,
       capacityResult: capacity,
     });
-    if (!quoteClassification) {
-      quoteClassification = eligibility.status === 'instant-book' ? 'instant-quote-eligible' : 'custom-quote-required';
+    if (eligibility.status === 'instant-book') {
+      quoteClassification = body.quoteOutcome ?? 'instant-quote-eligible';
     }
-    if (eligibility.pricing) {
+    if (eligibility.pricing && quoteClassification !== 'custom-quote-required' &&
+        quoteClassification !== 'manual-approval-required') {
       eventTotalCents = eligibility.pricing.eventTotalCents;
       retainerCents = eligibility.pricing.retainerCents;
       pricingModel = eligibility.pricing.pricingModel;
@@ -580,6 +599,7 @@ function buildCanonical(body: SanitizedQuoteRequest, leadId: string, now: string
     designStyle: body.designStyle,
     selectedDurationMinutes: body.selectedDurationMinutes,
     recommendedDurationMinutes: body.recommendedDurationMinutes,
+    overEightHours: body.overEightHours,
     serviceWindowMinutes,
     requiredArtistCount,
     travelMiles,

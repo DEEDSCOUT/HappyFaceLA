@@ -12,13 +12,13 @@ assert.equal(process.permission?.has('net'), false, 'Run with Node network permi
 const db = createDb();
 db.sql.exec(readFileSync(new URL('../../migrations/d1/0001_d1_availability_source.sql', import.meta.url), 'utf8'));
 
-async function call(handler, body, database = db) {
+async function call(handler, body, database = db, expectedStatus = 200) {
   const path = handler === quote ? 'quote-request' : 'booking-eligibility';
   const request = new Request('https://planner.invalid/api/' + path, {
     method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
   });
   const response = await handler({ request, env: { AVAILABILITY_D1: database } });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, expectedStatus);
   return response.json();
 }
 
@@ -38,14 +38,15 @@ if (process.argv.includes('--browser')) {
   if (blocked) await seed(body, 'blocked');
   const result = await call(submitting ? quote : eligibility, body);
   if (submitting) {
-    assert.equal(body.quoteOutcome, 'unavailable-no-checkout');
+    assert.equal(body.branch, 'custom-quote');
+    assert.equal(body.quoteOutcome, 'custom-quote-required');
     assert.equal(db.sql.prepare("SELECT count(*) n FROM website_intake WHERE dispatch_state='disabled'").get().n, 1);
   }
   process.stdout.write(JSON.stringify(result));
 } else {
   const plan = {
     eventDate: '2035-06-20', startTime: '14:00', services: ['face-painting'], eventType: 'birthday-party',
-    kidsCountBucket: '19-25', durationMinutes: 120, designStyle: 'standard-party', travelMiles: 30,
+    kidsCountBucket: '19-25', kidsCountActual: 25, durationMinutes: 120, designStyle: 'standard-party', travelMiles: 30,
   };
   async function check(body, status, cents, database = db) {
     const result = await call(eligibility, body, database);
@@ -59,7 +60,37 @@ if (process.argv.includes('--browser')) {
     return result.capacityResult.requiredArtistCount;
   }
   assert.equal(await check(plan, 'unknown', 62500), 2);
-  const single = { ...plan, kidsCountBucket: '1-10', travelMiles: 0 };
+  assert.equal(await check({ ...plan, kidsCountActual: 24 }, 'unknown', 30000), 1);
+  const single = { ...plan, kidsCountBucket: '1-10', kidsCountActual: 10, travelMiles: 0 };
+  const birthday = { ...single, services: ['face-painting', 'face-gems'], durationMinutes: 90 };
+  assert.equal(await check(birthday, 'unknown', 25500), 1);
+  const uncertain = { ...birthday, kidsCountBucket: 'not-sure', kidsCountActual: null };
+  let lookedUp = false;
+  const noLookup = { prepare() { lookedUp = true; throw new Error('unexpected lookup'); } };
+  for (const request of [uncertain, { ...uncertain, durationMinutes: 330 },
+    { ...birthday, durationMinutes: 60 }, { ...plan, services: ['face-painting', 'balloon-twisting'] },
+    { ...plan, services: ['combo'] }, { ...plan, services: ['not-sure'] }]) {
+    const manual = await call(eligibility, request, noLookup);
+    assert.equal(manual.status, 'custom-review');
+    assert.equal(manual.pricing, null);
+    assert.equal(manual.capacityResult.requiredArtistCount, null);
+    assert.equal(manual.capacityResult.serviceWindowMinutes, request.durationMinutes);
+    assert.equal(manual.availability.canEstimate, false);
+    assert.equal(manual.availability.paymentAllowed, false);
+  }
+  for (const durationMinutes of [30, 61, 89, 100, 301, 490]) {
+    await call(eligibility, { ...birthday, durationMinutes }, noLookup, 400);
+  }
+  assert.equal(await check({ ...birthday, durationMinutes: 330 }, 'unknown', null, noLookup), 1);
+  const midnight = { ...birthday, startTime: '16:00', durationMinutes: 480 };
+  assert.equal(await check(midnight, 'unknown', null, noLookup), 1);
+  await call(eligibility, { ...midnight, endTime: '24:00' }, noLookup, 400);
+  assert.equal(await check({ ...single, startTime: '22:00' }, 'unknown', null, noLookup), 1);
+  assert.equal(lookedUp, false);
+  assert.equal(await check({ ...uncertain, kidsCountActual: 10 }, 'unknown', 25500), 1);
+  assert.equal(await check({ ...birthday, kidsCountActual: 12 }, 'unknown', 25500), 1);
+  assert.equal(await check({ ...birthday, kidsCountActual: 18 }, 'unknown', 25500), 1);
+  assert.equal(await check({ ...birthday, kidsCountActual: 19 }, 'unknown', 45000), 2);
   assert.equal(await check(single, 'unknown', 27500), 1);
   await check({ ...plan, eventType: 'school-event' }, 'unknown', null);
   await check({ ...plan, startTime: null }, 'unknown', null);

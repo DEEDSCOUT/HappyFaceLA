@@ -28,8 +28,10 @@ export type DesignStyle =
   | 'fast-event-menu'
   | 'not-sure';
 
-// DurationOption: minutes as number, 'custom' for custom plan, null for not yet selected
-export type DurationOption = 60 | 90 | 120 | 180 | 240 | 'custom' | null;
+// Legacy one-hour requests need review. 'long' is an incomplete selection.
+export { SHORT_WINDOWS, LONG_WINDOWS } from '../booking/capacity-engine.ts';
+export type DurationOption = 60 | import('../booking/capacity-engine.ts').ServiceWindow
+  | 'long' | 'over-8' | 'undecided' | 'custom' | null;
 
 export type WizardBranch = 'fast-quote' | 'custom-quote';
 
@@ -80,7 +82,8 @@ export interface QuoteRequestPayload {
   services: string[];
   kidsCountBucket: string;
   designStyle: string;
-  selectedDurationMinutes: number | 'custom' | null;
+  selectedDurationMinutes: number | null;
+  durationChoice?: 'over-8' | 'undecided';
   recommendedDurationMinutes: number | 'custom' | null;
   branch: WizardBranch;
   eventDate: string | null;

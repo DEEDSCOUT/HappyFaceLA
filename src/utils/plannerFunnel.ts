@@ -10,11 +10,11 @@ export function plannerFunnel(root: HTMLElement, length: 4|8) {
     planner_steps:length, planner_step:step,
     viewport_group: matchMedia('(max-width: 767px)').matches ? 'mobile' : 'desktop'
   });
-  const emit = (name:Stage) => {
+  const emit = (name:Stage, error_reason?:HflaPlannerError) => {
     if (!started || ended) return;
     const detail = context();
     try {
-      measurement()?.planner(name, detail);
+      measurement()?.planner(name, error_reason ? {...detail,error_reason} : detail);
     } catch { /* Measurement failures must never block a quote. */ }
   };
   function begin(e:Event) {
@@ -47,7 +47,7 @@ export function plannerFunnel(root: HTMLElement, length: 4|8) {
       if(!Number.isInteger(n)||n<1||n>length||n===step) return;
       step=n; emit('hfla_planner_step');
     },
-    error(n:number){if (n===step) emit('hfla_planner_error');},
+    error(n:number,reason:HflaPlannerError){if (n===step) emit('hfla_planner_error',reason);},
     complete(result:unknown) {
       const r=result as Reply;
       if (ended || r?.ok!==true || r.received!==true || r.persisted!==true || !r.leadId) return;

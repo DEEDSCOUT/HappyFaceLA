@@ -19,7 +19,7 @@ const receipt={ok:true,persisted:true,received:true,duplicate:false,conversion_e
 function browser(build=live){
   const scripts=[], captured=[], posts=[], rows=new Map(), handlers={};
   const location=new URL('/plan-my-party/',build===live ? origin : 'https://abcdfabc.hfla-staging-preview.pages.dev');
-  const dataset={...build,cpfMode:build.mode};
+  const dataset={...build,cpfMode:build.mode,pagePath:location.pathname};
   const navigator={globalPrivacyControl:false};
   let now=Date.now();
   const localStorage={getItem:key=>rows.get(key)??null,setItem:(key,value)=>rows.set(key,value),
@@ -61,14 +61,18 @@ test('pin the reviewed loader, keep commands private and leave the one-use hando
   assert(b.event());
   assert.deepEqual(commands(b.queue()),safe);
   noGrant(b.queue());
-  assert.equal(await b.finish(),false);
+  const delayed=b.finish();
+  const duplicate=b.finish();
   assert.equal(b.posts.length,0);
   assert(!b.rows.has(reserved));
   b.load();
   b.load();
   assert.deepEqual(commands(b.queue()),[...started,'event phone_click']);
   assert.equal(b.queue()[5][2].send_page_view,false);
-  assert.equal(await b.finish(),true);
+  assert.equal(b.queue()[5][2].page_location, origin+'/plan-my-party/');
+  assert.equal(await delayed,true);
+  assert.equal(await duplicate,false);
+  assert.equal(b.posts[0].referrerPolicy,'strict-origin');
   assert.equal(await b.finish(),false);
   assert.equal(b.posts.length,1);
   assert.equal(commands(b.queue()).at(-1),'event hfla_quote_submit');
@@ -181,4 +185,15 @@ test('capture retains synchronous initialization and handoff with no loader',asy
   assert(await b.finish());
   assert.equal(b.posts.length,1);
   assert.equal(commands(b.captured).at(-1),'event hfla_quote_submit');
+});
+
+test('withdrawal cancels the planner waiting on a delayed tag without consuming a permit',async()=>{
+  const b=browser();
+  b.accept();
+  const attempt=b.finish();
+  b.reject();
+  b.load();
+  assert.equal(await attempt,false);
+  assert.equal(b.posts.length,0);
+  assert(!b.rows.has(reserved));
 });

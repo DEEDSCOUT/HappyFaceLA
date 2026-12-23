@@ -181,7 +181,8 @@ export function addMinutesToTime(startTime: string, durationMinutes: number): st
   const hour = Number(hourRaw);
   const minute = Number(minuteRaw);
   const total = hour * 60 + minute + durationMinutes;
-  if (total > 24 * 60) return null;
+  // The slot model accepts same-day HH:MM only. Midnight belongs to the next day.
+  if (total >= 24 * 60) return null;
   const endHour = Math.floor(total / 60);
   const endMinute = total % 60;
   return `${String(endHour).padStart(2, '0')}:${String(endMinute).padStart(2, '0')}`;

@@ -116,12 +116,12 @@ STATE = """
 """
 
 
-def verify_queue(commands, measurement, expected):
+def verify_queue(commands, measurement, expected, path):
     require(commands[:4] == [['consent', 'default', DENIED], ['set', 'ads_data_redaction', True],
                              ['set', 'url_passthrough', False], ['consent', 'update', GRANTED]], 'grant-order')
     require(commands[4][0] == 'js' and commands[5] == ['config', measurement, dict(
         send_page_view=False, allow_google_signals=False, allow_ad_personalization_signals=False,
-        allow_enhanced_conversions=False, page_location=ORIGIN + '/', page_referrer='', page_title=''
+        allow_enhanced_conversions=False, page_location=ORIGIN + path, page_referrer='', page_title=''
     )], 'config')
     events = commands[6:]
     require(all(len(cmd) == 3 and cmd[0] == 'event' and cmd[2]['send_to'] == measurement for cmd in events),
@@ -132,7 +132,7 @@ def verify_queue(commands, measurement, expected):
     conversions = [cmd for cmd in events if cmd[1] in (EVENT, 'generate_lead', 'hire_face_painter_form_submit')
                    or {'lead_id', 'event_id', 'transaction_id'} & cmd[2].keys()]
     require(conversions == [['event', EVENT, dict(send_to=measurement, lead_id=ID, event_id=ID,
-                                                  transaction_id=ID)]] * expected, 'conversion')
+                                                  transaction_id=ID, click_evidence="google_marker")]] * expected, 'conversion')
     return events
 
 
@@ -209,7 +209,7 @@ def exercise(browser, target, files, size, mode, case):
         require(state['snapshot']['consent'] == (GRANTED if active else DENIED), 'consent')
         require(state['loaders'] == int(active) and state['disabled'] == withdrawn, 'loader-state')
         if active:
-            return verify_queue(state['commands'], target['measurement'], expected)
+            return verify_queue(state['commands'], target['measurement'], expected, urlsplit(page.url).path)
         require(state['commands'] == ([['consent', 'update', DENIED]] if withdrawn else None), 'denied-queue')
         require(state['clear'] and not state['snapshot']['first'] and not state['snapshot']['latest'], 'storage')
 

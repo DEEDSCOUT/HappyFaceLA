@@ -17,7 +17,8 @@ import {
   computeRecommendation,
   formatDurationLabel,
 } from '../recommendation-engine.ts';
-import type { WizardAnswers } from '../types.ts';
+import { LONG_WINDOWS, SHORT_WINDOWS, type WizardAnswers } from '../types.ts';
+import { validateStep } from '../validation.ts';
 
 function makeAnswers(overrides: Partial<WizardAnswers> = {}): WizardAnswers {
   return {
@@ -73,16 +74,16 @@ export function runValidation(): { passed: number; failed: number; failures: str
 
   // ── Duration matrix: 30 cells (6 kids buckets × 5 design styles) ────────
   // kids: 1-10
-  eq('1-10 × quick-cheek-arm → 60',   getRecommendedDuration('1-10', 'quick-cheek-arm'), 60);
-  eq('1-10 × standard-party → 60',    getRecommendedDuration('1-10', 'standard-party'), 60);
+  eq('1-10 × quick-cheek-arm → 90',   getRecommendedDuration('1-10', 'quick-cheek-arm'), 90);
+  eq('1-10 × standard-party → 90',    getRecommendedDuration('1-10', 'standard-party'), 90);
   eq('1-10 × full-face → 90',         getRecommendedDuration('1-10', 'full-face'), 90);
-  eq('1-10 × fast-event-menu → 60',   getRecommendedDuration('1-10', 'fast-event-menu'), 60);
-  eq('1-10 × not-sure → 60',          getRecommendedDuration('1-10', 'not-sure'), 60);
+  eq('1-10 × fast-event-menu → 90',   getRecommendedDuration('1-10', 'fast-event-menu'), 90);
+  eq('1-10 × not-sure → 90',          getRecommendedDuration('1-10', 'not-sure'), 90);
   // kids: 11-18
-  eq('11-18 × quick-cheek-arm → 60',  getRecommendedDuration('11-18', 'quick-cheek-arm'), 60);
+  eq('11-18 × quick-cheek-arm → 90',  getRecommendedDuration('11-18', 'quick-cheek-arm'), 90);
   eq('11-18 × standard-party → 90',   getRecommendedDuration('11-18', 'standard-party'), 90);
   eq('11-18 × full-face → 120',       getRecommendedDuration('11-18', 'full-face'), 120);
-  eq('11-18 × fast-event-menu → 60',  getRecommendedDuration('11-18', 'fast-event-menu'), 60);
+  eq('11-18 × fast-event-menu → 90',  getRecommendedDuration('11-18', 'fast-event-menu'), 90);
   eq('11-18 × not-sure → 90',         getRecommendedDuration('11-18', 'not-sure'), 90);
   // kids: 19-25
   eq('19-25 × quick-cheek-arm → 90',  getRecommendedDuration('19-25', 'quick-cheek-arm'), 90);
@@ -103,11 +104,11 @@ export function runValidation(): { passed: number; failed: number; failures: str
   eq("40-plus × fast-event-menu → 'custom'",  getRecommendedDuration('40-plus', 'fast-event-menu'), 'custom');
   eq("40-plus × not-sure → 'custom'",         getRecommendedDuration('40-plus', 'not-sure'), 'custom');
   // kids: not-sure
-  eq('not-sure × quick-cheek-arm → 90',  getRecommendedDuration('not-sure', 'quick-cheek-arm'), 90);
-  eq('not-sure × standard-party → 90',   getRecommendedDuration('not-sure', 'standard-party'), 90);
-  eq('not-sure × full-face → 120',       getRecommendedDuration('not-sure', 'full-face'), 120);
-  eq('not-sure × fast-event-menu → 90',  getRecommendedDuration('not-sure', 'fast-event-menu'), 90);
-  eq('not-sure × not-sure → 90',         getRecommendedDuration('not-sure', 'not-sure'), 90);
+  eq('not-sure × quick-cheek-arm → null',  getRecommendedDuration('not-sure', 'quick-cheek-arm'), null);
+  eq('not-sure × standard-party → null',   getRecommendedDuration('not-sure', 'standard-party'), null);
+  eq('not-sure × full-face → null',       getRecommendedDuration('not-sure', 'full-face'), null);
+  eq('not-sure × fast-event-menu → null',  getRecommendedDuration('not-sure', 'fast-event-menu'), null);
+  eq('not-sure × not-sure → null',         getRecommendedDuration('not-sure', 'not-sure'), null);
   // null inputs
   nil('null kidsCount → null', getRecommendedDuration(null, 'standard-party'));
   nil('null designStyle → null', getRecommendedDuration('11-18', null));
@@ -175,6 +176,73 @@ export function runValidation(): { passed: number; failed: number; failures: str
   eq('customQuoteTrigger value is large-event', cqt.customQuoteTrigger, 'large-event');
   notContains('customQuoteTrigger not in sellingCopy', cqt.sellingCopy, 'large-event');
   notContains('customQuoteTrigger not in customQuoteCopy', cqt.customQuoteCopy, 'large-event');
+
+  // Exact counts take precedence over the range, including exact-fit windows.
+  const forCount = (kidsCountActual: number) => computeRecommendation(makeAnswers({
+    services: ['face-painting', 'face-gems'],
+    kidsCountBucket: '1-10',
+    kidsCountActual,
+  })).recommendedDuration;
+  eq('standard plus gems: 10 children start at 90 minutes', forCount(10), 90);
+  eq('12 children still start at 90 minutes', forCount(12), 90);
+  eq('13 children fit in 90 minutes', forCount(13), 90);
+  eq('18 fit in 90 minutes', forCount(18), 90);
+  eq('19 move to two hours', forCount(19), 120);
+  eq('more than 40 still need review', forCount(41), 'custom');
+  eq('10 full-face designs start at 90 minutes', getRecommendedDuration('1-10', 'full-face', 10), 90);
+  eq('11 full-face designs fit the minimum', getRecommendedDuration('11-18', 'full-face', 11), 90);
+  eq('unknown exact count preserves range recommendation', getRecommendedDuration('11-18', 'standard-party'), 90);
+  eq('painting plus gems is one timing model',
+    isCustomQuotePath(makeAnswers({ services: ['face-painting', 'face-gems'] })).reason, null);
+  eq('the add-on may come first', getRecommendedDuration('11-18', 'standard-party', 12,
+    ['face-gems', 'face-painting']), 90);
+  for (const services of [['face-painting', 'balloon-twisting'], ['combo'], ['not-sure'], ['face-gems']] as const) {
+    const plan = computeRecommendation(makeAnswers({ services: [...services], kidsCountActual: 35 }));
+    eq(`${services} needs a custom quote`, plan.branch, 'custom-quote');
+    nil(`${services} receives no painting duration`, plan.recommendedDuration);
+  }
+  for (const selectedDurationOption of [60, 'long', 'custom', null] as const) {
+    const answers = makeAnswers({ selectedDurationOption });
+    const validation = validateStep(5, answers);
+    eq(`${selectedDurationOption} is not a service window`, validation.valid, false);
+    eq('focus goes to the service window', validation.firstField, 'selectedDurationOption');
+    nil('no calculated recommendation', computeRecommendation(answers).recommendedDuration);
+  }
+  for (const selectedDurationOption of [...SHORT_WINDOWS, ...LONG_WINDOWS, 'undecided', 'over-8'] as const) {
+    ok(`${selectedDurationOption} is selectable`, validateStep(5, makeAnswers({ selectedDurationOption })).valid);
+  }
+  eq('all half-hour windows from 90 through 480', [...SHORT_WINDOWS, ...LONG_WINDOWS].join(','),
+    Array.from({ length: 14 }, (_, index) => 90 + 30 * index).join(','));
+  eq('short half-hour display', formatDurationLabel(150), '2.5 hours');
+  eq('first invalid event field', validateStep(6, makeAnswers({ eventTime: '', eventCity: '' })).firstField, 'eventTime');
+  eq('first invalid contact field', validateStep(8, makeAnswers({ email: '', preferredContactMethod: null })).firstField, 'email');
+
+  const pending = computeRecommendation(makeAnswers({kidsCountBucket: 'not-sure', kidsCountActual: null}));
+  eq('unknown count uses a custom plan', pending.customQuoteTrigger, 'child-count-unknown');
+  eq('unknown count gives no duration recommendation', pending.recommendedDuration, null);
+  for (const minutes of LONG_WINDOWS) {
+    const long = computeRecommendation(makeAnswers({selectedDurationOption: minutes}));
+    eq('long window label ' + minutes, formatDurationLabel(minutes), (minutes / 60) + ' hours');
+    eq('long window review ' + minutes, long.customQuoteTrigger, 'long-window');
+    eq('long window gets no numeric default ' + minutes, long.recommendedDuration, null);
+  }
+  for (const selectedDurationOption of ['undecided', 'over-8'] as const) {
+    const deferred = computeRecommendation(makeAnswers({selectedDurationOption}));
+    eq(selectedDurationOption + ' is a custom quote', deferred.branch, 'custom-quote');
+    eq(selectedDurationOption + ' never defaults', deferred.recommendedDuration, null);
+    eq(selectedDurationOption + ' has no timing conflict', deferred.conflictWarning, null);
+  }
+  for (const change of [
+    { kidsCountBucket: '40-plus' }, { eventType: 'school-event' }, { services: ['combo'] },
+    { services: ['face-painting', 'balloon-twisting'] }, { designStyle: 'full-face', kidsCountBucket: '26-40' },
+    { selectedDurationOption: 60 }, { selectedDurationOption: 'undecided' }, { selectedDurationOption: 'over-8' },
+    { kidsCountBucket: 'not-sure' }, { services: ['not-sure'] },
+  ] satisfies Partial<WizardAnswers>[]) {
+    const plan = computeRecommendation(makeAnswers(change));
+    const reason = plan.customQuoteTrigger;
+    truthy('custom plan has review reason', reason);
+    if (reason) notContains('review reason stays internal', plan.customQuoteCopy, reason);
+  }
 
   return { passed, failed, failures };
 }

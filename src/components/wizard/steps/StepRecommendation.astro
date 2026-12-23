@@ -1,65 +1,34 @@
-<!-- Step 7: Smart Recommendation — fast-quote or custom-quote variant. Managed by WizardShell client-side script. -->
 <div class="wizard-step" data-wizard-step="7">
-
-  <!-- Fast-quote variant -->
-  <div id="rec-fast" class="hidden">
-    <div class="text-3xl mb-2" aria-hidden="true">✨</div>
-    <h2 class="text-2xl font-bold text-slate-900">Here's your Happy Party Plan!</h2>
-    <p class="mt-2 text-slate-600">Based on your answers, here's what we think will make your party amazing.</p>
-
-    <div class="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div id="rec-summary-rows" class="divide-y divide-slate-100">
-        <!-- Summary rows injected by JS: event type, services, kids, style, recommended duration, date, location -->
-      </div>
-    </div>
-
-    <!-- Personalized selling copy -->
-    <p id="rec-selling-copy" class="mt-4 text-slate-700 leading-relaxed font-medium"></p>
-
-    <!-- Conflict warning (amber) — shown only when selected < recommended -->
-    <div id="rec-conflict-warning" class="mt-4 wizard-conflict-warning hidden" role="alert"></div>
-
-    <!-- A price estimate does not confirm availability. -->
-    <div id="rec-pricing-panel" class="hidden mt-5">
-      <div class="rounded-2xl border-2 border-orange-400 bg-orange-50 p-5">
-        <p class="text-sm font-semibold text-orange-800">Estimated price — availability &amp; staffing confirmed after quote review</p>
-        <p id="rec-price-display" class="text-3xl font-bold text-slate-900 mt-0.5"></p>
-        <p id="rec-pricing-detail" class="mt-2 text-sm text-slate-700"></p>
-      </div>
-    </div>
-
-    <div id="rec-standard-notice" class="mt-5 wizard-notice">
-      No payment is due yet. We'll confirm availability and send your official quote.
-      Your date is not reserved, and your booking is not confirmed, until Happy Faces LA confirms
-      artist availability and sends confirmation.
-    </div>
-  </div>
-
-  <!-- Custom-quote variant -->
-  <div id="rec-custom" class="hidden">
-    <div class="text-3xl mb-2" aria-hidden="true">🎪</div>
-    <h2 class="text-2xl font-bold text-slate-900">This looks like a special event!</h2>
-
-    <!-- Custom copy — populated by JS -->
+  <div id="rec-custom">
+    <h2 class="text-2xl font-bold text-slate-900">Review your party plan</h2>
     <p id="rec-custom-copy" class="mt-3 text-slate-700 leading-relaxed"></p>
 
     <div class="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div id="rec-custom-summary-rows" class="divide-y divide-slate-100"></div>
     </div>
 
-    <!-- Payment boundary -->
-    <div class="mt-5 wizard-notice">
-      Our team will review your details and send a tailored plan. No payment is due at this stage.
-      Your date is not reserved, and your booking is not confirmed, until Happy Faces LA confirms
-      artist availability and sends confirmation.
+    <div class="mt-5 mb-3 wizard-notice wizard-plan-status">
+      <p id="rec-quote-notice">
+        We'll check availability and send you a custom quote. No payment is required.
+        Your date is not reserved until we confirm your booking.
+      </p>
+      <div id="rec-refresh" class="hidden">
+        <p id="rec-refresh-message" role="status" aria-live="polite"></p>
+        <button id="btn-recheck" type="button" class="hidden rounded-lg py-2 font-semibold underline">
+          Check availability again
+        </button>
+      </div>
     </div>
+
+    <button type="button" class="wizard-step7-cta rounded-xl bg-orange-500 px-6 py-3 text-sm font-semibold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2">
+      Request a custom quote
+    </button>
   </div>
 
-  <!-- Edit answers link -->
   <button
     id="btn-edit-answers"
     type="button"
-    class="mt-5 text-sm text-orange-600 underline underline-offset-2 hover:text-orange-700"
+    class="mt-3 text-sm text-orange-700 underline underline-offset-2 hover:text-orange-800"
     aria-label="Go back and edit your answers"
   >
     ← Edit my answers
