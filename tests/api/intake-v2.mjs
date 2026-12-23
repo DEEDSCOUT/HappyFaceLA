@@ -75,13 +75,104 @@ function setup(t, { legacy = false, upgraded = true } = {}) {
       body: native ? body : JSON.stringify(body),
     });
     const result = await handler({ request, env });
-    return { status: result.status, ...(native ? { html: await result.text() } : await result.json()) };
+    return { status: result.status, headers: result.headers,
+      ...(native ? { html: await result.text() } : await result.json()) };
   }
   const count = table => sql.prepare('SELECT count(*) AS n FROM ' + table).get().n;
   const capacity = id => sql.prepare('SELECT * FROM website_intake_capacity WHERE website_lead_id=?').get(id);
   const saved = id => JSON.parse(sql.prepare(
     'SELECT canonical_payload_json FROM website_intake WHERE website_lead_id=?').get(id).canonical_payload_json);
   return { sql, env, deliveries, verified, post, count, capacity, saved };
+}
+
+function nativeFields(fields) {
+  const data = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    for (const v of Array.isArray(value) ? value : [value]) data.append(key, v);
+  }
+  return data;
+}
+
+// The legacy native quote form is Hire. The planner submits its quote as JSON.
+for (const [handler, source, native] of [
+  [lead, '/contact/', false], [lead, '/contact/', true],
+  [quote, '/plan-my-party/', false], [quote, HIRE, true],
+]) {
+  test(source + (native ? ' native' : ' JSON') + ' open tabs fail safely on activation and rollback', async t => {
+    const { env, post, verified, deliveries, count } = setup(t);
+    const common = { source_page: source, email, phone: '2025550100' };
+    const legacy = handler === lead
+      ? { ...common, first_name: 'Synthetic', last_name: 'Fixture', event_date: '2099-03-16',
+          event_city: 'Fixture', event_start_time: '12:00', event_type: 'birthday-party',
+          estimated_guest_count: 19, consent_to_contact: true }
+      : native
+        ? { ...common, name: 'Synthetic Fixture', eventDate: '2099-03-16', eventCity: 'Fixture',
+            estimatedKids: 19, consentAcknowledgement: true }
+        : { ...common, firstName: 'Synthetic', consentAcknowledgement: true };
+    const current = base(source);
+    if (native) {
+      delete current.quoteRequestIdempotencyKey;
+      delete current.coverageChoice;
+    } else {
+      legacy.quoteRequestIdempotencyKey = 'qrq_' + random();
+      legacy.wave4 = current.wave4 = granted;
+    }
+    const submit = body => post(handler, native ? nativeFields(body) : body);
+    for (const [enabled, stale] of [['true', legacy], ['false', current]]) {
+      env.HFLA_INTAKE_V2_ENABLED = enabled;
+      const result = await submit(stale);
+      assert.equal(result.status, 400);
+      assert.match(result.headers.get('cache-control'), /no-store/);
+      assert.equal(result.headers.has('location'), false);
+      if (native) {
+        assert.match(result.headers.get('content-type'), /text\/html/);
+        assert.match(result.html, /This form has changed/);
+        const links = [...result.html.matchAll(/<a\b[^>]*\bhref=["']([^"']+)["']/gi)];
+        assert.ok(links.length > 0);
+        for (const [, href] of links) {
+          const target = new URL(href, origin);
+          assert.equal(target.origin, origin);
+          assert.ok(LEAD_PAGES.has(target.pathname) || target.pathname === HIRE);
+          assert.equal(target.search, '');
+        }
+        assert.doesNotMatch(result.html, /<script\b|<form\b|http-equiv=["']?refresh/i);
+      } else {
+        assert.equal(result.headers.get('x-hfla-form-state'), 'version-changed');
+        assert.equal(result.error, 'form_version_changed');
+        for (const flag of ['ok', 'received', 'persisted', 'conversion_eligible', 'ownerNotificationQueued',
+          'ownerNotificationSent', 'sheetWritten', 'crmPosted']) assert.equal(result[flag], false, flag);
+        for (const key of ['leadId', 'lead_id', 'website_lead_id', 'conversion_permit']) {
+          assert.equal(Object.hasOwn(result, key), false, key);
+        }
+      }
+      for (const secret of [email, common.phone, current['cf-turnstile-response']]) {
+        assert.ok(!JSON.stringify(result).includes(secret));
+      }
+    }
+    for (const marker of ['cf-turnstile-response', 'countMode', 'locationMode', 'coverageChoice']) {
+      assert.equal((await submit({ ...legacy, [marker]: 'unexpected' })).status, 400);
+    }
+    env.HFLA_INTAKE_V2_ENABLED = 'invalid';
+    assert.equal((await submit(legacy)).status, 503);
+    env.HFLA_INTAKE_V2_ENABLED = 'true';
+    const missingToken = { ...current };
+    delete missingToken['cf-turnstile-response'];
+    assert.equal((await submit(missingToken)).status, 403);
+    assert.equal(verified.size, 0);
+    assert.equal(deliveries.length, 0);
+    for (const table of ['website_intake', 'website_intake_effects', 'website_intake_evidence',
+      'quote_requests', 'website_intake_capacity', 'web_conversion_handoffs_v1']) assert.equal(count(table), 0, table);
+
+    // Prove both fixtures are valid against their own version and stale requests consumed no token.
+    assert.equal((await submit(current)).status, 200);
+    assert.equal(verified.size, 1);
+    assert.equal((await submit(current)).status, 403);
+    env.HFLA_INTAKE_V2_ENABLED = 'false';
+    assert.equal((await submit(legacy)).status, 200);
+    assert.equal(count('website_intake'), 2);
+    assert.equal(count('website_intake_capacity'), 1);
+    assert.equal(deliveries.length, 2);
+  });
 }
 
 for (const legacy of [false, true]) {
@@ -395,10 +486,7 @@ test('native form uses the same checks, no invented coverage choice, no leaked f
   const raw = { ...base('/contact/') };
   delete raw.coverageChoice;
   delete raw.quoteRequestIdempotencyKey;
-  const data = new URLSearchParams();
-  for (const [key, value] of Object.entries(raw)) {
-    for (const v of Array.isArray(value) ? value : [value]) data.append(key, v);
-  }
+  const data = nativeFields(raw);
   data.delete('cf-turnstile-response');
   assert.equal((await post(lead, data)).status, 403);
   data.append('cf-turnstile-response', random());

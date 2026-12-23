@@ -1,4 +1,40 @@
 import { formPath, sanitizeSubmissionAttribution } from './submission-attribution.ts';
+import { isFormChange } from '../forms/form-version.ts';
+import { HIRE, LEAD_PAGES } from '../forms/payload.ts';
+
+// Preserve the original form in its own tab. Never copy a request, challenge
+// token, tracking string or contact field to a URL, draft or replacement tab.
+function offerCurrentForm() {
+  if (typeof document === 'undefined' || document.querySelector('[data-form-version-changed]')) return;
+  const path = window.location.pathname;
+  const dialog = document.createElement('dialog');
+  dialog.dataset.formVersionChanged = '';
+  dialog.setAttribute('aria-labelledby', 'hfla-changed-title');
+  const title = document.createElement('h2');
+  title.id = 'hfla-changed-title';
+  title.textContent = 'This form has changed';
+  const detail = document.createElement('p');
+  detail.textContent = 'This attempt was not sent. Your answers are still in this tab. Open the current form in a new tab to review and send your request.';
+  const fresh = document.createElement('a');
+  fresh.href = path === HIRE || LEAD_PAGES.has(path) ? path : '/contact/';
+  fresh.target = '_blank';
+  fresh.rel = 'noopener noreferrer';
+  fresh.textContent = 'Open current form';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = 'View my answers';
+  const modal = typeof dialog.showModal === 'function';
+  close.addEventListener('click', () => modal ? dialog.close() : dialog.remove());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.append(title, detail, fresh, close);
+  document.body.append(dialog);
+  if (modal) dialog.showModal();
+  else {
+    dialog.setAttribute('role', 'alert');
+    dialog.setAttribute('open', '');
+    fresh.focus();
+  }
+}
 
 export const OUTCOME_MEASUREMENT_BROWSER_ROUTES = [
   {
@@ -77,6 +113,7 @@ export function createOutcomeMeasurementBrowserSubmitter(
 ) {
   return async function submitOutcomeMeasurementBrowserRoute(input: BrowserRouteSubmission): Promise<{
     response: Response;
+    versionChanged: boolean;
     payload: Record<string, unknown>;
   }> {
     const route = routeDefinition(input.routeId);
@@ -94,7 +131,9 @@ export function createOutcomeMeasurementBrowserSubmitter(
       mode: 'same-origin', redirect: 'error', referrerPolicy: 'strict-origin',
       body,
     });
-    return { response, payload: JSON.parse(body) as Record<string, unknown> };
+    const versionChanged = isFormChange(response);
+    if (versionChanged) offerCurrentForm();
+    return { response, versionChanged, payload: JSON.parse(body) as Record<string, unknown> };
   };
 }
 

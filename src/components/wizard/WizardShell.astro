@@ -1513,11 +1513,12 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         ...submissionAttribution(),
       };
 
-      const { response: res } = await submitOutcomeMeasurementBrowserRoute({
+      const { response: res, versionChanged } = await submitOutcomeMeasurementBrowserRoute({
         routeId: 'PLAN_MY_PARTY',
         fetchImpl: submitWithTimeout,
         basePayload: payload,
       });
+      if (versionChanged) return;
       if (res.headers.get('cf-mitigated') === 'challenge') return showSubmissionFailure('edge_challenge');
       const data: unknown = await res.json().catch(error => {
         if (error instanceof SyntaxError) return null;
