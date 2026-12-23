@@ -134,7 +134,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
         <label>First name<input name="firstName" autocomplete="given-name" maxlength="70" required /></label>
         <label>Last name<input name="lastName" autocomplete="family-name" maxlength="70" required /></label>
         <label>Email<input type="email" name="email" autocomplete="email" maxlength="200" required /></label>
-        <label>Preferred contact<select name="preferredContactMethod"><option value="email">Email</option><option value="text">Text</option><option value="phone">Phone call</option><option value="any">Any method</option></select></label>
+        <label>Preferred contact<select name="preferredContactMethod" required><option value="email">Email</option><option value="text">Text</option></select></label>
       </div>
       <label><span data-phone>Phone number (optional)</span><input name="phone" type="tel" autocomplete="tel" maxlength="27" /></label>
       <label><span data-notes>Anything else? (optional)</span><textarea name="specialRequests" rows="3" maxlength="1200" placeholder="Theme, access details or questions"></textarea></label>

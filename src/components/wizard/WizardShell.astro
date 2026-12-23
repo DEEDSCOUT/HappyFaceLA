@@ -195,7 +195,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   type Service   = 'face-painting'|'balloon-twisting'|'glitter-tattoos'|'face-gems'|'combo'|'not-sure';
   type Kids      = '1-10'|'11-18'|'19-25'|'26-40'|'40-plus'|'not-sure';
   type Style     = 'quick-cheek-arm'|'standard-party'|'full-face'|'fast-event-menu'|'not-sure';
-  type PreferredContactMethod = 'text'|'phone'|'email'|'any';
+  type PreferredContactMethod = 'text'|'email';
 
   interface LookbookInspiration {
     publicLookSlug: string;
@@ -368,6 +368,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         return false;
       }
       const safe = parsed.answers;
+      // Keep the rest of an older draft and ask for a fresh preference.
+      if (safe.preferredContactMethod != null && !isPreferredContactMethod(safe.preferredContactMethod)) {
+        safe.preferredContactMethod = null;
+        parsed.retryKey = undefined;
+      }
       const isChoice = (value: unknown, labels: Record<string, string>) =>
         typeof value === 'string' && Object.hasOwn(labels, value);
       if (!Array.isArray(safe.services) || !Array.isArray(safe.lookbookInspirations) ||
@@ -378,7 +383,6 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
           (safe.kidsCountBucket != null && !isChoice(safe.kidsCountBucket, KIDS_LABELS)) ||
           (safe.kidsCountActual != null && (!Number.isInteger(safe.kidsCountActual) ||
             safe.kidsCountActual < 1 || safe.kidsCountActual > 200)) ||
-          (safe.preferredContactMethod != null && !isPreferredContactMethod(safe.preferredContactMethod)) ||
           (safe.travelMiles != null && ![0, 30, 50, 70].includes(safe.travelMiles))) return false;
       for (const key of Object.keys(answers) as Array<keyof Answers>) {
         if (typeof answers[key] === 'string' && Object.hasOwn(safe, key) && typeof safe[key] !== 'string') return false;
@@ -522,7 +526,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   }
 
   function isPreferredContactMethod(value: string): value is PreferredContactMethod {
-    return value === 'text' || value === 'phone' || value === 'email' || value === 'any';
+    return value === 'text' || value === 'email';
   }
 
   function formatDisplayTime(value: string | null): string {
@@ -591,7 +595,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   }
 
   function updatePreferredContactRequirement() {
-    const requiresPhone = answers.preferredContactMethod === 'text' || answers.preferredContactMethod === 'phone';
+    const requiresPhone = answers.preferredContactMethod === 'text';
     const phone = qs<HTMLInputElement>('#field-phone');
     if (phone) {
       phone.required = requiresPhone;
@@ -922,7 +926,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // ── Step 1 — Event Type ───────────────────────────────────────
   const STEP1_FEEDBACK: Record<string, string> = {
     'birthday-party':       "A birthday party — our favorite! Let's build your perfect plan.",
-    'school-event':         "School events often call for a custom plan — we'll take great care of your students.",
+    'school-event':         "School events often need a custom plan — we'll take great care of your students.",
     'corporate-family-day': "Corporate and family day events are our specialty — we'll make sure it runs beautifully.",
     'festival-community':   "Large community events get a custom plan so the entertainment keeps flowing.",
     'other':                "No problem — we'll figure out exactly what fits.",
@@ -1376,8 +1380,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   });
 
   const submissionMessages = {
-    edge_challenge: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, call or text us.',
-    turnstile: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, call or text us.',
+    edge_challenge: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, text us.',
+    turnstile: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, text us.',
     rate_limit: 'Please wait a few minutes before you retry, or contact us directly.',
     validation: 'Please check your contact details and event information before you retry.',
     network: 'We lost the connection. Check for confirmation, then retry when you’re back online.',

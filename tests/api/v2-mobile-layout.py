@@ -82,16 +82,50 @@ async def audit(browser,width):
             assert response and response.status==200 and p.url==base+path,path
             await p.evaluate('document.fonts.ready')
             await p.wait_for_timeout(400)
-            phone=p.locator('body > header a[data-track-event=phone_click]')
+            phone=p.locator('body > header a[data-track-event=sms_click]')
             if path=='/booking-confirmed/':
                 # This standalone noindex document has no site header. Still check page width and errors.
                 assert await p.locator('header').count()==0
             else:
                 assert await phone.count()==1, (path,'missing CTA')
                 assert await phone.evaluate(bounds),(path,'phone clipping')
-                assert await phone.evaluate("""a=> a.innerText.includes('Call/Text') && a.innerText.replace(/\\D/g,'').endsWith('3108002860') && a.getBoundingClientRect().height>=44 && a.getBoundingClientRect().left >= document.querySelector('body > header a[href="/"] img').getBoundingClientRect().right"""),path
+                assert await phone.get_attribute('href')=='sms:+13108002860'
+                assert ' '.join((await phone.inner_text()).split())==('Text us' if path=='/hire-face-painter-los-angeles/' else 'Text (310) 800-2860'),path
+                assert await phone.evaluate("""a=>a.getBoundingClientRect().height>=44 && a.getBoundingClientRect().left >= document.querySelector('body > header a[href="/"] img').getBoundingClientRect().right"""),path
+            assert not await p.locator('a[href^="tel:" i],[data-track-event="phone_click"]').count(),path
+            sticky=p.locator('[data-mobile-actions] a')
+            if path in {'/booking-confirmed/', '/plan-my-party/'}:
+                assert not await sticky.count(),path
+            else:
+                assert await sticky.all_inner_texts()==['Text','Plan My Party'],path
+                assert await sticky.first.get_attribute('href')=='sms:+13108002860'
+                assert await sticky.last.get_attribute('href')=='/plan-my-party/'
+                left,right=await sticky.first.bounding_box(),await sticky.last.bounding_box()
+                assert left['x']+left['width']<=right['x'] and left['y']==right['y'],path
+                assert abs(left['width']-right['width'])<1 and min(left['height'],right['height'])>=44,path
+                for action in await sticky.all():
+                    assert await action.evaluate(bounds),(path,'sticky clipping')
+            for link in await p.locator('a[href^="sms:"]:visible').all():
+                assert await link.get_attribute('data-track-event')=='sms_click',path
+                assert await link.evaluate('a=>a.parentElement.querySelectorAll(\'a[href^="sms:"]\').length===1'),path
+            if path=='/hire-face-painter-los-angeles/':
+                actions=p.locator('main a[href="#availability-form"]').filter(has_text='Check Availability').first.locator('..').locator('a')
+                assert await actions.all_inner_texts()==['Text (310) 800-2860','Check Availability']
+                for action in await actions.all():assert await action.evaluate(bounds),(path,'Hire clipping')
+                assert (await actions.first.bounding_box())['y']==(await actions.last.bounding_box())['y'],(path,'Hire wrapping')
             assert await p.evaluate('innerWidth==='+str(width)+' && document.documentElement.scrollWidth<=innerWidth'),(path,'overflow')
             gap=await inspect(p,path) if path in primary else None
+            if path=='/plan-my-party/':
+                # The second quote form lives in an initially collapsed details element.
+                await p.locator('.v2-quick summary').click()
+            for form in await p.locator('form[data-intake-v2]').all():
+                method=form.locator('[name=preferredContactMethod]')
+                phone_field=form.locator('[name=phone]')
+                assert await method.locator('option').all_text_contents()==['Email','Text'],path
+                await method.select_option('text')
+                assert await phone_field.evaluate('n=>n.required && n.validity.valueMissing'),path
+                await method.select_option('email')
+                assert await phone_field.evaluate('n=>!n.required && n.validity.valid'),path
             cls,violations=await p.evaluate("[PerformanceObserver.supportedEntryTypes.includes('layout-shift') ? window.cls : null,window.violations]")
             if cls is not None: assert cls<0.00005, (path,'layout shift',cls)
             assert not errors and not violations, (path,errors,violations)
@@ -104,7 +138,7 @@ async def audit(browser,width):
         raise AssertionError(faults)
     assert not unexpected, unexpected
     gaps=[t[1] for t in rows if t[1] is not None]
-    print(width,'33/33, 32 header targets, 0 clipped CTA or overflow, 4/4 forms, 0 errors, gap',min(gaps),max(gaps),'CLS',max((t[0] for t in rows if t[0] is not None), default='unavailable'),flush=True)
+    print(width,'33/33, 32 header targets, 31 sticky pairs, 10 preference toggles, 0 clipped CTA or overflow, 4/4 forms, 0 errors, gap',min(gaps),max(gaps),'CLS',max((t[0] for t in rows if t[0] is not None), default='unavailable'),flush=True)
     await c.close()
 
 async def main():

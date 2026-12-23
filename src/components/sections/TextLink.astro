@@ -1,0 +1,14 @@
+---
+import { business } from "../../data/business";
+
+interface Props {
+  class: string;
+  showNumber?: boolean;
+}
+
+const { class: className, showNumber = false } = Astro.props;
+---
+
+<a class={className} href={`sms:${business.phone}`} data-track-event="sms_click">
+  {showNumber ? `Text ${business.displayPhone}` : "Text us"}
+</a>

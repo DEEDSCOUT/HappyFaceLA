@@ -218,7 +218,7 @@ function validateLead(payload: LeadPayload): Record<string, string> {
         errors.source_page = "Source page is required.";
     }
     if (!hasPhone && !hasEmail) {
-        errors.contact = "Phone or email is required.";
+        errors.contact = "Enter a mobile number for texts or an email address.";
     }
     if (
         hasEmail &&

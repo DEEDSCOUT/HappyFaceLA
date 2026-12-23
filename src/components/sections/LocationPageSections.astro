@@ -1,4 +1,5 @@
 ---
+import TextLink from "./TextLink.astro";
 import type { LocationItem } from "../../data/locations";
 import FAQAccordion from "../content/FAQAccordion.astro";
 
@@ -144,8 +145,7 @@ const faqs = [
           Ready to plan an event in {location.city}?
         </h2>
         <p class="mt-2 text-sm leading-relaxed text-orange-900">
-          Use Plan My Party for the canonical planning flow, or call/text the
-          team if you prefer to talk through your event.
+          Share your event details in Plan My Party, or text us with questions.
         </p>
       </div>
       <div class="flex flex-wrap gap-3 md:justify-end">
@@ -155,13 +155,9 @@ const faqs = [
         >
           Plan My Party
         </a>
-        <a
+        <TextLink
           class="rounded-xl border border-orange-300 px-5 py-3 text-sm font-semibold text-orange-950 hover:bg-orange-100"
-          href="tel:3108002860"
-          data-track-event="phone_click"
-        >
-          Call/Text (310) 800-2860
-        </a>
+        />
       </div>
     </div>
   </section>

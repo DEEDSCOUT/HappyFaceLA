@@ -23,7 +23,7 @@ import type {
 } from '../outcome-measurement/contracts.ts';
 
 export const QUOTE_REQUEST_FAILURE_MESSAGE =
-  'We could not submit your request. Please call/text (310) 800-2860.';
+  'We could not submit your request. Please text (310) 800-2860.';
 
 export const QUOTE_REQUEST_SUCCESS_MESSAGE = 'Your request was received.';
 
@@ -414,8 +414,15 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
   if (!sourcePage) {
     return { ok: false, message: 'Source page is required.' };
   }
+  const preferredContactMethod = normalizePreferredContactMethod(body.preferredContactMethod);
+  if (preferredContactMethod === 'text') {
+    const entered = typeof body.phone === 'string' ? body.phone.trim() : '';
+    if (entered !== phone || !/^\+?[\d(). -]+$/.test(entered) || !/^\d{7,15}$/.test(entered.replace(/\D/g, ''))) {
+      return { ok: false, message: 'Enter a valid mobile number for texts.' };
+    }
+  }
   if (!email && !phone) {
-    return { ok: false, message: 'Phone or email is required.' };
+    return { ok: false, message: 'Enter a mobile number for texts or an email address.' };
   }
   if (!firstName && !lastName && !email && !phone) {
     return { ok: false, message: 'Contact identity is required.' };
@@ -494,7 +501,7 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
       submittedAt: normalizeNullableString(body.submittedAt, 40),
       consentAcknowledgement: true,
       lookbookInspirations: normalizeLookbookInspirations(body.lookbook_inspirations),
-      preferredContactMethod: normalizePreferredContactMethod(body.preferredContactMethod),
+      preferredContactMethod,
       customerBudgetRaw: normalizeNullableString(body.customerBudget ?? body.budget ?? body.budget_range, 80),
       sourcePage,
       ...parseQuoteAttributionRequest(body),

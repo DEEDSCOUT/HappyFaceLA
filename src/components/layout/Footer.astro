@@ -17,8 +17,8 @@ import { priorityLocations } from "../../data/locations";
       >
         Plan My Party
       </a>
-      <a class="mt-3 block text-sm font-semibold text-orange-300 hover:text-orange-200" href={`tel:${business.phone}`}>
-        {business.displayPhone}
+      <a class="mt-3 block text-sm font-semibold text-orange-300 hover:text-orange-200" data-track-event="sms_click" href={`sms:${business.phone}`}>
+        Text {business.displayPhone}
       </a>
       <a
         class="mt-3 block text-sm font-semibold text-cyan-300 hover:text-cyan-200"

@@ -1,4 +1,5 @@
 ---
+import TextLink from "./TextLink.astro";
 import { services, type ServiceItem } from "../../data/services";
 
 interface Props {
@@ -71,13 +72,9 @@ const cards = (featured ?? services).filter((item) => item.slug !== currentSlug)
       >
         {ctaLabel}
       </a>
-      <a
+      <TextLink
         class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900 hover:bg-white"
-        href="tel:3108002860"
-        data-track-event="phone_click"
-      >
-        Call/Text (310) 800-2860
-      </a>
+      />
     </div>
   )}
 </section>

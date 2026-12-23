@@ -2,23 +2,16 @@
 import { business } from "../../data/business";
 ---
 
-{Astro.url.pathname.replace(/\/$/, "") !== "/plan-my-party" && <div class="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white p-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] md:hidden">
-  <div class="mx-auto grid max-w-6xl grid-cols-3 gap-2">
+{Astro.url.pathname.replace(/\/$/, "") !== "/plan-my-party" && <div data-mobile-actions class="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white p-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] md:hidden">
+  <div class="mx-auto grid max-w-6xl grid-cols-2 gap-2">
     <a
-      class="rounded-lg bg-slate-900 px-3 py-2 text-center text-sm font-semibold text-white"
-      href={`tel:${business.phone}`}
-      data-track-event="phone_click"
-    >
-      Call
-    </a>
-    <a
-      class="rounded-lg bg-emerald-600 px-3 py-2 text-center text-sm font-semibold text-white"
+      class="inline-flex min-h-11 items-center justify-center rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-2 text-center text-sm font-semibold text-white"
       href={`sms:${business.phone}`}
       data-track-event="sms_click"
     >
       Text
     </a>
-    <a class="rounded-lg bg-orange-500 px-3 py-2 text-center text-sm font-semibold text-white" href="/plan-my-party/">
+    <a class="inline-flex min-h-11 items-center justify-center rounded-lg bg-orange-700 hover:bg-orange-800 px-3 py-2 text-center text-sm font-semibold text-white" href="/plan-my-party/">
       Plan My Party
     </a>
   </div>

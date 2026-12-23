@@ -72,8 +72,14 @@ export function mountIntake(form:HTMLFormElement) {
         if(!field('consent').checked){fail('consent','Please agree to be contacted so we can respond.');return false}
         if (!val('firstName')||!val('lastName')||!val('email')||isQuestion()&&!val('specialRequests'))
           throw new Error('Add your name, email and any required message.');
-        if(!form.reportValidity())throw new Error('Please review the highlighted field.');
+        const method=val('preferredContactMethod');
+        if(method!=='text' && method!=='email')throw new Error('Choose Text or Email so we can reach you.');
         const phone=val('phone');
+        if(method==='text' && !phone){
+          field('phone').focus();
+          throw new Error('Enter a phone number so we can text you.');
+        }
+        if(!form.reportValidity())throw new Error('Please review the highlighted field.');
         if(phone && (!/^\+?[\d(). -]+$/.test(phone)||!/^\d{7,15}$/.test(phone.replace(/\D/g,''))))
           throw new Error('Please check the phone number, including the area code.');
       }
@@ -85,7 +91,7 @@ export function mountIntake(form:HTMLFormElement) {
   }
   function present() {
     const e=read(),full=e.locationMode==='full_address', several=fullServiceCount(e.services)>1;
-    const general=isQuestion(),phone=['phone','text'].includes(val('preferredContactMethod'));
+    const general=isQuestion(),phone=val('preferredContactMethod')==='text';
     q('[data-quote]').hidden=general;
     for(const f of form.querySelectorAll<HTMLInputElement>('[data-quote] input,[data-quote] select')) f.disabled=general;
     q('[data-street]').hidden=q('[data-state]').hidden=!full;

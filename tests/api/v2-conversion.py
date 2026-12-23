@@ -162,7 +162,11 @@ def fill_planner(page, press):
     require("2 artists" in summary.inner_text(), "summary")
     enter("firstName", "Synthetic")
     enter("lastName", "Fixture")
+    phone = form.locator('[name="phone"]')
+    enter("preferredContactMethod", "text")
+    require(phone.evaluate("n => n.required && n.validity.valueMissing"), "text-phone-required")
     enter("preferredContactMethod", "email")
+    require(phone.evaluate("n => !n.required && n.validity.valid"), "email-phone-optional")
     enter("email", "fixture@example.test")
     form.locator('[name="consent"]').check()
     wait_javascript(page, "() => window.__widgetReady === true")
@@ -248,6 +252,17 @@ def exercise(ctx, send, target, document, mobile, marker):
         if granted:
             wait_javascript(page, "q => window[q]?.some(c => c[1] === 'page_view')", target["queue"])
         check_attribution(page.evaluate("hflaMeasure.snapshot()"), touch, granted)
+        # Exercise the actual delegated listener without asking the OS to open a messaging app.
+        count = page.evaluate("""q => {
+            const action = document.querySelector('header a[href^="sms:"]');
+            action.addEventListener('click', e => e.preventDefault(), {once:true});
+            action.querySelector('span').click();
+            const events = Array.from(window[q] || []).filter(c => c[1] === 'sms_click');
+            if (JSON.stringify(events).includes('sms:') || JSON.stringify(events).includes('3108002860'))
+                throw Error('sensitive event');
+            return events.length;
+        }""", target["queue"])
+        require(count == int(granted), "sms-consent")
         button = fill_planner(page, press)
         require(not calls, "premature-post")
         inspect_queue(page, target, touch, granted)

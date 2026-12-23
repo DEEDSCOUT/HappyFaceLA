@@ -168,6 +168,21 @@ test('contradictory and malformed time choices fail before persistence', async t
   assert.deepEqual(counts(), [0, 0, 0, 0]);
 });
 
+test('V1 Text requires a usable number even with email, before any receipt or delivery', async t => {
+  const { sql, post, counts } = setup(t);
+  migrate(sql);
+  for (const phone of [undefined, '', ' ', '123', 'letters' + number]) {
+    const result = await post('PLAN_MY_PARTY', { ...planner, preferredContactMethod: 'text',
+      phone, quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID() });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(counts(), [0, 0, 0, 0]);
+  const accepted = await post('PLAN_MY_PARTY', { ...planner, preferredContactMethod: 'text',
+    phone: number, quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID() });
+  assert.ok(validReceipt(accepted.body));
+  assert.deepEqual(counts(), [1, 3, 1, 1]);
+});
+
 test('the planner requires a phone only for Text or Call when an email is provided', () => {
   for (const preferredContactMethod of ['email', 'any', 'phone', 'text']) {
     const answers = { ...planner, preferredContactMethod };

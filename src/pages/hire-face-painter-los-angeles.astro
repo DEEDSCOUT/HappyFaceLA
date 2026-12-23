@@ -1,6 +1,7 @@
 ---
 import IntakeSlot from '../components/intake/StageA.astro';
 import QuoteServiceAreas from "../components/sections/QuoteServiceAreas.astro";
+import TextLink from "../components/sections/TextLink.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { business } from "../data/business";
 import { packages } from "../data/packages";
@@ -63,26 +64,16 @@ const faqs = [
             No payment required to request availability.
           </p>
 
-          <div class="mt-6 flex flex-wrap gap-3">
+          <div class="mt-6 flex flex-wrap gap-2 sm:gap-3">
+            <TextLink
+              class="inline-flex items-center justify-center rounded-xl bg-orange-700 px-3 py-3 sm:px-5 text-sm font-bold text-white hover:bg-orange-800 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2"
+              showNumber
+            />
             <a
-              class="inline-flex items-center justify-center rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2"
-              href={`tel:${business.phone}`}
-              data-track-event="phone_click"
-            >
-              Call/Text {business.displayPhone}
-            </a>
-            <a
-              class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-900 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
+              class="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-3 sm:px-5 text-sm font-bold text-slate-900 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
               href="#availability-form"
             >
               Check Availability
-            </a>
-            <a
-              class="inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-800 hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2"
-              href={`sms:${business.phone}`}
-              data-track-event="sms_click"
-            >
-              Text {business.displayPhone}
             </a>
           </div>
 
@@ -280,8 +271,8 @@ const faqs = [
           confirmation.
         </p>
         <p class="mt-4 text-sm leading-relaxed text-slate-600">
-          By submitting, I agree that Happy Faces LA may contact me by phone,
-          text, or email about my event request.
+          By submitting, I agree that Happy Faces LA may contact me by text
+          message (SMS) or email about my event request.
         </p>
 
         <button

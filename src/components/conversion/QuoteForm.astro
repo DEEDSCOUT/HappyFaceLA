@@ -37,7 +37,7 @@ const hiddenLeadSource = leadSource || currentPath;
   <div class="mt-5 grid gap-4 md:grid-cols-2">
     <label class="text-sm font-medium text-slate-700">First name<input required name="first_name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
     <label class="text-sm font-medium text-slate-700">Last name<input required name="last_name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
-    <label class="text-sm font-medium text-slate-700">Phone<input required name="phone" type="tel" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
+    <label class="text-sm font-medium text-slate-700">Mobile number for texts<input required name="phone" type="tel" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
     <label class="text-sm font-medium text-slate-700">Email<input required name="email" type="email" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
     <label class="text-sm font-medium text-slate-700">Event date<input required name="event_date" type="date" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
     <label class="text-sm font-medium text-slate-700">Start time<input required name="event_start_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" /></label>
@@ -160,7 +160,7 @@ const hiddenLeadSource = leadSource || currentPath;
 
   <label class="mt-4 flex items-start gap-2 text-sm text-slate-700">
     <input required type="checkbox" name="consent_to_contact" value="true" class="mt-1" />
-    I agree to be contacted about my event request by phone, SMS, and email.
+    I agree to be contacted about my event request by text message (SMS) or email.
   </label>
 
   <button type="submit" data-submit-button class="mt-5 rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600">

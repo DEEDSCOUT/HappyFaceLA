@@ -1,11 +1,11 @@
 ---
+import TextLink from "./TextLink.astro";
+
 interface Props {
   title: string;
   subtitle: string;
   primaryCtaLabel?: string;
   primaryCtaHref?: string;
-  secondaryCtaLabel?: string;
-  secondaryCtaHref?: string;
   trustLine?: string;
   heroImage?: string;
   heroImageAlt?: string;
@@ -16,8 +16,6 @@ const {
   subtitle,
   primaryCtaLabel = "Plan My Party",
   primaryCtaHref = "/plan-my-party/",
-  secondaryCtaLabel = "Call/Text (310) 800-2860",
-  secondaryCtaHref = "tel:3108002860",
   trustLine = "Face painting • Balloon twisting • Glitter tattoos • Face gems",
   heroImage,
   heroImageAlt = "Happy Faces LA face painting at a birthday party in Los Angeles",
@@ -37,9 +35,7 @@ const {
           <a class="rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white hover:bg-orange-600" href={primaryCtaHref}>
             {primaryCtaLabel}
           </a>
-          <a class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900" href={secondaryCtaHref} data-track-event="phone_click">
-            {secondaryCtaLabel}
-          </a>
+          <TextLink class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900" />
         </div>
         <p class="mt-5 text-sm text-slate-600">{trustLine}</p>
       </div>

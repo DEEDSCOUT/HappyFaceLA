@@ -3,7 +3,10 @@ import { Image } from "astro:assets";
 import { business } from "../../data/business";
 import { navigation } from "../../data/navigation";
 import logoSrc from "../../assets/happy-faces-la-logo.png";
-const onPlanner = Astro.url.pathname.replace(/\/$/, "") === "/plan-my-party";
+const route = Astro.url.pathname.replace(/\/$/, "");
+const onPlanner = route === "/plan-my-party";
+// Hire shows the full number beside Check Availability in its hero.
+const showNumber = route !== "/hire-face-painter-los-angeles";
 ---
 
 <header class="sticky top-0 z-50 border-b border-orange-200 bg-white/95 backdrop-blur">
@@ -26,11 +29,11 @@ const onPlanner = Astro.url.pathname.replace(/\/$/, "") === "/plan-my-party";
     </nav>
 
     <a
-      class="inline-flex min-h-11 shrink-0 flex-col items-center justify-center whitespace-nowrap rounded-full bg-orange-500 px-4 py-1 text-sm font-semibold text-white hover:bg-orange-600 sm:flex-row sm:gap-1 sm:py-2"
-      href={`tel:${business.phone}`}
-      data-track-event="phone_click"
+      class="inline-flex min-h-11 shrink-0 flex-col items-center justify-center whitespace-nowrap rounded-full bg-orange-700 px-4 py-1 text-sm font-semibold text-white hover:bg-orange-800 sm:flex-row sm:gap-1 sm:py-2"
+      href={`sms:${business.phone}`}
+      data-track-event="sms_click"
     >
-      <span>Call/Text </span>{business.displayPhone}
+      <span>{showNumber ? "Text " : "Text us"}</span>{showNumber && business.displayPhone}
     </a>
   </div>
 

@@ -62,6 +62,8 @@ jobs:
       - name: Check both site builds
         run: |
           npm run qa:postbuild
+          node tests/api/text-actions.mjs v1
           HFLA_INTAKE_V2_ENABLED=true HFLA_LOCAL_DEMO=1 npm run build
           npm run qa:postbuild
           node tests/api/v2-built.mjs
+          node tests/api/text-actions.mjs v2

@@ -83,11 +83,15 @@ export function validateStep(step: number, answers: WizardAnswers): StepValidati
       if (!answers.preferredContactMethod) {
         issues.preferredContactMethod = 'Please choose your preferred contact method.';
       }
-      if (
-        (answers.preferredContactMethod === 'text' || answers.preferredContactMethod === 'phone') &&
-        !answers.phone.trim()
-      ) {
-        issues.phone = 'Phone number is required when you prefer text or call.';
+      if (answers.preferredContactMethod === 'text') {
+        const phone = answers.phone.trim();
+        if (!phone) issues.phone = 'Enter a phone number so we can text you.';
+        else if (!/^\+?[\d(). -]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) {
+          issues.phone = 'Please check the phone number, including the area code.';
+        }
+      } else if (answers.preferredContactMethod === 'phone' && !answers.phone.trim()) {
+        // Retain validation for older clients that still submit this value.
+        issues.phone = 'Enter a phone number for your preferred contact method.';
       }
       return fieldErrors(issues);
     }
