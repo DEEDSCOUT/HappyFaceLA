@@ -44,6 +44,7 @@ CASES = {
     "unknown-count": dict(count=None, refresh="manual"),
     "unknown-both": dict(count=None, duration="undecided", mobile=False, refresh="manual"),
     "refresh": dict(refresh="reload", prefill=True),
+    "board-refresh": dict(refresh="reload", prefill="board"),
     "legacy-hour": dict(refresh="legacy"),
     "refresh-back": dict(refresh="back"),
     "refresh-blocked": dict(refresh="blocked"),
@@ -82,13 +83,17 @@ window.fetch = (url, init) => {
 
 
 @contextmanager
-def local_handlers():
+def local_handlers(*, workerd=False):
     command = [which("node"), "--permission", "--allow-fs-read=.", "tests/api/planner-parent.mjs", "--pipe"]
     env = {"SystemRoot": os.environ["SystemRoot"]} if sys.platform == "win32" else {}
+    if workerd:
+        # Miniflare starts its own loopback process. Never inherit provider bindings.
+        command = [which("node"), "tests/api/stage-a-workerd.mjs", "--pipe"]
+        env.update({k: os.environ[k] for k in ("TEMP", "TMP", "PATH") if k in os.environ})
     with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, encoding="utf8") as process:
+                          stderr=subprocess.PIPE if workerd else subprocess.DEVNULL, text=True, encoding="utf8") as process:
         def send(path, headers, body, blocked):
-            timer = Timer(10, process.kill)
+            timer = Timer(30 if workerd else 10, process.kill)
             timer.start()
             try:
                 process.stdin.write(json.dumps(dict(path=path, headers=headers, body=body, blocked=blocked)) + "\n")
@@ -102,7 +107,12 @@ def local_handlers():
             yield send
         finally:
             process.stdin.close()
-            require(process.wait(timeout=5) == 0, "handler-exit")
+            if process.wait(timeout=15 if workerd else 5):
+                if workerd:
+                    for message in process.stderr:
+                        if message.startswith('FAIL isolated workerd check at line ') and message.split()[-1].isdigit():
+                            print('workerd assertion line', int(message.split()[-1]), file=sys.stderr)
+                raise AssertionError("handler-exit")
 
 
 def check_touch(snapshot, granted):
@@ -122,7 +132,7 @@ def inspect_queue(page, target, granted, mobile, receipt=None, path=PLANNER):
     config = commands[5][2]
     require(config["page_location"] == ORIGIN + path and config["page_referrer"] == config["page_title"] == ""
             and config["send_page_view"] is False, "page-location")
-    forbidden = r"fixture|synthetic|testcity|private-query|example\.test|private-note|conversion_permit|gclid|utm_|[?&#]"
+    forbidden = r"fixture|synthetic|testcity|private-query|example\.test|private-note|conversion_permit|gclid|gbraid|wbraid|utm_|[?&#]"
     raw = json.dumps(commands, default=str)
     require(not re.search(forbidden, raw, re.I) and not any(v in raw for v in TOUCH.values()), "queue-privacy")
     events = []
@@ -181,9 +191,10 @@ def check_receipt(row, count, duration):
         require(row["artists"] == 1 + (count - 1) // (minutes // 5), "whole-child-capacity")
 
 
-def walkthrough(ctx, send, target, files, *, mobile=True, count=10, duration=90, storage=None,
+def walkthrough(ctx, send, target, files, *, read_asset=None, mobile=True, count=10, duration=90, storage=None,
                 refresh=None, prefill=False, granted=True, validate=False, entry=PLANNER):
-    clean = LOCATION + (PREFILL if prefill else "")
+    board = "?" + urlencode({"inspiration_board": "1", "inspirations": "face-painting-004,face-painting-007"})
+    clean = LOCATION + (board if prefill == "board" else PREFILL if prefill else "")
     landing = clean if entry == PLANNER else ORIGIN + entry
     start = landing + ("&" if "?" in landing else "?") + urlencode({**TOUCH, "first_name": "Private-Query"})
     calls, keys, saved, issues, shifts = [], [], [], [], []
@@ -205,7 +216,8 @@ def walkthrough(ctx, send, target, files, *, mobile=True, count=10, duration=90,
                                          headers={"content-security-policy": policy})
                 _, file = approved_file(req.url, ORIGIN)
                 require(file.suffix != ".html", "navigation")
-                return route.fulfill(body=file.read_bytes(), content_type=MIME[file.suffix])
+                data = read_asset(req.url, file) if read_asset else file.read_bytes()
+                return route.fulfill(body=data, content_type=MIME[file.suffix])
             path = urlsplit(req.url).path
             require(req.method == "POST" and req.url == ORIGIN + path and path in (CHECK, QUOTE, CLAIM), "route")
             calls.append(path)
@@ -305,6 +317,11 @@ def walkthrough(ctx, send, target, files, *, mobile=True, count=10, duration=90,
         page.reload()
         page.wait_for_timeout(600)
         observe()
+        if prefill and mobile:
+            require(shifts[-1] < 0.01, "gallery-reload-shift")
+            require(q("#lookbook-prefill-banner").is_visible(), "restored-inspiration")
+            if prefill == "board":
+                require(q("#lookbook-prefill-banner img").count() == 2, "restored-board")
 
     try:
         page.goto(start)

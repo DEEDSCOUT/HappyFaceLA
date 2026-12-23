@@ -42,10 +42,30 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       const params = new URLSearchParams(location.search);
       const service = params.get('service');
       const choices = { 'face-painting': 'Face painting', 'balloon-twisting': 'Balloon twisting', 'face-gems': 'Face gems' };
-      if (!service || !Object.hasOwn(choices, service)) return;
-      try { if (sessionStorage.getItem('hflaWizardProgressV1')) return; } catch { /* No draft available. */ }
       const banner = document.getElementById('lookbook-prefill-banner');
       if (!banner) return;
+      try {
+        const draft = JSON.parse(sessionStorage.getItem('hflaWizardProgressV1') || 'null');
+        const age = Date.now() - draft?.savedAt;
+        const fresh = performance.getEntriesByType('navigation')[0]?.type === 'navigate' &&
+          ['service', 'design_style', 'inspiration_board', 'inspirations'].some(key => params.has(key));
+        if (!fresh && age >= 0 && age < 30 * 60_000) {
+          // Titled looks and multi-image boards wrap differently. For Step 7
+          // reserve only their measured footprint, never saved text or URLs.
+          const box = draft.bannerBox;
+          if (draft.currentStep === 7 && box?.width === innerWidth &&
+              Number.isInteger(box.height) && box.height > 0 && box.height <= 1600) {
+            banner.style.minHeight = box.height + 'px';
+            banner.classList.remove('hidden');
+            return;
+          }
+          // Match the original inspiration, independent of later service or style edits.
+          const saved = draft.answers;
+          if (saved?.lookbookService !== service || saved.publicLookTitle ||
+              !Array.isArray(saved.lookbookInspirations) || saved.lookbookInspirations.length) return;
+        }
+      } catch { /* No usable draft. */ }
+      if (!service || !Object.hasOwn(choices, service)) return;
       banner.textContent = "Party Lookbook inspiration selected: " + choices[service] + ". You can adjust every answer before sending your request.";
       banner.classList.remove('hidden');
     })();
@@ -292,8 +312,10 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   function persistWizardProgress() {
     try {
+      const bannerHeight = currentStep === 7 ? qs<HTMLElement>('#lookbook-prefill-banner')?.offsetHeight : 0;
       sessionStorage.setItem(WIZARD_PROGRESS_KEY, JSON.stringify({
         currentStep, savedAt: Date.now(), suggestedWindow,
+        bannerBox: bannerHeight ? { width: innerWidth, height: bannerHeight } : undefined,
         // Store a retry key only with the matching draft, never with a revised one.
         retryKey: attemptedQuote?.answers === answerSnapshot() ? attemptedQuote.key : undefined,
         answers: {
@@ -1647,6 +1669,10 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     const params = new URLSearchParams(location.search);
     const freshLink = navigation?.type === 'navigate' && ['service', 'design_style', 'inspiration_board', 'inspirations']
       .some(key => params.has(key));
+    // Replace the pre-paint reservation synchronously with validated content.
+    const banner = qs<HTMLElement>('#lookbook-prefill-banner');
+    banner?.style.removeProperty('min-height');
+    hide(banner);
     // A fresh gallery link can prefill a draft. A reload keeps the customer's edits.
     if (!restored || freshLink) applyLookbookPrefill();
     else renderLookbookSelection();

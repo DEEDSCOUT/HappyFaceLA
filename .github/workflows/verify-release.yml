@@ -38,8 +38,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify intake on fresh and legacy D1 schemas
-        run: node --experimental-strip-types --test tests/api/intake-d1-local.mjs tests/api/phase2a-intake.mjs tests/api/p0-email-only.mjs
+      - name: Verify fresh and legacy D1 intake, consent, conversion handoff and Preview reviews
+        run: node scripts/verify-stage-a.mjs
+
+      - name: Prove conversion issue, one-time claim and denial in isolated workerd
+        run: node tests/api/stage-a-workerd.mjs --self-test
+
+      - name: Validate booking capacity
+        run: node --experimental-strip-types --permission --allow-fs-read=. scripts/validate-booking-engine.mjs
+
+      - name: Validate wizard recommendations
+        run: node --experimental-strip-types --permission --allow-fs-read=. scripts/validate-wizard-recommendation.mjs
 
       - name: Owner baseline guard
         run: npm run guard:owner-baseline
