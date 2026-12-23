@@ -3,7 +3,7 @@
 type Reply = {ok?:boolean; received?:boolean; persisted?:boolean; duplicate?:boolean;
   website_lead_id?:string; leadId?:string; lead_id?:string};
 type Stage = HflaDiagnostic;
-export function plannerFunnel(root: HTMLElement, length: 4|8) {
+export function plannerFunnel(root: HTMLElement, length: 4|5|8) {
   let step = 1, started = false, ended = false, exited = false;
   const measurement = () => window.hflaMeasure;
   const context = ():HflaStep => ({

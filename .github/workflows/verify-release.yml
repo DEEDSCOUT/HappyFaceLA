@@ -55,3 +55,13 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify Planner v2 policy, native and JSON intake, challenge and D1 projection
+        run: node --experimental-strip-types --test tests/api/event-v2.mjs tests/api/intake-v2.mjs tests/api/challenge-v2.mjs
+
+      - name: Check both site builds
+        run: |
+          npm run qa:postbuild
+          HFLA_INTAKE_V2_ENABLED=true HFLA_LOCAL_DEMO=1 npm run build
+          npm run qa:postbuild
+          node tests/api/v2-built.mjs

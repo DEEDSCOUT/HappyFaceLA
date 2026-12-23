@@ -2,6 +2,30 @@ import { directFields, hireFields, HIRE, LEAD_PAGES, PACKAGES, SOCCER } from "./
 import { validReceipt } from "./receipt.ts";
 
 const MAX_BYTES = 64 * 1024;
+const nativeRequests = new WeakSet<Request>();
+export const isNativeRequest = (request: Request) => nativeRequests.has(request);
+
+function nativeV2(data: URLSearchParams): Record<string, unknown> | null {
+  const allowed = [
+    'source_page', 'intakeVersion', 'inquiryType', 'firstName', 'lastName', 'phone', 'email',
+    'preferredContactMethod', 'specialRequests', 'selectedPackage', 'honeypot', 'cf-turnstile-response',
+    'eventType', 'eventDate', 'startTime', 'endTime', 'locationMode', 'street', 'city', 'state',
+    'zip', 'venueName', 'countMode', 'allServices', 'staffingModel', 'coverageChoice',
+  ];
+  const result: Record<string, unknown> = {};
+  for (const key of [...allowed, 'consent', 'timeUnsure', 'children']) {
+    if (data.getAll(key).length > 1) return null;
+    if (allowed.includes(key) && data.has(key)) result[key] = data.get(key);
+  }
+  result.consent = data.get('consent') === 'true';
+  result.services = [...data.getAll('services'), ...data.getAll('services[]')];
+  result.gallerySlugs = data.getAll('gallerySlugs');
+  result.timeUnsure = ['true', 'on'].includes(data.get('timeUnsure') ?? '');
+  const count = data.get('children');
+  if (count && !/^\d+$/.test(count)) return null;
+  result.children = count ? Number(count) : null;
+  return result;
+}
 
 // Static messages only. Never echo inputs, downstream errors or a reference in HTML or a redirect.
 function notice(status: number) {
@@ -95,17 +119,22 @@ export async function wrapNative(
     return notice(400);
   }
   if (!data) return notice(413);
-  if (data.get("honeypot")?.trim() || !validFields(data, url.pathname)) return notice(400);
+  const versioned = data.has('intakeVersion') || data.has('inquiryType');
+  if (data.get("honeypot")?.trim() || (!versioned && !validFields(data, url.pathname))) return notice(400);
 
   // Native submissions have no client-generated key. The server uses its normalized fallback.
-  const payload = url.pathname === "/api/quote-request" ? hireFields(data) : directFields(data);
+  const payload = versioned ? nativeV2(data)
+    : url.pathname === "/api/quote-request" ? hireFields(data) : directFields(data);
+  if (!payload) return notice(400);
   const headers = new Headers(request.headers);
   headers.delete("content-length");
   headers.delete("transfer-encoding");
   headers.delete("referer");
   headers.set("content-type", "application/json");
   try {
-    const response = await handler(new Request(url, { method: "POST", headers, body: JSON.stringify(payload) }));
+    const adapted = new Request(url, { method: "POST", headers, body: JSON.stringify(payload) });
+    nativeRequests.add(adapted);
+    const response = await handler(adapted);
     if (response.status !== 200 || response.redirected) return notice(response.status >= 400 ? response.status : 502);
     return notice(validReceipt(await response.json()) ? 200 : 502);
   } catch {

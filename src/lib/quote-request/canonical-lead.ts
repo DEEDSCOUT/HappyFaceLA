@@ -17,6 +17,8 @@
 import { addMinutesToTime } from '../booking/availability-validation.ts';
 import { getTravelFee } from '../booking/pricing-engine.ts';
 import type { SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
+import type { EventV2, Projection } from '../forms/event-v2.ts';
+import { notificationV2 } from './notification-v2.ts';
 
 export type LeadEndpoint = 'quote-request' | 'lead-adapter';
 
@@ -138,6 +140,15 @@ export interface CanonicalLeadInput {
 }
 
 export interface CanonicalPlanMyPartyLead {
+  selectedPackage?: string;
+  lookbookInspirations?: { public_look_slug: string }[];
+  wizardVersion?: string;
+  submittedAt?: string | null;
+  travelBand?: string;
+  intakeV2?: { version: '2'; gallerySlugs: string[] } & (
+    | { inquiryType: 'general' }
+    | { inquiryType: 'quote'; event: EventV2; projection: Projection; coverageChoice: string | null }
+  );
   wave4?: SubmissionAttribution;
   leadId: string;
   endpoint: LeadEndpoint;
@@ -703,6 +714,7 @@ export function buildCanonicalNotificationPayload(lead: CanonicalPlanMyPartyLead
     owner_review_notes: lead.ownerReviewNotes,
     is_internal_test: lead.isInternalTest,
     internal_test_reason: lead.internalTestReason,
+    ...(lead.intakeV2 ? notificationV2(lead, lead.intakeV2) : {}),
   };
 }
 

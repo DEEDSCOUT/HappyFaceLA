@@ -2,6 +2,7 @@ import type { D1Database } from '../booking/availability-types.ts';
 import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
 import { adsAllowed } from '../outcome-measurement/submission-attribution.ts';
 import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
+import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { makeCandidate } from './intake-effects.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
 import {
@@ -9,7 +10,8 @@ import {
   type CanonicalPlanMyPartyLead,
 } from './canonical-lead.ts';
 
-export type IntakeEnv = ConversionHandoffEnv & {
+export type IntakeEnv = ConversionHandoffEnv & V2ChallengeEnv & {
+  HFLA_INTAKE_V2_ENABLED?: string;
   AVAILABILITY_D1?: D1Database;
   PHASE2A_DISPATCH_ENABLED?: string;
   MAKE_WEBHOOK_API_KEY?: string;
@@ -180,13 +182,18 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // Neither the key nor the delivery capabilities belong in storage.
     if (enabled) proofs = await dispatchProofs(env, id, {received_at: canonical.createdAt, request_fingerprint: hash});
     const stored = proofs ? { ...canonical, callbackVersion: 1 } : canonical;
+    // Fail closed if the UI flag precedes the additive migration. Check in the
+    // actual write so a missing trigger cannot create an unprojected receipt.
+    const requiresCapacity = canonical.intakeV2?.inquiryType === 'quote';
     const inserted = await db.prepare(
       "INSERT INTO website_intake (website_lead_id, route, source_page, received_at, " +
       "idempotency_key, key_kind, request_fingerprint, canonical_payload_json, dispatch_state, dispatch_updated_at) " +
       "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " +
+      (requiresCapacity ? "EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' " +
+        "AND name='website_intake_project_capacity' AND tbl_name='website_intake') AND " : "") +
       (permit ? "unixepoch() < ? " :
-      "? = 1 OR NOT EXISTS (" +
-      "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?) ") +
+      "(? = 1 OR NOT EXISTS (" +
+      "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?)) ") +
       "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
     ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
       hash, JSON.stringify(stored), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
@@ -226,7 +233,8 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     }
   }
   const consent = canonical.wave4?.consent;
-  const eligible = !!clientKey && !input.canary && !!consent && adsAllowed(consent)
+  const eligible = canonical.intakeV2?.inquiryType !== 'general' &&
+    !!clientKey && !input.canary && !!consent && adsAllowed(consent)
     && consent.analytics_storage === 'granted' && canonical.consentAcknowledgement
     && !canonical.isInternalTest && !canonical.duplicateOfLeadId;
   return success(id, false, new Set(), eligible);

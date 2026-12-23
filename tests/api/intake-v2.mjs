@@ -1,0 +1,384 @@
+// All traffic is intercepted in-process. SQLite is exclusively in memory.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createDb } from '../../scripts/phase2a-db.mjs';
+import { onRequest as lead } from '../../functions/api/lead.ts';
+import { onRequest as quote } from '../../functions/api/quote-request.ts';
+import { onRequest as confirm } from '../../functions/api/intake/confirm-effect.ts';
+import { receiveConversion } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+import { CAPACITY_COLUMNS } from '../../src/lib/quote-request/notification-v2.ts';
+import { HIRE, LEAD_PAGES } from '../../src/lib/forms/payload.ts';
+import { gmailDraft, positions, rawAppend } from '../fixtures/v2/receiver.mjs';
+
+const migration = name => readFileSync(new URL('../../migrations/d1/' + name + '.sql', import.meta.url), 'utf8');
+const upgrade = migration('0011_intake_capacity_v2');
+const hostname = 'happyfacesla.com';
+const origin = 'https://' + hostname;
+const random = () => crypto.randomUUID();
+const email = ['synthetic', 'example.invalid'].join('@');
+const channels = [[lead, '/contact/'], [quote, '/plan-my-party/'], [quote, HIRE]];
+const base = source_page => ({
+  intakeVersion: '2', inquiryType: 'quote', source_page,
+  firstName: 'Synthetic', lastName: 'Fixture', email, phone: '', preferredContactMethod: 'email',
+  consent: true, specialRequests: 'Synthetic notes', honeypot: '', 'cf-turnstile-response': random(),
+  quoteRequestIdempotencyKey: 'qrq_' + random(), gallerySlugs: ['festival-stars'],
+  eventType: 'birthday-party', eventDate: '2099-03-16', services: ['face-painting', 'face-gems'],
+  startTime: '12:00', endTime: '13:30', timeUnsure: false, locationMode: 'zip_only', city: 'Fixture',
+  street: 'Stale value', state: 'Stale state', zip: '90001', venueName: '',
+  countMode: 'exact', children: 19, allServices: 'yes', staffingModel: 'multi_skill',
+  coverageChoice: 'recommended',
+});
+const granted = { consent: { analytics_storage: 'granted', ad_storage: 'granted', ad_user_data: 'granted' } };
+
+function setup(t, { legacy = false, upgraded = true } = {}) {
+  const db = createDb();
+  const { sql } = db;
+  t.after(() => sql.close());
+  if (legacy) {
+    const ddl = sql.prepare("SELECT sql FROM sqlite_schema WHERE name='quote_requests'").get().sql;
+    sql.exec('DROP TABLE quote_requests');
+    sql.exec(ddl.replace('idempotency_key TEXT NOT NULL UNIQUE', "$& CHECK (idempotency_key GLOB 'qrq_*')"));
+  }
+  for (const name of ['0008_quote_projection_key', '0009_web_conversion_handoffs', '0010_payment_receipts']) {
+    sql.exec(migration(name));
+  }
+  if (upgraded) sql.exec(upgrade);
+  const env = {
+    HFLA_INTAKE_V2_ENABLED: 'true', TURNSTILE_SECRET_KEY: random(), TURNSTILE_HOSTNAME: hostname,
+    AVAILABILITY_D1: db, PHASE2A_DISPATCH_ENABLED: 'true', QUOTE_REQUEST_MAKE_WEBHOOK_URL: 'https://receiver.invalid',
+    WEB_LEAD_CONVERSION_HANDOFF_ENABLED: 'true', WEB_LEAD_CONVERSION_HANDOFF_DB: 'AVAILABILITY_D1',
+  };
+  const deliveries = [];
+  const verified = new Set();
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+      const token = options.body.get('response');
+      const success = !verified.has(token) && options.body.get('secret') === env.TURNSTILE_SECRET_KEY;
+      verified.add(token);
+      return Response.json({ success, hostname, action: 'intake_v2' });
+    }
+    assert.ok(url === new URL(env.QUOTE_REQUEST_MAKE_WEBHOOK_URL).href);
+    const candidate = JSON.parse(options.body);
+    const projected = candidate.inquiry_type === 'quote'
+      ? sql.prepare('SELECT 1 FROM website_intake_capacity WHERE website_lead_id=?').get(candidate.website_lead_id)
+      : null;
+    deliveries.push({ candidate, projected: Boolean(projected) });
+    return new Response(null, { status: 202 });
+  });
+  async function post(handler, body, headers = {}) {
+    const path = handler === lead ? '/api/lead' : '/api/quote-request';
+    const native = body instanceof URLSearchParams;
+    const request = new Request(origin + path, { method: 'POST',
+      headers: { origin, 'sec-fetch-site': 'same-origin', 'cf-connecting-ip': random(),
+        'content-type': native ? 'application/x-www-form-urlencoded' : 'application/json', ...headers },
+      body: native ? body : JSON.stringify(body),
+    });
+    const result = await handler({ request, env });
+    return { status: result.status, ...(native ? { html: await result.text() } : await result.json()) };
+  }
+  const count = table => sql.prepare('SELECT count(*) AS n FROM ' + table).get().n;
+  const capacity = id => sql.prepare('SELECT * FROM website_intake_capacity WHERE website_lead_id=?').get(id);
+  const saved = id => JSON.parse(sql.prepare(
+    'SELECT canonical_payload_json FROM website_intake WHERE website_lead_id=?').get(id).canonical_payload_json);
+  return { sql, env, deliveries, verified, post, count, capacity, saved };
+}
+
+for (const legacy of [false, true]) {
+  test((legacy ? 'legacy qrq_' : 'fresh') + ' upgrade adds just a table and trigger and leaves existing rows untouched', async t => {
+    const { sql, env, post, count, deliveries, verified } = setup(t, { legacy, upgraded: false });
+    delete env.HFLA_INTAKE_V2_ENABLED;
+    const old = { source_page: '/plan-my-party/', firstName: 'Fixture', email, consentAcknowledgement: true,
+      quoteRequestIdempotencyKey: 'qrq_' + random() };
+    const before = await post(quote, old);
+    assert.ok(before.persisted);
+    assert.equal(verified.size, 0);
+    assert.equal('intake_version' in deliveries[0].candidate, false);
+    assert.equal('owner_summary_html' in deliveries[0].candidate, false);
+    assert.equal((await post(quote, base('/plan-my-party/'))).status, 400);
+    const schema = () => sql.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name").all();
+    const previous = schema();
+    const rows = () => sql.prepare('SELECT * FROM website_intake').all();
+    const prior = rows();
+    sql.exec(upgrade);
+    assert.deepEqual(schema().filter(row => !['website_intake_capacity','website_intake_project_capacity'].includes(row.name)), previous);
+    assert.equal(schema().length, previous.length + 2);
+    assert.equal(count('website_intake_capacity'), 0);
+    assert.ok((await post(quote, old)).duplicate);
+    assert.deepEqual(rows(), prior);
+    env.HFLA_INTAKE_V2_ENABLED = 'true';
+    const incoming = base('/plan-my-party/');
+    const result = await post(quote, incoming);
+    assert.ok(result.persisted);
+    const keys = sql.prepare('SELECT q.idempotency_key AS projected, i.idempotency_key AS shared FROM quote_requests q ' +
+      'JOIN website_intake i ON q.lead_id=i.website_lead_id WHERE q.lead_id=?').get(result.lead_id);
+    assert.equal(keys.projected, 'qrq_' + keys.shared);
+    assert.equal(count('website_intake_capacity'), 1);
+    assert.ok(deliveries[1].projected);
+    assert.deepEqual(sql.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(sql.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  });
+}
+
+test('missing migration and failed projection both prevent receipt, effects and transport', async t => {
+  const { post, deliveries, sql, count } = setup(t, { upgraded: false });
+  const body = base('/plan-my-party/');
+  assert.equal((await post(quote, body)).status, 503);
+  sql.exec(upgrade);
+  sql.exec("CREATE TRIGGER fail_projection BEFORE INSERT ON website_intake_capacity BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+  assert.equal((await post(quote, { ...body, 'cf-turnstile-response': random() })).status, 503);
+  for (const table of ['website_intake', 'website_intake_effects', 'quote_requests', 'website_intake_capacity']) {
+    assert.equal(count(table), 0);
+  }
+  assert.equal(deliveries.length, 0);
+});
+
+for (const [handler, source] of channels) {
+  test(source + ' recomputes server values and preserves one dispatch and one sidecar on retries', async t => {
+    const { post, deliveries, count, capacity, saved } = setup(t, { legacy: true });
+    const body = { ...base(source), bookingMinutes: 1, requiredArtistCount: 99, selectedCapacity: 99,
+      systemEstimatedTotalCents: 1, quoteClassification: 'instant', policyVersion: 'untrusted', travelMiles: 2 };
+    const responses = await Promise.all([body, { ...body, 'cf-turnstile-response': random() }].map(b => post(handler, b)));
+    const first = responses.find(r => r.duplicate === false);
+    assert.ok(first?.persisted && responses.some(r => r.duplicate === true && r.lead_id === first.lead_id));
+    const row = capacity(first.lead_id);
+    assert.deepEqual([row.policy_version, row.selected_artists, row.selected_capacity, row.minutes_per_child,
+      row.children_per_artist, row.booking_minutes], ['capacity-v2.0', 2, 36, 5, 18, 90]);
+    assert.equal(count('website_intake_effects'), 3);
+    assert.equal(count('website_intake_capacity'), 1);
+    assert.equal(count('quote_requests'), handler === quote ? 1 : 0);
+    const leadRecord = saved(first.lead_id);
+    assert.equal(leadRecord.intakeV2.event.street, '');
+    assert.equal(leadRecord.intakeV2.event.state, '');
+    assert.equal(leadRecord.systemEstimatedTotalCents, null);
+    assert.equal(leadRecord.quoteClassification, 'custom-quote-required');
+    assert.equal(deliveries[0].candidate.required_artist_count, 2);
+    assert.ok(deliveries[0].projected && !first.delivery_verified);
+    assert.equal((await post(handler, body)).status, 403);
+    assert.equal((await post(handler, { ...body, children: 21, 'cf-turnstile-response': random() })).status, 409);
+    assert.equal(deliveries.length, 1);
+    assert.ok(!JSON.stringify([deliveries, saved(first.lead_id), first]).includes(body['cf-turnstile-response']));
+  });
+
+  test(source + ' distinguishes large, uncertain and unsupported events without inventing staffing', async t => {
+    const { post, capacity, saved, deliveries } = setup(t, { legacy: true });
+    for (const [changes, reason] of [
+      [{ children: 257 }, 'large_event'],
+      [{ countMode: 'unsure', children: null }, 'unknown_count'],
+      [{ timeUnsure: true, startTime: '', endTime: '' }, 'time_unsure'],
+      [{ services: ['henna', 'face-painting', 'glitter-tattoos', 'balloon-twisting'] }, 'too_many_services'],
+      [{ services: ['henna', 'balloon-twisting'], allServices: 'unsure' }, 'mixed_services'],
+    ]) {
+      const body = { ...base(source), ...changes, coverageChoice: 'manual' };
+      const receipt = await post(handler, body);
+      assert.ok(receipt.persisted);
+      const row = capacity(receipt.lead_id);
+      assert.equal(row.participating_children, body.children);
+      assert.equal(row.review_reason, reason);
+      assert.equal(row.selected_artists, null);
+      assert.equal(row.selected_capacity, null);
+      assert.equal(saved(receipt.lead_id).intakeV2.event.children, body.children);
+      const { candidate } = deliveries.at(-1);
+      assert.equal(candidate.participating_children, body.children);
+      assert.equal(candidate.capacity_review_reason, reason);
+      assert.equal(candidate.required_artist_count, null);
+      assert.equal(candidate.requested_minutes, body.timeUnsure ? null : 90);
+    }
+  });
+
+  test(source + ' blocks downgrades, malformed inputs, missing challenge and origin mismatches', async t => {
+    const { post, deliveries, count, env } = setup(t);
+    for (const changes of [
+      { intakeVersion: undefined }, { intakeVersion: 2 }, { inquiryType: undefined }, { firstName: ' ' },
+      { lastName: '' }, { consent: 'true' }, { consent: false, consentAcknowledgement: true },
+      { email: 'invalid' }, { email: email + '\r\nBcc: synthetic' }, { preferredContactMethod: 'text', phone: '' },
+      { zip: '9988' }, { zip: '90210-1234' }, { city: '' }, { locationMode: 'full_address', street: '' },
+      { locationMode: 'full_address', state: '' }, { children: 1.5 }, { eventDate: '2099-02-30' },
+      { eventDate: '2001-01-01' },
+      { endTime: '11:59' }, { services: ['invalid'] }, { coverageChoice: 'manual' }, { coverageChoice: undefined },
+      { coverageChoice: 'limited', children: 10 }, { sourcePage: '/other/' }, { gallerySlugs: ['<script>'] },
+    ]) assert.equal((await post(handler, { ...base(source), ...changes })).status, 400);
+    assert.equal((await post(handler, { ...base(source), 'cf-turnstile-response': undefined })).status, 403);
+    assert.equal((await post(handler, base(source), { origin: 'null' })).status, 403);
+    assert.equal((await post(handler, base(source), { 'sec-fetch-site': 'cross-site' })).status, 403);
+    delete env.TURNSTILE_SECRET_KEY;
+    assert.equal((await post(handler, base(source))).status, 503);
+    assert.equal(count('website_intake'), 0);
+    assert.equal(deliveries.length, 0);
+  });
+}
+
+test('all form sources require V2 and only Contact accepts a general question', async t => {
+  const { post, deliveries, count, saved } = setup(t);
+  for (const source of LEAD_PAGES) {
+    const request = base(source);
+    assert.equal((await post(lead, { ...request, intakeVersion: undefined, inquiryType: undefined })).status, 400);
+    assert.equal((await post(lead, request)).status, 200);
+    if (source !== '/contact/') {
+      assert.equal((await post(lead, { ...base(source), inquiryType: 'general' })).status, 400);
+    }
+  }
+  for (const path of [HIRE, '/plan-my-party/', '/contact/']) {
+    assert.equal((await post(quote, { ...base(path), inquiryType: 'general' })).status, 400);
+  }
+  const general = { ...base('/contact/'), inquiryType: 'general', wave4: granted, specialRequests: 'A question?' };
+  assert.equal((await post(lead, { ...general, specialRequests: '' })).status, 400);
+  const response = await post(lead, general);
+  const retry = await post(lead, { ...general, 'cf-turnstile-response': random() });
+  assert.ok(response.persisted && retry.duplicate);
+  assert.ok(!response.conversion_eligible && !retry.conversion_eligible && !response.conversion_permit);
+  assert.equal(count('web_conversion_handoffs_v1'), 0);
+  assert.equal(count('web_conversion_eligible_receipts_v1'), 0);
+  assert.equal(count('website_intake_capacity'), LEAD_PAGES.size);
+  assert.equal(saved(response.lead_id).intakeV2.event, undefined);
+  assert.equal(saved(response.lead_id).wave4, undefined);
+  const { candidate } = deliveries.at(-1);
+  assert.equal(candidate.inquiry_type, 'general');
+  assert.ok(candidate.owner_summary_html.includes('General question'));
+  assert.ok(!candidate.owner_summary_html.includes('Street'));
+  assert.equal(candidate.quote_classification, null);
+  assert.equal(candidate.participating_children, null);
+  assert.equal(candidate.event_zip, null);
+  assert.equal(candidate.selected_capacity, null);
+  assert.equal(candidate.manual_review_required, false);
+});
+
+test('escaped owner summary and complete RAW AQ–BN extension preserve the original 42 columns and leading zero', async t => {
+  const { post, saved, capacity, deliveries } = setup(t);
+  const body = { ...base('/contact/'), locationMode: 'full_address', street: 'One & Two', state: 'CA',
+    zip: '01234', venueName: '=1+1', selectedPackage: 'Family & friends', countMode: 'approximate',
+    specialRequests: '<b> & "quoted" \'notes\'</b>', gallerySlugs: undefined,
+    lookbook_inspirations: [{ public_look_slug: 'festival-stars', private_note: 'never forward' }],
+    wave4: { ...granted, latest: { at: Date.now(), params: { gclid: 'id_should_stay_private' } } },
+  };
+  const result = await post(lead, body);
+  const { candidate } = deliveries[0];
+  const prior = Array.from({ length: 42 }, (_, i) => i === 1 ? result.lead_id : 'original-' + i);
+  const append = rawAppend(prior, candidate);
+  assert.deepEqual(CAPACITY_COLUMNS, Object.values(positions));
+  assert.equal(new Set(CAPACITY_COLUMNS).size, 24);
+  assert.equal(append.valueInputOption, 'RAW');
+  assert.equal(append.values[0].length, 66);
+  assert.deepEqual(append.values[0].slice(0, 42), prior);
+  assert.deepEqual(append.values[0].slice(42), [
+    '2', 'quote', 'full_address', 'One & Two', 'CA', '01234', '=1+1', '13:30', false,
+    'approximate', 19, 'yes', 'multi_skill', 'capacity-v2.0', 90, 90, 5, 18, 'recommended', 36,
+    true, '', 2, '13:30',
+  ]);
+  assert.equal(candidate.exact_child_count, 'Not provided');
+  assert.equal(candidate.child_count_confidence, 'estimated_bucket');
+  assert.equal(candidate.selected_package, body.selectedPackage);
+  assert.deepEqual(candidate.gallery_slugs, ['festival-stars']);
+  const draft = gmailDraft(candidate, 'fallback');
+  assert.equal(draft.replyTo, email);
+  assert.equal(gmailDraft({ ...candidate, email: email + '\r\nBcc: invalid' }, 'fallback').replyTo, 'fallback');
+  assert.ok(draft.html.includes('One &amp; Two') && draft.html.includes('&lt;b&gt; &amp; &quot;quoted&quot; &#39;notes&#39;&lt;/b&gt;'));
+  assert.ok(!draft.html.includes('<b>') && !draft.html.includes('$'));
+  assert.ok(!JSON.stringify(candidate).includes('id_should_stay_private'));
+  assert.ok(!JSON.stringify([candidate, saved(result.lead_id)]).includes('never forward'));
+  const minimal = JSON.stringify(capacity(result.lead_id));
+  for (const value of [body.street, body.venueName, body.zip, body.email, body.specialRequests]) {
+    assert.ok(!minimal.includes(value));
+  }
+  assert.throws(() => rawAppend(prior.slice(1), candidate));
+  assert.throws(() => rawAppend(prior, { ...candidate, website_lead_id: random() }));
+});
+
+test('recommended, limited and flexible preserve the requested window separately from chosen service and booking minutes', async t => {
+  const { post, deliveries, capacity } = setup(t);
+  for (const [coverageChoice, artists, served, bookingMinutes, end] of [
+    ['recommended', 2, 36, 90, '13:30'], ['limited', 1, 18, 90, '13:30'], ['flexible', 1, 24, 120, '14:00'],
+  ]) {
+    const result = await post(quote, { ...base('/plan-my-party/'), coverageChoice });
+    const row = capacity(result.lead_id);
+    const { candidate } = deliveries.at(-1);
+    assert.deepEqual([row.selected_artists, row.selected_capacity, row.booking_minutes, row.selected_end_time],
+      [artists, served, bookingMinutes, end]);
+    assert.deepEqual([candidate.required_artist_count, candidate.selected_capacity, candidate.booking_minutes,
+      candidate.selected_end_time], [artists, served, bookingMinutes, end]);
+    assert.equal(row.requested_end_time, '13:30');
+    assert.equal(row.requested_minutes, 90);
+    assert.equal(candidate.preferred_start_time, '12:00');
+    assert.equal(candidate.requested_end_time, '13:30');
+  }
+});
+
+test('native form uses the same checks, no invented coverage choice, no leaked field or receipt in HTML', async t => {
+  const { post, deliveries, count, capacity } = setup(t);
+  const raw = { ...base('/contact/') };
+  delete raw.coverageChoice;
+  delete raw.quoteRequestIdempotencyKey;
+  const data = new URLSearchParams();
+  for (const [key, value] of Object.entries(raw)) {
+    for (const v of Array.isArray(value) ? value : [value]) data.append(key, v);
+  }
+  data.delete('cf-turnstile-response');
+  assert.equal((await post(lead, data)).status, 403);
+  data.append('cf-turnstile-response', random());
+  data.append('zip', raw.zip);
+  assert.equal((await post(lead, data)).status, 400);
+  data.set('zip', raw.zip);
+  const result = await post(lead, data);
+  assert.equal(result.status, 200);
+  const { candidate } = deliveries[0];
+  const row = capacity(candidate.website_lead_id);
+  assert.ok(!result.html.includes(raw.email) && !result.html.includes(candidate.website_lead_id));
+  assert.equal(row.coverage_choice, null);
+  assert.equal(row.selected_artists, null);
+  assert.equal(row.review_reason, 'coverage_not_selected');
+  assert.equal(candidate.coverage_choice, null);
+  data.set('cf-turnstile-response', random());
+  assert.equal((await post(lead, data)).status, 200);
+  assert.equal(count('website_intake'), 1);
+  assert.equal(deliveries.length, 1);
+});
+
+test('consent permits exactly one successful claim for the stored V2 quote', async t => {
+  const { post, env, count } = setup(t);
+  const body = { ...base('/plan-my-party/'), wave4: granted };
+  const response = await post(quote, body);
+  assert.ok(response.conversion_eligible && response.conversion_permit);
+  const replay = await post(quote, { ...body, 'cf-turnstile-response': random() });
+  assert.ok(replay.duplicate && !replay.conversion_permit);
+  const claim = async () => (await receiveConversion(new Request(origin + '/api/conversion-handoff', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ lead_id: response.lead_id, conversion_permit: response.conversion_permit }),
+  }), env)).json();
+  assert.equal((await claim()).accepted, true);
+  assert.equal((await claim()).accepted, false);
+  const declined = await post(quote, base('/plan-my-party/'));
+  assert.ok(declined.persisted && !declined.conversion_eligible && !declined.conversion_permit);
+  assert.equal(count('web_conversion_handoffs_v1'), 1);
+});
+
+test('callback evidence remains independent of transport acceptance and replays do not duplicate effects', async t => {
+  const { env, post, sql, deliveries, count } = setup(t);
+  Object.assign(env, {
+    PHASE2A_DISPATCH_ENABLED: 'native', MAKE_WEBHOOK_API_KEY: random(), MAKE_CALLBACK_API_KEY: random(),
+    MAKE_CALLBACK_PROOF_KEY: random(),
+    QUOTE_REQUEST_MAKE_WEBHOOK_URL: new URL('/' + random(), 'https://' + ['hook', 'us1', 'make', 'com'].join('.')).href,
+  });
+  const request = base('/plan-my-party/');
+  const result = await post(quote, request);
+  assert.ok(result.persisted && !result.delivery_verified && !result.notification_ack && !result.sheet_ack);
+  const { candidate } = deliveries[0];
+  const callback = body => confirm({ env, request: new Request(origin + '/api/intake/confirm-effect', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'X-HFLA-Callback-Key': env.MAKE_CALLBACK_API_KEY },
+    body: JSON.stringify(body),
+  }) });
+  const evidence = () => (random() + random()).replaceAll('-', '');
+  for (const [provider, effect, proof] of [
+    ['sheets', 'sheetWritten', candidate.sheet_callback_proof],
+    ['gmail', 'ownerNotificationSent', candidate.owner_callback_proof],
+  ]) {
+    const body = { website_lead_id: result.lead_id, provider, effect, proof, evidence_sha256: evidence() };
+    assert.equal((await callback(body)).status, 204);
+    assert.equal((await callback(body)).status, 204);
+    assert.equal((await callback({ ...body, evidence_sha256: evidence() })).status, 409);
+  }
+  const replay = await post(quote, { ...request, 'cf-turnstile-response': random() });
+  assert.ok(replay.duplicate && replay.notification_ack && replay.sheet_ack && !replay.delivery_verified);
+  assert.equal(count('website_intake_evidence'), 2);
+  assert.deepEqual(Object.values(sql.prepare('SELECT owner_notification_sent, sheet_written FROM quote_requests').get()), [1, 1]);
+  assert.equal(deliveries.length, 1);
+});
