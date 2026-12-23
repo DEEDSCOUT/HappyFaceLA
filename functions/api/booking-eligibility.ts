@@ -2,7 +2,9 @@
 // Server-side eligibility, pricing, and D1 availability assessment.
 // Estimates do not reserve a slot or enable Checkout.
 
-import { calculateCapacity, resolveKidsCount } from '../../src/lib/booking/capacity-engine.ts';
+import {
+  calculateCapacity, isServiceWindow, resolveKidsCount, supportsPaintingCapacity,
+} from '../../src/lib/booking/capacity-engine.ts';
 import { assessEligibility } from '../../src/lib/booking/eligibility.ts';
 import type { D1Database } from '../../src/lib/booking/availability-types.ts';
 import { findEligibleAvailabilitySlot } from '../../src/lib/booking/availability-store.ts';
@@ -43,7 +45,28 @@ export const onRequestPost = async (context: { request: Request; env: Env }): Pr
     travelMiles,
   } = parsed.value;
 
+  if (durationMinutes !== 60 && !isServiceWindow(durationMinutes)) {
+    return json({ ok: false, error: 'Choose a service window in 30-minute increments starting at 90 minutes.' }, 400);
+  }
   const kidsCount = resolveKidsCount(kidsCountBucket, kidsCountActual);
+  // Keep the requested window even if we cannot calculate a team or check a slot.
+  if (kidsCount === null || !supportsPaintingCapacity(services) || durationMinutes === 60) {
+    const reasons: string[] = [];
+    if (kidsCount === null) reasons.push('child-count-unknown');
+    if (!supportsPaintingCapacity(services)) {
+      reasons.push(services.includes('combo') ? 'combo-service' : 'service-not-supported-for-instant-book');
+    }
+    if (durationMinutes === 60) reasons.push('below-min-duration');
+    return json({
+      ok: true, status: 'custom-review', reasons,
+      capacityResult: { requiredArtistCount: null, serviceWindowMinutes: durationMinutes },
+      pricing: null,
+      availability: {
+        status: 'unknown', canEstimate: false, paymentAllowed: false,
+        message: 'We’ll review your requested time and services for a custom quote.',
+      },
+    });
+  }
   const capacity = calculateCapacity({
     kidsCount,
     designStyle,

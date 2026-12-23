@@ -42,10 +42,30 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       const params = new URLSearchParams(location.search);
       const service = params.get('service');
       const choices = { 'face-painting': 'Face painting', 'balloon-twisting': 'Balloon twisting', 'face-gems': 'Face gems' };
-      if (!service || !Object.hasOwn(choices, service)) return;
-      try { if (sessionStorage.getItem('hflaWizardProgressV1')) return; } catch { /* No draft available. */ }
       const banner = document.getElementById('lookbook-prefill-banner');
       if (!banner) return;
+      try {
+        const draft = JSON.parse(sessionStorage.getItem('hflaWizardProgressV1') || 'null');
+        const age = Date.now() - draft?.savedAt;
+        const fresh = performance.getEntriesByType('navigation')[0]?.type === 'navigate' &&
+          ['service', 'design_style', 'inspiration_board', 'inspirations'].some(key => params.has(key));
+        if (!fresh && age >= 0 && age < 30 * 60_000) {
+          // Titled looks and multi-image boards wrap differently. For Step 7
+          // reserve only their measured footprint, never saved text or URLs.
+          const box = draft.bannerBox;
+          if (draft.currentStep === 7 && box?.width === innerWidth &&
+              Number.isInteger(box.height) && box.height > 0 && box.height <= 1600) {
+            banner.style.minHeight = box.height + 'px';
+            banner.classList.remove('hidden');
+            return;
+          }
+          // Match the original inspiration, independent of later service or style edits.
+          const saved = draft.answers;
+          if (saved?.lookbookService !== service || saved.publicLookTitle ||
+              !Array.isArray(saved.lookbookInspirations) || saved.lookbookInspirations.length) return;
+        }
+      } catch { /* No usable draft. */ }
+      if (!service || !Object.hasOwn(choices, service)) return;
       banner.textContent = "Party Lookbook inspiration selected: " + choices[service] + ". You can adjust every answer before sending your request.";
       banner.classList.remove('hidden');
     })();
@@ -57,6 +77,9 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     <WizardProgress totalSteps={8} />
   </div>
 
+  <p id="wizard-storage-notice" class="hidden mb-3 text-sm text-slate-700" role="status">
+    You can finish in this tab. Your browser can't save progress, so refreshing will clear your answers.
+  </p>
   <div id="wizard-steps-container">
     <StepEventType />
     <StepServices />
@@ -113,7 +136,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       </li>
       <li class="flex items-start gap-2">
         <span class="text-orange-500 font-bold mt-0.5" aria-hidden="true">•</span>
-        <span>When an instant quote is available, a <strong>20% Availability Hold</strong> authorizes the retainer. Happy Faces LA confirms artist availability and sends confirmation before the booking is final.</span>
+        <span>We'll check availability and contact you with a custom quote.</span>
       </li>
     </ul>
     <p id="wizard-confirm-email" class="mt-4 text-sm text-slate-600"></p>
@@ -160,13 +183,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     KIDS_LABELS,
   } from '../../lib/wizard/recommendation-engine.ts';
   import { validateStep, isDateInPast } from '../../lib/wizard/validation.ts';
-  import { calculateCapacity, resolveKidsCount } from '../../lib/booking/capacity-engine.ts';
-  import { assessEligibility } from '../../lib/booking/eligibility.ts';
-  import {
-    classifyQuoteOutcome,
-    CLASSIFICATION_LABELS,
-    CUSTOM_PLAN_COPY,
-  } from '../../lib/wizard/quote-classification.ts';
+  import { getMinutesPerChild, isServiceWindow, supportsPaintingCapacity } from '../../lib/booking/capacity-engine.ts';
+  import { SHORT_WINDOWS, LONG_WINDOWS, type DurationOption as Duration } from '../../lib/wizard/types.ts';
   import { submitOutcomeMeasurementBrowserRoute } from '../../lib/outcome-measurement/browser-route.ts';
   import { plannerFunnel } from '../../utils/plannerFunnel';
   import { validReceipt } from '../../lib/forms/receipt.ts';
@@ -177,7 +195,6 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   type Service   = 'face-painting'|'balloon-twisting'|'glitter-tattoos'|'face-gems'|'combo'|'not-sure';
   type Kids      = '1-10'|'11-18'|'19-25'|'26-40'|'40-plus'|'not-sure';
   type Style     = 'quick-cheek-arm'|'standard-party'|'full-face'|'fast-event-menu'|'not-sure';
-  type Duration  = 60|90|120|180|240|'custom'|null;
   type PreferredContactMethod = 'text'|'phone'|'email'|'any';
 
   interface LookbookInspiration {
@@ -248,6 +265,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     lookbookInspirations: [],
   };
   let recommendedDuration: Duration = null;
+  let suggestedWindow = false;
   let initialized = false;
   const WIZARD_PROGRESS_KEY = 'hflaWizardProgressV1';
   const root = qs<HTMLElement>('#hfla-wizard');
@@ -272,9 +290,6 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     'combo':           'Combo package',
     'not-sure':        'Not sure yet',
   };
-  const DURATION_VALUES: Record<string, Duration> = {
-    '60': 60, '90': 90, '120': 120, '180': 180, '240': 240, 'custom': 'custom',
-  };
   const STYLE_LABELS: Record<string, string> = {
     'quick-cheek-arm': 'Quick cheek or arm designs',
     'standard-party':  'Standard party designs',
@@ -287,13 +302,6 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     '1-10': 'e.g. 8', '11-18': 'e.g. 14', '19-25': 'e.g. 22',
     '26-40': 'e.g. 28', '40-plus': 'e.g. 80', 'not-sure': 'e.g. 28',
   };
-  // Customer-safe label for each travel band value emitted by the Step 6 select.
-  const TRAVEL_BAND_LABELS: Record<number, string> = {
-    0:  'Within 20 miles — no travel fee',
-    30: 'More than 20–40 miles — $25 travel fee',
-    50: 'More than 40–60 miles — manual approval required',
-    70: 'More than 60 miles — custom quote',
-  };
 
   // ── Helpers ───────────────────────────────────────────────────
   function qs<T extends Element>(sel: string): T|null {
@@ -304,8 +312,10 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   function persistWizardProgress() {
     try {
+      const bannerHeight = currentStep === 7 ? qs<HTMLElement>('#lookbook-prefill-banner')?.offsetHeight : 0;
       sessionStorage.setItem(WIZARD_PROGRESS_KEY, JSON.stringify({
-        currentStep, savedAt: Date.now(),
+        currentStep, savedAt: Date.now(), suggestedWindow,
+        bannerBox: bannerHeight ? { width: innerWidth, height: bannerHeight } : undefined,
         // Store a retry key only with the matching draft, never with a revised one.
         retryKey: attemptedQuote?.answers === answerSnapshot() ? attemptedQuote.key : undefined,
         answers: {
@@ -314,7 +324,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         },
       }));
     } catch {
-      // Ignore storage access issues.
+      show(qs('#wizard-storage-notice'));
     }
   }
 
@@ -348,25 +358,52 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     try {
       const raw = sessionStorage.getItem(WIZARD_PROGRESS_KEY);
       if (!raw) return false;
-      const parsed = JSON.parse(raw) as { savedAt?: number; retryKey?: unknown; currentStep?: unknown; answers?: Partial<Answers> };
+      const parsed = JSON.parse(raw) as {
+        savedAt?: number; retryKey?: unknown; currentStep?: unknown;
+        answers?: Partial<Answers>; suggestedWindow?: boolean;
+      };
       if (!parsed.answers || !parsed.savedAt || !Number.isFinite(parsed.savedAt) ||
           parsed.savedAt > Date.now() || Date.now() - parsed.savedAt >= 30 * 60_000) {
         sessionStorage.removeItem(WIZARD_PROGRESS_KEY);
         return false;
       }
       const safe = parsed.answers;
+      const isChoice = (value: unknown, labels: Record<string, string>) =>
+        typeof value === 'string' && Object.hasOwn(labels, value);
       if (!Array.isArray(safe.services) || !Array.isArray(safe.lookbookInspirations) ||
-          [safe.eventType, safe.designStyle, safe.kidsCountBucket, ...safe.services].some(
-             v => v!=null && (typeof v!=='string' || !/^[a-z0-9-]{1,52}$/.test(v)))) return false;
+          safe.services.some(s => !isChoice(s, SERVICE_LABELS)) ||
+          safe.lookbookInspirations.some(item => !item || typeof item !== 'object') ||
+          (safe.eventType != null && !isChoice(safe.eventType, EVENT_LABELS)) ||
+          (safe.designStyle != null && !isChoice(safe.designStyle, STYLE_LABELS)) ||
+          (safe.kidsCountBucket != null && !isChoice(safe.kidsCountBucket, KIDS_LABELS)) ||
+          (safe.kidsCountActual != null && (!Number.isInteger(safe.kidsCountActual) ||
+            safe.kidsCountActual < 1 || safe.kidsCountActual > 200)) ||
+          (safe.preferredContactMethod != null && !isPreferredContactMethod(safe.preferredContactMethod)) ||
+          (safe.travelMiles != null && ![0, 30, 50, 70].includes(safe.travelMiles))) return false;
+      for (const key of Object.keys(answers) as Array<keyof Answers>) {
+        if (typeof answers[key] === 'string' && Object.hasOwn(safe, key) && typeof safe[key] !== 'string') return false;
+      }
+      if ([safe.eventDate, safe.eventTime].some(v => v != null && typeof v !== 'string')) return false;
       for (const key of Object.keys(answers) as Array<keyof Answers>) {
         if (Object.hasOwn(safe,key)) Object.assign(answers, { [key]: safe[key] });
       }
-      if (typeof parsed.retryKey === 'string' && /^qrq_[a-z0-9-]{16,90}$/i.test(parsed.retryKey)) {
+      const savedDuration = answers.selectedDurationOption;
+      // Legacy drafts combined long and undecided windows. Return to step 5
+      // for an explicit choice instead of assigning either meaning.
+      if (!isServiceWindow(savedDuration) &&
+          savedDuration !== 'long' && savedDuration !== 'over-8' && savedDuration !== 'undecided') {
+        answers.selectedDurationOption = null;
+      }
+      if (answers.kidsCountBucket === 'not-sure') answers.kidsCountActual = null;
+      suggestedWindow = parsed.suggestedWindow === true && typeof answers.selectedDurationOption === 'number';
+      if (answers.selectedDurationOption !== null && typeof parsed.retryKey === 'string' &&
+          /^qrq_[a-z0-9-]{16,90}$/i.test(parsed.retryKey)) {
         attemptedQuote = { key: parsed.retryKey, answers: answerSnapshot() };
       }
       const savedStep = Number(parsed.currentStep);
       if (Number.isInteger(savedStep) && savedStep >= 1 && savedStep <= TOTAL_STEPS) {
-        currentStep = savedStep;
+        const missingWindow = answers.selectedDurationOption === null || answers.selectedDurationOption === 'long';
+        currentStep = savedStep > 5 && missingWindow ? 5 : savedStep;
       }
       return true;
     } catch {
@@ -426,14 +463,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       }
     }
 
-    if (answers.selectedDurationOption !== null) {
-      const value = String(answers.selectedDurationOption);
-      const input = qs<HTMLInputElement>(`#step5-options input[value="${value}"]`);
-      if (input) {
-        input.checked = true;
-        markOptionSelected('step5-options', value);
-      }
-    }
+    syncDurationControls();
 
     const fieldValues: Array<[string, string | number | null]> = [
       ['eventDate', answers.eventDate],
@@ -456,7 +486,31 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
 
   // Item 8: clear the step-level validation error as soon as the customer acts,
   // so a resolved error never lingers after the field/selection is fixed.
-  function clearValidationError() { hide(qs('#wizard-validation-error')); }
+  function clearValidationError() {
+    hide(qs('#wizard-validation-error'));
+    hide(qs('#step8-error'));
+    root?.querySelector('[aria-invalid="true"]')?.removeAttribute('aria-invalid');
+  }
+
+  function focusInvalidField(field: ReturnType<typeof validateStep>['firstField'] | 'consent') {
+    if (!field) return;
+    const selectors: Partial<Record<typeof field, string>> = {
+      eventType: '#step1-options input',
+      services: '#step2-options input',
+      kidsCountBucket: '#step3-options input',
+      kidsCountActual: '#field-kidsExact',
+      designStyle: '#step4-options input',
+      selectedDurationOption: answers.selectedDurationOption === 'long'
+        ? '#field-longDuration' : '#step5-options input',
+      eventTime: qs<HTMLSelectElement>('#field-eventTimePreset')?.value === 'custom'
+        ? '#field-eventTimeCustom' : '#field-eventTimePreset',
+      preferredContactMethod: '#field-contact-method',
+      consent: '#field-consent5',
+    };
+    const input = qs<HTMLElement>(selectors[field] ?? `#field-${field}`);
+    input?.setAttribute('aria-invalid', 'true');
+    input?.focus();
+  }
 
   function readSafeParam(params: URLSearchParams, key: string, maxLength = 80): string {
     const value = (params.get(key) || '').trim();
@@ -706,6 +760,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       boardItems = boardItems.slice(0, 6);
       if (boardItems.length) {
         answers.lookbookInspirations = boardItems;
+        answers.lookbookDesignStyle = '';
         answers.publicLookSlug = boardItems.map((item) => item.publicLookSlug).join(',');
         answers.publicLookTitle = boardItems.map((item) => item.publicTitle).join(', ');
         answers.lookbookCategory = Array.from(new Set(boardItems.map((item) => item.category).filter(Boolean))).join(', ');
@@ -726,6 +781,14 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     const allowedServices: Service[] = ['face-painting', 'balloon-twisting', 'face-gems'];
     const allowedStyles: Style[] = ['quick-cheek-arm', 'standard-party', 'full-face', 'fast-event-menu', 'not-sure'];
 
+    if (!allowedServices.includes(service) && !allowedStyles.includes(designStyle)) {
+      renderLookbookSelection();
+      return;
+    }
+    // The new link replaces the previous inspiration, even for a service-only link.
+    answers.lookbookInspirations = [];
+    answers.lookbookService = '';
+    answers.lookbookDesignStyle = '';
     if (allowedServices.includes(service)) {
       answers.services = [service];
       answers.lookbookService = service;
@@ -767,54 +830,23 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       ].filter((item) => item.publicLookSlug && item.publicTitle && ['face-painting', 'balloon-twisting', 'face-gems'].includes(item.service));
     }
 
+    renderLookbookSelection();
+  }
+
+  function renderLookbookSelection() {
+    // Restore only vetted board thumbnails. Single-look links have no thumbnail.
+    const board = answers.lookbookInspirations.map(sanitizeLookbookInspiration)
+      .filter((item): item is LookbookInspiration => item !== null).slice(0, 6);
+    if (board.length) {
+      renderLookbookBoardBanner(board);
+      return;
+    }
     const banner = qs<HTMLElement>('#lookbook-prefill-banner');
-    if (banner && (title || answers.lookbookService)) {
-      const label = title || SERVICE_LABELS[answers.lookbookService] || 'your selected look';
+    const label = answers.publicLookTitle || SERVICE_LABELS[answers.lookbookService];
+    if (banner && label) {
       banner.textContent = `Party Lookbook inspiration selected: ${label}. You can adjust every answer before sending your request.`;
       show(banner);
     }
-  }
-
-  // ── Helpers for capacity-aware UI ─────────────────────────────
-  function getActualKidsCount(): number {
-    return resolveKidsCount(answers.kidsCountBucket, answers.kidsCountActual);
-  }
-
-  function formatCents(cents: number): string {
-    return `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-  }
-
-  // Badge label for a given duration option given current kids/style answers
-  function getDurationBadge(durationMinutes: number): { label: string; cls: string } | null {
-    if (!answers.kidsCountBucket && !answers.kidsCountActual) return null;
-    const kidsCount = getActualKidsCount();
-    const style = answers.designStyle ?? 'standard-party';
-    const cap = calculateCapacity({ kidsCount, designStyle: style, bookedDurationMinutes: durationMinutes });
-
-    if (cap.requiredArtistCount > 4) {
-      return { label: 'Custom plan recommended', cls: 'wizard-badge-red' };
-    }
-    if (cap.requiredArtistCount > 1) {
-      // Check if quick designs would fit with 1 artist
-      const quickCap = calculateCapacity({ kidsCount, designStyle: 'quick-cheek-arm', bookedDurationMinutes: durationMinutes });
-      if (quickCap.requiredArtistCount === 1) {
-        return { label: 'Best with faster designs', cls: 'wizard-badge-amber' };
-      }
-      return { label: 'May need a second artist', cls: 'wizard-badge-amber' };
-    }
-    // 1 artist fits — check how comfortable
-    const capacityRatio = cap.usableMinutesPerArtist / Math.max(1, cap.requiredArtistMinutes);
-    const recMinutes = typeof recommendedDuration === 'number' ? recommendedDuration : null;
-    if (recMinutes !== null && durationMinutes === recMinutes) {
-      return { label: 'Best fit', cls: 'wizard-badge-green' };
-    }
-    if (capacityRatio < 1.05) {
-      return { label: 'Too tight', cls: 'wizard-badge-amber' };
-    }
-    if (durationMinutes > (recMinutes ?? 0)) {
-      return { label: 'More relaxed', cls: 'wizard-badge-blue' };
-    }
-    return { label: 'Best fit', cls: 'wizard-badge-green' };
   }
 
   function updateProgress(step: number) {
@@ -843,6 +875,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       heading.focus({ preventScroll: true });
       target.scrollIntoView({ behavior: 'instant', block: 'start' });
     }
+    // Restored steps are taller than the initial markup. Avoid a transient
+    // jump into the footer before the summary content has rendered.
+    try {
+      if ('scrollRestoration' in history) history.scrollRestoration = step >= 7 ? 'manual' : 'auto';
+    } catch { /* Restricted frames can deny history access. */ }
 
     // Nav visibility
     const nav = qs('#wizard-nav');
@@ -862,8 +899,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     show(qs('#wizard-progress-wrapper'));
     updateProgress(step);
 
-    // Clear validation error
-    hide(qs('#wizard-validation-error'));
+    clearValidationError();
     persistWizardProgress();
   }
 
@@ -931,7 +967,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       // Deselect not-sure and combo if a specific service is chosen
       if (cb.checked) {
         answers.services = answers.services.filter(s => s !== 'not-sure' && s !== 'combo');
-        answers.services.push(val);
+          if (!answers.services.includes(val)) answers.services.push(val);
         document.querySelectorAll<HTMLInputElement>('#step2-options input[value="not-sure"], #step2-options input[value="combo"]').forEach(input => {
           input.checked = false;
         });
@@ -965,20 +1001,22 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   }
 
   function updateKidsGuidance() {
+    const bucket = effectiveKidsBucketLocal();
     const guidance = qs('#step3-guidance');
-    if (guidance && answers.kidsCountBucket) {
-      guidance.textContent = CAPACITY_GUIDANCE[answers.kidsCountBucket] ?? '';
+    if (guidance && bucket) {
+      guidance.textContent = CAPACITY_GUIDANCE[bucket] ?? '';
       show(guidance);
     }
-    const selling = qs('#step3-selling');
-    if (selling) {
-      const effBucket = effectiveKidsBucketLocal();
-      const rec = getRecommendedDuration(effBucket, answers.designStyle ?? 'standard-party');
-      const recLabel = formatDurationLabel(rec);
-      selling.textContent = recLabel !== 'Not selected' && recLabel !== 'Custom plan'
-        ? `Most parents with a similar group choose ${recLabel} and love the results.`
-        : "A larger group may need a custom plan — a fast event menu, a longer service window, or an additional artist. We'll confirm the best setup before booking.";
-      show(selling);
+    const detail = qs('#step3-selling');
+    const count = answers.kidsCountActual;
+    if (detail && count && supportsPaintingCapacity(answers.services) &&
+        (!answers.designStyle || answers.designStyle === 'standard-party')) {
+      const minutes = getMinutesPerChild('standard-party');
+      const gems = answers.services.includes('face-gems') ? ' with face gems' : '';
+      detail.textContent = `Standard face painting${gems} takes about ${minutes} minutes per child, including time to choose a design.`;
+      show(detail);
+    } else {
+      hide(detail);
     }
   }
 
@@ -1069,164 +1107,70 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   });
 
   // ── Step 5 — Duration (pre-selection runs on entering the step) ──
-  function initDurationStep() {
-    // An exact/estimated child count drives the recommendation via its range.
-    const effBucket = effectiveKidsBucketLocal();
-    recommendedDuration = getRecommendedDuration(effBucket, answers.designStyle);
-    const customPlanRecommended = recommendedDuration === 'custom';
-
-    // Update subheading
+  function initDurationStep(allowSuggestion = true) {
+    const bucket = effectiveKidsBucketLocal();
+    recommendedDuration = getRecommendedDuration(bucket, answers.designStyle, answers.kidsCountActual, answers.services);
     const subheading = qs('#step5-subheading');
     if (subheading) {
-      const kLabel = typeof answers.kidsCountActual === 'number'
-        ? `${answers.kidsCountActual} children`
-        : (effBucket ? KIDS_LABELS[effBucket] : 'your group');
-      const dLabel = answers.designStyle?.replace(/-/g, ' ') ?? 'your design choice';
-      const recLabel = formatDurationLabel(recommendedDuration);
-      if (customPlanRecommended) {
-        subheading.textContent =
-          `Choose the service window you have in mind for ${kLabel} — we'll plan around it.`;
-      } else if (recLabel !== 'Not selected') {
-        subheading.textContent =
-          `Based on ${kLabel} and ${dLabel}, we recommend ${recLabel}. You can adjust if your party window is different.`;
-      }
-    }
-
-    // Custom-plan planning recommendation — informational only; never forces
-    // or promotes the long custom window or 'recommend a time' option.
-    const planningNote = qs('#step5-planning-note');
-    if (planningNote) {
-      if (customPlanRecommended) {
-        const largeEvent = effBucket === '40-plus';
-        planningNote.innerHTML = largeEvent
-          ? '<strong>Large-event custom plan recommended.</strong> For more than 40 children we build a ' +
-            'custom entertainment plan — often with a second artist or a faster design menu — before ' +
-            "confirming availability. Pick the window you have in mind and we'll plan around it."
-          : '<strong>Custom plan recommended.</strong> For this group size and design style, we may ' +
-            'recommend a second artist, a longer service window, or a faster design menu before ' +
-            "confirming availability. Pick the window you have in mind and we'll plan around it.";
-        show(planningNote);
+      const count = answers.kidsCountActual;
+      if (!count) {
+        subheading.textContent = 'Choose the time you have, or ask us to help once you know how many children will join.';
+      } else if (typeof recommendedDuration === 'number') {
+        subheading.textContent = `For ${count} ${count === 1 ? 'child' : 'children'}, we suggest ${formatDurationLabel(recommendedDuration)}. Choose the time that works for your party.`;
       } else {
-        hide(planningNote);
+        subheading.textContent = "Choose a service window or ask us to suggest one for your event.";
       }
     }
-
-    // Show capacity-aware badge on each duration option
-    ['60','90','120','180','240','custom','recommend'].forEach(v => {
-      const badge = qs(`#badge-${v}`);
-      if (!badge) return;
-      if (v === 'recommend') {
-        // 'Not sure — recommend a time for me' surfaces the engine's suggested
-        // window so the customer knows what they'll get. Hidden when the
-        // suggestion is itself a custom plan.
-        if (typeof recommendedDuration === 'number') {
-          badge.textContent = `We suggest ${formatDurationLabel(recommendedDuration)}`;
-          badge.className = 'wizard-recommended-badge wizard-badge-green';
-          show(badge);
-        } else {
-          hide(badge);
-        }
-        return;
-      }
-      const durationMin = v === 'custom' ? null : parseInt(v, 10);
-      if (durationMin === null) {
-        // '5+ hours / full event coverage' is a long custom window — never
-        // auto-promoted as a best fit; the custom-plan note covers it instead.
-        hide(badge);
-        return;
-      }
-      // Capacity-aware badge for numeric durations
-      const badgeInfo = getDurationBadge(durationMin);
-      if (badgeInfo) {
-        badge.textContent = badgeInfo.label;
-        badge.className = `wizard-recommended-badge ${badgeInfo.cls}`;
-        show(badge);
-      } else {
-        // Fall back to simple recommended badge if no capacity data yet
-        const matches = recommendedDuration !== null && String(recommendedDuration) === v;
-        if (matches) {
-          badge.textContent = 'Recommended';
-          badge.className = 'wizard-recommended-badge';
-          show(badge);
-        } else {
-          hide(badge);
-        }
-      }
-    });
-
-    // Pre-select the recommended option if nothing is selected yet.
-    // Only numeric recommendations pre-select; a custom-plan recommendation
-    // never auto-selects the long custom window or the 'recommend a time'
-    // option — the customer chooses their own requested window.
-    const recForSelect = recommendedDuration;
-    if (answers.selectedDurationOption === null && typeof recForSelect === 'number') {
-      const input = document.querySelector<HTMLInputElement>(
-        `#step5-options input[value="${recForSelect}"]`
-      );
-      if (input) {
-        input.checked = true;
-        answers.selectedDurationOption = DURATION_VALUES[String(recForSelect)] ?? null;
-        markOptionSelected('step5-options', String(recForSelect));
-      }
+    for (const minutes of SHORT_WINDOWS) {
+      qs(`#badge-${minutes}`)?.classList.toggle('hidden', recommendedDuration !== minutes);
     }
-
-    updateBadgeNote();
-  }
-
-  // Item 4: explain a conditional (amber/red) badge for the currently selected
-  // window so a caution badge never silently undermines confidence. Reassuring
-  // 'Best fit' / 'More relaxed' badges need no caveat.
-  function updateBadgeNote() {
-    const note = qs('#step5-badge-note');
-    if (!note) return;
-    const sel = answers.selectedDurationOption;
-    if (typeof sel !== 'number') {
-      // 'custom' / 'recommend' are explained by the planning note / suggestion badge
-      hide(note);
-      return;
+    // Changing an earlier answer may revise a suggestion but never a chosen time.
+    if (allowSuggestion && (answers.selectedDurationOption === null || suggestedWindow)) {
+      suggestedWindow = typeof recommendedDuration === 'number';
+      answers.selectedDurationOption = suggestedWindow ? recommendedDuration : null;
     }
-    const badgeInfo = getDurationBadge(sel);
-    if (!badgeInfo || badgeInfo.cls === 'wizard-badge-green' || badgeInfo.cls === 'wizard-badge-blue') {
-      hide(note);
-      return;
-    }
-    const selLabel = formatDurationLabel(sel);
-    let msg: string;
-    if (badgeInfo.label === 'May need a second artist') {
-      msg = `Heads up: for your group size and design style, ${selLabel} may need a second artist to keep a comfortable pace. We'll confirm staffing in your quote.`;
-    } else if (badgeInfo.label === 'Best with faster designs') {
-      msg = `Heads up: ${selLabel} fits best with quicker designs for your group size. A fast event menu helps keep the line moving.`;
-    } else if (badgeInfo.label === 'Too tight') {
-      msg = `Heads up: ${selLabel} may feel tight for your group size and design style. A longer window or faster designs gives a more comfortable pace.`;
-    } else if (badgeInfo.label === 'Custom plan recommended') {
-      msg = `For your group size and design style, ${selLabel} needs a custom plan — possibly a second artist or a faster design menu. We'll plan it with you.`;
-    } else {
-      msg = `For ${selLabel}, final capacity depends on design style, time window, and staffing. We'll confirm in your quote.`;
-    }
-    note.textContent = msg;
-    show(note);
-  }
-
-  qs('#step5-options')?.addEventListener('change', (e) => {
-    const radio = e.target as HTMLInputElement;
-    if (radio.value === 'recommend') {
-      // Adopt the engine's recommendation: numeric where one exists, otherwise
-      // a custom plan. Never leaves the selection ambiguous or null.
-      answers.selectedDurationOption = typeof recommendedDuration === 'number'
-        ? recommendedDuration
-        : 'custom';
-    } else {
-      answers.selectedDurationOption = DURATION_VALUES[radio.value] ?? null;
-    }
-    markOptionSelected('step5-options', radio.value);
+    syncDurationControls();
     updateConflictWarning();
-    updateBadgeNote();
+  }
+
+  function syncDurationControls() {
+    const selected = answers.selectedDurationOption;
+    const isLong = selected === 'long' || selected === 'over-8' || LONG_WINDOWS.some(n => n === selected);
+    const value = isLong ? 'long' : String(selected);
+    document.querySelectorAll<HTMLInputElement>('#step5-options input[type="radio"]').forEach(input => {
+      input.checked = input.value === value;
+    });
+    markOptionSelected('step5-options', value);
+    const field = qs<HTMLSelectElement>('#field-longDuration');
+    if (field) {
+      field.disabled = !isLong;
+      field.value = isLong && selected !== 'long' ? String(selected) : '';
+    }
+    qs('#long-window-fields')?.classList.toggle('hidden', !isLong);
+  }
+
+  qs('#step5-options')?.addEventListener('change', (event) => {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const value = event.target.value;
+    suggestedWindow = false;
+    answers.selectedDurationOption = value === 'long' || value === 'undecided' ? value :
+      SHORT_WINDOWS.find(minutes => minutes === Number(value)) ?? null;
+    syncDurationControls();
+    updateConflictWarning();
+  });
+
+  qs<HTMLSelectElement>('#field-longDuration')?.addEventListener('change', (event) => {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    suggestedWindow = false;
+    answers.selectedDurationOption = value === 'over-8' ? 'over-8' :
+      LONG_WINDOWS.find(minutes => minutes === Number(value)) ?? 'long';
+    updateConflictWarning();
   });
 
   function updateConflictWarning() {
     const warning = qs('#step5-conflict');
     if (!warning) return;
-    const kLabel = answers.kidsCountBucket ? KIDS_LABELS[answers.kidsCountBucket] : 'your group';
+    const kLabel = answers.kidsCountActual ? `${answers.kidsCountActual} children` : 'your group';
     const selLabel = formatDurationLabel(answers.selectedDurationOption);
     const recLabel = formatDurationLabel(recommendedDuration);
     const msg = getConflictWarning(answers.selectedDurationOption, recommendedDuration, kLabel, selLabel, recLabel);
@@ -1273,51 +1217,48 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     return row;
   }
 
-  // Item 5/6: render a clear, consistent plan summary across every result
-  // variant — event, services, guest count, design style, service window,
-  // travel bucket, optional artist count, date/location, and the quote outcome.
-  function appendPlanSummary(
-    rowsEl: Element,
-    opts: { durationLabel: string; outcomeLabel: string; artistCount?: number; unavailable?: boolean },
-  ) {
-    rowsEl.replaceChildren();
-    if (answers.eventType) rowsEl.appendChild(buildSummaryRow('Event', EVENT_LABELS[answers.eventType] ?? answers.eventType));
-    if (answers.services.length) rowsEl.appendChild(buildSummaryRow('Services', answers.services.map(s => SERVICE_LABELS[s] ?? s).join(', ')));
-    // Show the exact count when entered; mark it "estimated" when it was a
-    // not-sure range or it differs from the selected range. Never bucket-only
-    // once an exact count exists.
-    let kidsLabel = '';
-    if (typeof answers.kidsCountActual === 'number') {
-      const selected = answers.kidsCountBucket;
-      const derived = bucketFromCount(answers.kidsCountActual) as Kids;
-      const estimated = selected === 'not-sure' || (!!selected && derived !== selected);
-      kidsLabel = `${answers.kidsCountActual}${estimated ? ' estimated' : ''}`;
-    } else if (answers.kidsCountBucket) {
-      kidsLabel = KIDS_LABELS[answers.kidsCountBucket] ?? answers.kidsCountBucket;
+  function renderRecommendation(unavailable = false) {
+    const rows = qs('#rec-custom-summary-rows');
+    if (!rows) return;
+    rows.replaceChildren();
+    const addRow = (label: string, value: string) => rows.appendChild(buildSummaryRow(label, value));
+    if (answers.eventType) addRow('Event', EVENT_LABELS[answers.eventType]);
+    addRow('Services', answers.services.map(s => SERVICE_LABELS[s]).join(', '));
+    addRow('Children', answers.kidsCountActual === null ? 'Not sure yet' : String(answers.kidsCountActual));
+    if (answers.designStyle) addRow('Design style', STYLE_LABELS[answers.designStyle]);
+    addRow('Service window', formatDurationLabel(answers.selectedDurationOption));
+    const travel = qs<HTMLSelectElement>('#field-travelBand')?.selectedOptions[0];
+    if (travel?.value) addRow('Travel', travel.text);
+    if (answers.eventDate) addRow('Date', `${answers.eventDate}${answers.eventTime ? ' at ' + formatDisplayTime(answers.eventTime) : ''}`);
+    if (answers.eventCity) addRow('Location', answers.eventCity);
+    addRow('Quote', 'Custom quote');
+    if (unavailable) addRow('Availability', 'Requested time unavailable');
+
+    const copy = qs('#rec-custom-copy');
+    if (!copy) return;
+    if (unavailable) {
+      copy.textContent = 'Choose a different time or send your request to discuss alternatives.';
+    } else if (answers.kidsCountActual === null && answers.selectedDurationOption === 'undecided') {
+      copy.textContent = "We'll help you choose a service window once you know how many children will join.";
+    } else if (answers.kidsCountActual === null) {
+      copy.textContent = "We'll keep your requested time and confirm the plan when you know how many children will join.";
+    } else if (answers.selectedDurationOption === 'undecided') {
+      copy.textContent = "We'll suggest a service window based on your group size and activities.";
+    } else {
+      copy.textContent = 'Check your answers before you add your contact details.';
     }
-    if (kidsLabel) rowsEl.appendChild(buildSummaryRow('Children', kidsLabel));
-    if (answers.designStyle) rowsEl.appendChild(buildSummaryRow('Design style', STYLE_LABELS[answers.designStyle] ?? answers.designStyle));
-    if (opts.durationLabel && opts.durationLabel !== 'Not selected') {
-      rowsEl.appendChild(buildSummaryRow('Service window', opts.durationLabel));
-    }
-    if (typeof opts.artistCount === 'number') rowsEl.appendChild(buildSummaryRow('Artists needed', `${opts.artistCount}`));
-    if (answers.travelMiles !== null && !opts.unavailable) {
-      rowsEl.appendChild(buildSummaryRow('Travel', TRAVEL_BAND_LABELS[answers.travelMiles] ?? `${answers.travelMiles} miles`));
-    }
-    if (answers.eventDate) rowsEl.appendChild(buildSummaryRow('Date', `${answers.eventDate}${answers.eventTime ? ' at ' + formatDisplayTime(answers.eventTime) : ''}`));
-    if (answers.eventCity) rowsEl.appendChild(buildSummaryRow('Location', answers.eventCity));
-    rowsEl.appendChild(buildSummaryRow('Quote outcome', opts.outcomeLabel));
   }
 
-  let currentClassification: ReturnType<typeof classifyQuoteOutcome> | null = null;
   let eligibilityRequest: AbortController | null = null;
 
   function setChecking(checking: boolean) {
     const next = qs<HTMLButtonElement>('#btn-next');
-    if (next) next.disabled = checking;
+    if (next) next.disabled = checking || currentStep >= 7;
+    const requestQuote = qs<HTMLButtonElement>('.wizard-step7-cta');
+    if (requestQuote) requestQuote.disabled = checking;
     qs('#wizard-nav')?.setAttribute('aria-busy', String(checking));
     const status = qs('#wizard-status');
-    if (status) status.textContent = checking ? 'Checking availability...' : '';
+    if (status) status.textContent = checking && currentStep === 6 ? 'Checking availability…' : '';
   }
 
   function cancelEligibility() {
@@ -1327,21 +1268,44 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     setChecking(false);
   }
 
+  function showPlanStatus(state: 'checking' | 'failed' | 'ready') {
+    const message = qs('#rec-refresh-message');
+    if (message) message.textContent = state === 'failed'
+      ? 'We couldn’t check availability. Try again or send your request for a manual check.'
+      : state === 'checking' ? 'Checking your plan…' : '';
+    qs('#btn-recheck')?.classList.toggle('hidden', state !== 'failed');
+    qs('#rec-refresh')?.classList.toggle('hidden', state === 'ready');
+    qs('#rec-quote-notice')?.classList.toggle('hidden', state !== 'ready');
+  }
+
   async function advanceToPlan() {
-    if (eligibilityRequest || currentStep !== 6) return;
+    const from = currentStep;
+    if (eligibilityRequest || (from !== 6 && from !== 7)) return;
+    // Render the draft immediately on refresh. Recheck only known answers
+    // and never replay a quote request from a stored draft.
+    renderRecommendation();
+    const duration = answers.selectedDurationOption;
+    if (!isServiceWindow(duration) || answers.kidsCountActual === null) {
+      showPlanStatus('ready');
+      if (from === 6) {
+        currentStep = 7;
+        showStep(7);
+      }
+      return;
+    }
     const request = new AbortController();
     eligibilityRequest = request;
     setChecking(true);
-    // Timeouts fall back to a quote without a confirmed estimate. Navigating
-    // away or editing an answer invalidates the entire transition instead.
+    showPlanStatus('checking');
     const timer = window.setTimeout(() => request.abort(), 8000);
-    let stillCurrent = false;
-    let estimateCents: number | null = null;
+    let failed = true;
     let unavailable = false;
     try {
       const res = await fetch('/api/booking-eligibility', {
         method: 'POST',
         signal: request.signal,
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           eventType: answers.eventType ?? '',
@@ -1349,170 +1313,52 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
           kidsCountBucket: answers.kidsCountBucket ?? '',
           kidsCountActual: answers.kidsCountActual,
           designStyle: answers.designStyle ?? '',
-          durationMinutes: typeof answers.selectedDurationOption === 'number' ? answers.selectedDurationOption : 120,
+          durationMinutes: duration,
           travelMiles: answers.travelMiles ?? 0,
           eventDate: answers.eventDate,
           startTime: answers.eventTime,
         }),
       });
       const data = await res.json();
-      if (res.ok && data?.ok === true && data.status === 'instant-book') {
+      if (res.ok && data?.ok === true && data.status === 'custom-review') {
+        failed = false;
+      } else if (res.ok && data?.ok === true && data.status === 'instant-book') {
         unavailable = data.availability?.status === 'unavailable';
-        if (!unavailable && data.availability?.canEstimate === true &&
-            Number.isSafeInteger(data.pricing?.eventTotalCents)) {
-          estimateCents = data.pricing.eventTotalCents;
-        }
+        failed = !['confirmed', 'unknown', 'unavailable'].includes(data.availability?.status);
       }
     } catch {
-      // The customer can still request a manual availability check.
+      // A failed lookup still allows a manual request. An edit cancels the transition.
     } finally {
       clearTimeout(timer);
-      stillCurrent = eligibilityRequest === request;
-      if (stillCurrent) {
-        eligibilityRequest = null;
-        setChecking(false);
-      }
     }
-    if (!stillCurrent || currentStep !== 6) return;
-    renderRecommendation(estimateCents, unavailable);
-    currentStep = 7;
-    showStep(7);
-  }
-
-  function renderRecommendation(estimateCents: number | null = null, unavailable = false) {
-    const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
-
-    // Compute capacity and eligibility for R8
-    const durationMin = typeof answers.selectedDurationOption === 'number'
-      ? answers.selectedDurationOption
-      : 120; // fallback for 'custom' selection
-    const kidsCount = getActualKidsCount();
-    const capacity = calculateCapacity({
-      kidsCount,
-      designStyle: answers.designStyle ?? 'standard-party',
-      bookedDurationMinutes: durationMin,
-    });
-    const eligibility = assessEligibility({
-      eventType: answers.eventType ?? '',
-      services: answers.services as string[],
-      kidsCount,
-      designStyle: answers.designStyle ?? 'standard-party',
-      durationMinutes: durationMin,
-      travelMiles: answers.travelMiles ?? 0,
-      capacityResult: capacity,
-    });
-    const fastEl = qs('#rec-fast');
-    const customEl = qs('#rec-custom');
-
-    // This planner only submits quotes. An eligibility result can inform
-    // an estimate, but it cannot authorize a hold or a payment.
-    const classification = classifyQuoteOutcome({
-      eligibilityStatus: eligibility.status,
-      reasons: eligibility.reasons,
-      travelMiles: answers.travelMiles ?? 0,
-      availabilityConfirmed: false,
-      conditionalHoldAvailable: false,
-      customPlanReason: rec.customQuoteTrigger ?? null,
-    });
-    currentClassification = classification;
-
-    if (classification === 'unavailable-no-checkout') {
-      show(fastEl);
-      hide(customEl);
-
-      const rowsEl = qs('#rec-summary-rows');
-      if (rowsEl) appendPlanSummary(rowsEl, {
-        durationLabel: formatDurationLabel(answers.selectedDurationOption) !== 'Not selected'
-          ? formatDurationLabel(answers.selectedDurationOption)
-          : rec.recommendedDurationLabel,
-        outcomeLabel: unavailable ? 'Requested time unavailable' : CLASSIFICATION_LABELS['unavailable-no-checkout'],
-        unavailable,
-      });
-
-      const sellingEl = qs('#rec-selling-copy');
-      if (sellingEl) sellingEl.textContent = unavailable
-        ? 'Please choose another time or request a quote to discuss alternatives.'
-        : rec.sellingCopy;
-
-      const conflictEl = qs('#rec-conflict-warning');
-      if (conflictEl) {
-        if (rec.conflictWarning) { conflictEl.textContent = rec.conflictWarning; show(conflictEl); }
-        else { hide(conflictEl); }
-      }
-
-      const panel = qs('#rec-pricing-panel');
-      const price = qs('#rec-price-display');
-      const detail = qs('#rec-pricing-detail');
-      // Never price a custom window using the two-hour capacity fallback.
-      if (typeof answers.selectedDurationOption === 'number' && eligibility.pricing &&
-          eligibility.pricing.eventTotalCents === estimateCents) {
-        const { eventTotalCents, pricingModel, travelFeeCents } = eligibility.pricing;
-        if (price) price.textContent = formatCents(eventTotalCents);
-        if (detail) {
-          const model = pricingModel === 'fixed-package' ? 'Fixed package' : 'Hourly service';
-          const artists = capacity.requiredArtistCount;
-          const travel = answers.travelMiles === null ? 'Travel to be confirmed'
-            : travelFeeCents > 0 ? `${formatCents(travelFeeCents)} travel` : 'Travel included';
-          detail.textContent = `${model} ${formatCents(eventTotalCents - travelFeeCents)} · ${artists} artist${artists > 1 ? 's' : ''} · ${travel}`;
-        }
-        show(panel);
-      } else {
-        if (price) price.textContent = '';
-        if (detail) detail.textContent = '';
-        hide(panel);
-      }
-    } else {
-      // ── Manual approval required or custom quote required: no checkout ──
-      hide(fastEl);
-      show(customEl);
-
-      const classificationEl = qs('#rec-classification');
-      if (classificationEl) classificationEl.textContent = CLASSIFICATION_LABELS[classification];
-
-      const customCopyEl = qs('#rec-custom-copy');
-      if (customCopyEl) customCopyEl.textContent = CUSTOM_PLAN_COPY;
-
-      // Customer-safe context for the specific scenario. Internal eligibility
-      // reason codes are never rendered.
-      const contextEl = qs('#rec-custom-context');
-      if (contextEl) {
-        if (rec.customQuoteCopy) { contextEl.textContent = rec.customQuoteCopy; show(contextEl); }
-        else { hide(contextEl); }
-      }
-
-      const customRowsEl = qs('#rec-custom-summary-rows');
-      if (customRowsEl) appendPlanSummary(customRowsEl, {
-        durationLabel: formatDurationLabel(answers.selectedDurationOption) !== 'Not selected'
-          ? formatDurationLabel(answers.selectedDurationOption)
-          : rec.recommendedDurationLabel,
-        outcomeLabel: CLASSIFICATION_LABELS[classification],
-      });
+    if (eligibilityRequest !== request || currentStep !== from) return;
+    eligibilityRequest = null;
+    setChecking(false);
+    if (failed) funnel?.error(from, 'eligibility');
+    if (unavailable) renderRecommendation(true);
+    showPlanStatus(failed ? 'failed' : 'ready');
+    if (from === 6) {
+      currentStep = 7;
+      showStep(7);
     }
   }
+
+  qs('#btn-recheck')?.addEventListener('click', () => {
+    if (currentStep === 7) void advanceToPlan();
+  });
 
   qs('#btn-edit-answers')?.addEventListener('click', () => {
     if (currentStep !== 7) return;
+    cancelEligibility();
     currentStep = 6;
     showStep(6);
   });
 
-  function wireStep7Cta() {
-    for (const id of ['rec-fast', 'rec-custom']) {
-      const panel = qs(`#${id}`);
-      if (!panel || panel.querySelector('.wizard-step7-cta')) continue;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'wizard-step7-cta mt-5 rounded-xl bg-orange-500 px-6 py-3 text-sm font-semibold text-white hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2 transition-colors';
-      btn.textContent = id === 'rec-fast' ? 'Request This Quote →' : 'Request My Custom Plan →';
-      btn.setAttribute('aria-label', id === 'rec-fast' ? 'Request this quote' : 'Request a custom plan');
-      btn.addEventListener('click', () => {
-        if (currentStep !== 7 || panel.classList.contains('hidden')) return;
-        currentStep = 8;
-        showStep(8);
-      });
-      panel.appendChild(btn);
-    }
-  }
+  qs('.wizard-step7-cta')?.addEventListener('click', () => {
+    if (currentStep !== 7 || eligibilityRequest) return;
+    currentStep = 8;
+    showStep(8);
+  });
 
   // ── Step 8 — Quote Request Form ───────────────────────────────
   qs<HTMLInputElement>('#field-firstName')?.addEventListener('input', (e) => { answers.firstName = (e.target as HTMLInputElement).value; });
@@ -1529,35 +1375,79 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     hide(qs('#preferredContactMethod-error'));
   });
 
+  const submissionMessages = {
+    edge_challenge: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, call or text us.',
+    turnstile: 'We couldn’t verify your request. Check your connection and tap Retry quote request. If the security check fails again, call or text us.',
+    rate_limit: 'Please wait a few minutes before you retry, or contact us directly.',
+    validation: 'Please check your contact details and event information before you retry.',
+    network: 'We lost the connection. Check for confirmation, then retry when you’re back online.',
+    timeout: 'We didn’t receive a response in time. Check for confirmation before you retry.',
+    server: 'We couldn’t confirm your request. Check for confirmation, then retry or use the contact options below.',
+    invalid_receipt: 'We couldn’t verify a receipt. Check for confirmation before you retry or contact us.',
+  } as const;
+
+  function showSubmissionFailure(reason: keyof typeof submissionMessages) {
+    const error = qs('#step8-error');
+    if (error) {
+      error.textContent = submissionMessages[reason];
+      show(error);
+    }
+    show(qs('#step8-fallback-cta'));
+    funnel?.error(8, reason);
+  }
+
+  function isVerificationFailure(body: unknown): boolean {
+    if (!body || typeof body !== 'object') return false;
+    const result = body as Record<string, unknown>;
+    return [result.code, result.error, result.error_code].some(value =>
+      typeof value === 'string' && /^(?:turnstile|turnstile[-_](?:failed|invalid|expired|missing|required|verification[-_]failed))$/i.test(value));
+  }
+
+  function submissionAttribution() {
+    try {
+      return {
+        landing_page: location.pathname,
+        ...window.hflaMeasure?.landingPaths?.(),
+        wave4: window.hflaMeasure?.snapshot(),
+      };
+    } catch {
+      // The submission serializer defaults to denied consent without a snapshot.
+      return { landing_page: location.pathname };
+    }
+  }
+
   const quoteForm = qs<HTMLFormElement>('#wizard-quote-form');
   quoteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (submitting || submitted || currentStep !== 8) return;
     hide(qs('#step8-fallback-cta'));
+    clearValidationError();
     for (let step = 1; step <= 6; step++) {
-      if (!validateStep(step, answers as Parameters<typeof validateStep>[1]).valid ||
-          (step === 6 && answers.eventDate && isDateInPast(answers.eventDate))) {
-        funnel?.error(8);
-        currentStep=step;
+      const result = validateStep(step, answers);
+      const pastDate = step === 6 && answers.eventDate && isDateInPast(answers.eventDate);
+      if (!result.valid || pastDate) {
+        currentStep = step;
         showStep(step);
+        funnel?.error(step, pastDate ? 'past_date' : 'validation');
         const alert = qs('#wizard-validation-error');
-        if (alert) { alert.textContent='Please check this step before submitting.'; show(alert); }
+        if (alert) {
+          alert.textContent = pastDate ? 'Please choose a future date for your event.' : result.errors.join(' ');
+          show(alert);
+        }
+        focusInvalidField(pastDate ? 'eventDate' : result.firstField);
         return;
       }
     }
-    const { valid, errors } = validateStep(8, answers as Parameters<typeof validateStep>[1]);
-    const consent=qs<HTMLInputElement>('#field-consent5');
+    const { valid, errors, firstField } = validateStep(8, answers);
+    const consent = qs<HTMLInputElement>('#field-consent5');
     if (!valid || !consent?.checked) {
-      if (!consent?.checked) {
-        errors.push('Please allow contact about your quote request.');
-        consent?.focus();
-      }
-      funnel?.error(8);
+      if (!consent?.checked) errors.push('Please allow contact about your quote request.');
+      funnel?.error(8, valid ? 'consent' : 'validation');
       const errEl = qs('#step8-error');
       if (errEl) { errEl.textContent = errors.join(' '); show(errEl); }
+      focusInvalidField(firstField ?? 'consent');
       return;
     }
-    hide(qs('#step8-error'));
 
     const selectedPreferredContactMethod = answers.preferredContactMethod;
     const honeypot = quoteForm.querySelector<HTMLInputElement>('input[name="honeypot"]');
@@ -1573,17 +1463,19 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     quoteForm.setAttribute('aria-busy', 'true');
     quoteForm.inert = true;
     try {
-      // Build payload — NO internal fields, NO Stripe credentials
-      const rec = computeRecommendation(answers as Parameters<typeof computeRecommendation>[0]);
+      const rec = computeRecommendation(answers);
+      const duration = answers.selectedDurationOption;
       const payload = {
         eventType: answers.eventType ?? '',
         services: answers.services,
         kidsCountBucket: answers.kidsCountBucket ?? '',
         kidsCountActual: answers.kidsCountActual ?? null,
         designStyle: answers.designStyle ?? '',
-        selectedDurationMinutes: answers.selectedDurationOption,
-        recommendedDurationMinutes: rec.recommendedDuration,
-        branch: rec.branch,
+        selectedDurationMinutes: isServiceWindow(duration) ? duration : null,
+        ...(duration === 'over-8' || duration === 'undecided' ? { durationChoice: duration } : {}),
+        recommendedDurationMinutes: isServiceWindow(duration) && duration <= 240 &&
+          answers.kidsCountActual !== null && isServiceWindow(rec.recommendedDuration) ? rec.recommendedDuration : null,
+        branch: 'custom-quote',
         eventDate: answers.eventDate,
         eventTime: answers.eventTime,
         eventCity: answers.eventCity,
@@ -1600,7 +1492,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         public_look_title: answers.publicLookTitle || null,
         category: answers.lookbookCategory || null,
         inspiration_image_id: answers.inspirationImageId || null,
-        quoteOutcome: currentClassification,
+        quoteOutcome: 'custom-quote-required',
         quoteRequestIdempotencyKey: getQuoteRequestIdempotencyKey(),
         consentAcknowledgement: true,
         lookbook_inspirations: answers.lookbookInspirations.map((item) => ({
@@ -1614,8 +1506,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         submittedAt: new Date().toISOString(),
         preferredContactMethod: selectedPreferredContactMethod,
         source_page: location.pathname,
-        landing_page: location.pathname,
-        wave4: window.hflaMeasure?.snapshot(),
+        ...submissionAttribution(),
       };
 
       const { response: res } = await submitOutcomeMeasurementBrowserRoute({
@@ -1623,22 +1514,27 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         fetchImpl: submitWithTimeout,
         basePayload: payload,
       });
-      const data: unknown = await res.json();
+      if (res.headers.get('cf-mitigated') === 'challenge') return showSubmissionFailure('edge_challenge');
+      const data: unknown = await res.json().catch(error => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      });
+      if (isVerificationFailure(data)) return showSubmissionFailure('turnstile');
+      if (res.status === 429) return showSubmissionFailure('rate_limit');
+      if (res.status === 400 || res.status === 422) return showSubmissionFailure('validation');
+      if (!res.ok) return showSubmissionFailure('server');
       if (res.status !== 200 || res.redirected || !validReceipt(data)) {
-        throw new Error('Submission failed');
+        return showSubmissionFailure('invalid_receipt');
       }
       submitted = true;
       showConfirmation(data.leadId);
-      funnel?.complete(data);
-      void window.hflaMeasure?.finish('PLAN_MY_PARTY', data, 'hfla_quote_submit');
-    } catch {
-      const errEl = qs('#step8-error');
-      if (errEl) {
-        errEl.textContent = 'We could not confirm your request. Retry or use the contact options below.';
-        show(errEl);
-      }
-      funnel?.error(8);
-      show(qs('#step8-fallback-cta'));
+      try {
+        funnel?.complete(data);
+        void window.hflaMeasure?.finish('PLAN_MY_PARTY', data, 'hfla_quote_submit').catch(() => false);
+      } catch { /* Analytics cannot change a confirmed receipt. */ }
+    } catch (error) {
+      if (!submitted) showSubmissionFailure(error instanceof DOMException &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timeout' : 'network');
     } finally {
       submitting = false;
       quoteForm.inert = false;
@@ -1646,15 +1542,21 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       if (status) status.textContent = '';
       if (!submitted) {
         if (back) back.disabled = false;
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Send My Quote Request →'; }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Retry quote request';
+          submitBtn.setAttribute('aria-label', 'Retry quote request');
+        }
         const error = qs<HTMLElement>('#step8-error');
-        if (error) { error.tabIndex = -1; error.focus(); }
+        error?.focus({ preventScroll: true });
+        error?.scrollIntoView({ block: 'center', behavior: 'instant' });
       }
     }
   });
 
   function showConfirmation(leadId: string) {
     clearWizardProgress();
+    hide(qs('#wizard-storage-notice'));
     hide(qs('#planner-quick-quote'));
     hide(qs('#wizard-steps-container'));
     hide(qs('#wizard-nav'));
@@ -1696,31 +1598,22 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   // ── Navigation ────────────────────────────────────────────────
   qs('#btn-next')?.addEventListener('click', async () => {
     if (!initialized || eligibilityRequest || currentStep > 6) return;
-    const { valid, errors } = validateStep(currentStep, answers as Parameters<typeof validateStep>[1]);
+    const { valid, errors, firstField } = validateStep(currentStep, answers);
     if (!valid) {
-      funnel?.error(currentStep);
+      funnel?.error(currentStep, 'validation');
       const errEl = qs('#wizard-validation-error');
       if (errEl) { errEl.textContent = errors.join(' '); show(errEl); }
+      focusInvalidField(firstField);
       return;
     }
-    hide(qs('#wizard-validation-error'));
-
-    // Special hooks before advancing
-    if (currentStep === 4) {
-      // Reset duration selection so step 5 can pre-select freshly
-      answers.selectedDurationOption = null;
-      document.querySelectorAll<HTMLInputElement>('#step5-options input[type="radio"]').forEach(r => { r.checked = false; });
-      document.querySelectorAll('.wizard-option[data-wizard-step] .wizard-option').forEach(o => o.classList.remove('selected'));
-    }
-    if (currentStep === 5) {
-      initDurationStep(); // updates badges/subheading; no-op if already done
-    }
+    clearValidationError();
     if (currentStep === 6) {
       // Validate date not in past
       if (answers.eventDate && isDateInPast(answers.eventDate)) {
-        funnel?.error(currentStep);
+        funnel?.error(currentStep, 'past_date');
         const errEl = qs('#wizard-validation-error');
         if (errEl) { errEl.textContent = 'Please choose a future date for your event.'; show(errEl); }
+        focusInvalidField('eventDate');
         return;
       }
       await advanceToPlan();
@@ -1728,18 +1621,16 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     }
 
     currentStep++;
+    if (currentStep === 3) updateKidsGuidance();
+    if (currentStep === 5) initDurationStep();
     showStep(currentStep);
-
-    // After advancing to step 5, initialize the duration recommendations
-    if (currentStep === 5) {
-      initDurationStep();
-    }
   });
 
   qs('#btn-back')?.addEventListener('click', () => {
     if (currentStep <= 1 || currentStep > 6) return;
     cancelEligibility();
     currentStep--;
+    if (currentStep === 3) updateKidsGuidance();
     showStep(currentStep);
   });
 
@@ -1751,6 +1642,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     hide(qs('#step8-fallback-cta'));
     currentStep = 7;
     showStep(7);
+    void advanceToPlan();
   });
 
   // Item 8: clear a lingering step error the moment the customer changes any
@@ -1765,16 +1657,29 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     });
   }
   window.addEventListener('pagehide', cancelEligibility);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && currentStep === 7 && !submitted) void advanceToPlan();
+  });
 
   function initWizard() {
     if (initialized) return;
     initialized = true;
-    if (!restoreWizardProgress()) applyLookbookPrefill();
+    const restored = restoreWizardProgress();
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    const params = new URLSearchParams(location.search);
+    const freshLink = navigation?.type === 'navigate' && ['service', 'design_style', 'inspiration_board', 'inspirations']
+      .some(key => params.has(key));
+    // Replace the pre-paint reservation synchronously with validated content.
+    const banner = qs<HTMLElement>('#lookbook-prefill-banner');
+    banner?.style.removeProperty('min-height');
+    hide(banner);
+    // A fresh gallery link can prefill a draft. A reload keeps the customer's edits.
+    if (!restored || freshLink) applyLookbookPrefill();
+    else renderLookbookSelection();
     hydrateWizardControls();
-    wireStep7Cta();
-    if (currentStep >= 5) initDurationStep();
-    if (currentStep >= 7) renderRecommendation();
+    if (currentStep >= 5) initDurationStep(false);
     showStep(currentStep, false);
+    if (currentStep === 7) void advanceToPlan();
   }
 
   // ── Initialize ────────────────────────────────────────────────

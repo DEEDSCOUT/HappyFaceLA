@@ -11,16 +11,35 @@ const createGoogleAdapter = (allowedPage, onStop) => {
   const disabled = 'ga-disable-' + id;
   const denied = Object.freeze({analytics_storage:'denied',ad_storage:'denied',
     ad_user_data:'denied',ad_personalization:'denied'});
+  // Build-controlled document path only. Never export a query, fragment or free-form URL.
+  const path = document.currentScript?.dataset.pagePath;
+  const page = typeof path === 'string' && /^\/(?:[a-z0-9-]+\/)*$/.test(path) &&
+    !/(?:payment|checkout|receipt|booking-confirmed|\/api\/)/.test(path) ? path : '/';
   const safety = Object.freeze({
     send_page_view:false, allow_google_signals:false, allow_ad_personalization_signals:false,
-    allow_enhanced_conversions:false, page_location:'https://happyfacesla.com/', page_referrer:'', page_title:''
+    allow_enhanced_conversions:false, page_location:'https://happyfacesla.com'+page, page_referrer:'', page_title:''
   });
   let active = false, closed = false, ready = false, queue, loader, sink, timer, expiresAt = 0, granted;
   const pending = [];
+  const waiters = new Set();
+  function settle(value){
+    for (const done of waiters) done(value);
+  }
+  function waitForLoad(){
+    // No early reservation. Only an authenticated load can release a waiting quote.
+    if (closed || !valid() || waiters.size >= 8) return Promise.resolve(false);
+    if (ready) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const done = value => { waiters.delete(done); clearTimeout(limit); resolve(value); };
+      const limit = setTimeout(() => done(false), 8000);
+      waiters.add(done);
+    });
+  }
   const seen = new Set();
   function stop(){
     if (closed) return;
     closed = true;
+    settle(false);
     ready = false;
     pending.length = 0;
     if (live) window[disabled] = true;
@@ -86,6 +105,7 @@ const createGoogleAdapter = (allowedPage, onStop) => {
     for (const args of pending) if (!command(...args)) return false;
     pending.length = 0;
     ready = valid();
+    settle(ready);
     return ready;
   }
   function loaded(event){
@@ -157,11 +177,15 @@ const createGoogleAdapter = (allowedPage, onStop) => {
           seen.has(lead_id) || event_id !== lead_id || transaction_id !== lead_id) return false;
       seen.add(lead_id);
       Object.assign(params,{lead_id,event_id,transaction_id});
+      if (signal.click_evidence) params.click_evidence = signal.click_evidence;
       return command('event','hfla_quote_submit',Object.freeze(params));
     }
     if ('planner_step' in signal) {
       const {planner_step,planner_steps,viewport_group,click_evidence} = signal;
       Object.assign(params,{planner_step,planner_steps,viewport_group,click_evidence});
+      if (name === 'hfla_planner_error') {
+        Object.assign(params,{step:planner_step,error_reason:signal.error_reason});
+      }
     }
     const args = ['event',name,Object.freeze(params)];
     if (ready) return command(...args);
@@ -170,5 +194,5 @@ const createGoogleAdapter = (allowedPage, onStop) => {
     pending.push(args);
     return true;
   }
-  return Object.freeze({version:1,configure,send,stop,canHandoff});
+  return Object.freeze({version:1,configure,send,stop,canHandoff,waitForLoad});
 };

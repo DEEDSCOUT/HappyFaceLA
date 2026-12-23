@@ -7,8 +7,12 @@ type HflaAction =
   | 'hfla_gallery_inspiration_select' | 'hfla_gallery_image_open' | 'pricing_view' | 'testimonial_form_submit';
 type HflaConversion = 'hfla_quote_submit' | 'generate_lead' | 'hire_face_painter_form_submit';
 type HflaDiagnostic = 'hfla_planner_step' | 'hfla_planner_error' | 'hfla_planner_exit' | 'hfla_planner_accepted';
+type HflaPlannerError = 'validation' | 'consent' | 'past_date' | 'turnstile' | 'edge_challenge' | 'rate_limit' |
+  'network' | 'timeout' | 'server' | 'invalid_receipt' | 'eligibility';
 type HflaStep = Readonly<{
   planner_step: number;
+  error_reason?: HflaPlannerError;
+  step?: number;
   planner_steps: 4 | 8;
   viewport_group: 'mobile' | 'desktop';
 }>;
@@ -16,7 +20,7 @@ type HflaStep = Readonly<{
 type HflaSignal = Readonly<
   | { name: 'page_view' | HflaAction }
   | ({ name: HflaDiagnostic; click_evidence: 'google_marker' | 'unknown' } & HflaStep)
-  | { name: HflaConversion; lead_id: string; event_id: string; transaction_id: string }
+  | { name: HflaConversion; lead_id: string; event_id: string; transaction_id: string; click_evidence?: 'google_marker' | 'unknown' }
 >;
 type HflaPolicy = Readonly<{
   defaults: Readonly<HflaConsent>;
@@ -44,6 +48,7 @@ interface Window {
     event: (name: string) => boolean;
     finish: (route: string, result: unknown, name: string) => Promise<boolean>;
     snapshot: () => HflaAttribution;
+    landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };
     planner: (name: HflaDiagnostic, detail: HflaStep) => boolean;
   }>;
 }

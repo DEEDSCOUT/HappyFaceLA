@@ -36,52 +36,36 @@ export function runValidation(): { passed: number; failed: number; failures: str
   eq('resolveKidsCount: actual wins', resolveKidsCount('1-10', 75), 75);
   eq('resolveKidsCount: bucket fallback 1-10', resolveKidsCount('1-10', null), 8);
   eq('resolveKidsCount: bucket fallback 40-plus', resolveKidsCount('40-plus', null), 50);
-  eq('resolveKidsCount: null bucket default', resolveKidsCount(null, null), 25);
+  eq('no count without a range', resolveKidsCount(null, null), null);
+  eq('undecided has no midpoint', resolveKidsCount('not-sure', null), null);
+  eq('unknown keys have no midpoint', resolveKidsCount('unknown', null), null);
+  eq('exact count supersedes a stale undecided bucket', resolveKidsCount('not-sure', 9), 9);
 
-  // ── Capacity: service window (DEC-R7-011..013, DEC-R7-067) ──────────────────
-  // 1h: window = 60 - 10 - 10 = 40 min; usable = 36 min
-  const c1h10std = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
-  eq('1h: serviceWindowMinutes = 40',              c1h10std.serviceWindowMinutes, 40);
-  eq('1h: usableMinutesPerArtist = 36',            c1h10std.usableMinutesPerArtist, 36);
-  eq('1h 10kids std: requiredArtistMinutes = 50',  c1h10std.requiredArtistMinutes, 50);
-  eq('1h 10kids std: requiredArtistCount = 2',     c1h10std.requiredArtistCount, 2);
+  // Booked minutes are available in full, including exact fits.
+  const standard = (kidsCount: number, bookedDurationMinutes: number) =>
+    calculateCapacity({ kidsCount, designStyle: 'standard-party', bookedDurationMinutes });
+  const example = standard(10, 60);
+  eq('10 standard designs take 50 minutes', example.requiredArtistMinutes, 50);
+  eq('one hour of service', example.serviceWindowMinutes, 60);
+  eq('no second transition allowance', example.usableMinutesPerArtist, 60);
+  eq('one artist for 10 children', example.requiredArtistCount, 1);
 
-  // 1h 10kids quick: 10×3=30 needed; 36 usable → 1 artist
-  const c1h10qk = calculateCapacity({ kidsCount: 10, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 60 });
-  eq('1h 10kids quick: requiredArtistCount = 1', c1h10qk.requiredArtistCount, 1);
-
-  // 2h: window = 100 min; usable = 90 min
-  const c2h18std = calculateCapacity({ kidsCount: 18, designStyle: 'standard-party', bookedDurationMinutes: 120 });
-  eq('2h: serviceWindowMinutes = 100',              c2h18std.serviceWindowMinutes, 100);
-  eq('2h: usableMinutesPerArtist = 90',             c2h18std.usableMinutesPerArtist, 90);
-  eq('2h 18kids std: requiredArtistMinutes = 90',   c2h18std.requiredArtistMinutes, 90);
-  eq('2h 18kids std: requiredArtistCount = 1',      c2h18std.requiredArtistCount, 1);
-
-  // 2h 25kids std: 25×5=125; 90 usable → ceil(125/90) = 2 artists
-  const c2h25std = calculateCapacity({ kidsCount: 25, designStyle: 'standard-party', bookedDurationMinutes: 120 });
-  eq('2h 25kids std: requiredArtistCount = 2', c2h25std.requiredArtistCount, 2);
-
-  // 100kids 2h quick: 100×3=300; 90 usable → ceil(300/90) = 4 artists (≤ max → eligible)
+  for (let minutes = 60; minutes <= 480; minutes += 30) {
+    const limit = minutes / 5;
+    eq(`${minutes} minutes remain usable`, standard(limit, minutes).usableMinutesPerArtist, minutes);
+    eq(`${limit} fit one artist`, standard(limit, minutes).requiredArtistCount, 1);
+    eq(`${limit + 1} need two`, standard(limit + 1, minutes).requiredArtistCount, 2);
+  }
+  eq('19 children need four artists for 32 min', standard(19, 32).requiredArtistCount, 4);
+  eq('zero time yields no available minutes', standard(5, 0).serviceWindowMinutes, 0);
+  eq('zero time fails closed', standard(5, 0).requiredArtistCount, 99);
+  eq('negative time fails closed', standard(5, -1).requiredArtistCount, 99);
+  eq('nonfinite time fails closed', standard(5, Infinity).requiredArtistCount, 99);
   const c2h100qk = calculateCapacity({ kidsCount: 100, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 120 });
-  eq('100kids quick 2h: requiredArtistMinutes = 300', c2h100qk.requiredArtistMinutes, 300);
-  eq('100kids quick 2h: usableMinutes = 90',          c2h100qk.usableMinutesPerArtist, 90);
-  eq('100kids quick 2h: requiredArtistCount = 4',     c2h100qk.requiredArtistCount, 4);
-  ok('100kids quick 2h: ≤ 4 artists',                 c2h100qk.requiredArtistCount <= 4);
-
-  // 100kids 2h std: 100×5=500; 90 usable → ceil(500/90) = 6 artists (> max → custom review)
-  const c2h100std = calculateCapacity({ kidsCount: 100, designStyle: 'standard-party', bookedDurationMinutes: 120 });
-  eq('100kids std 2h: requiredArtistCount = 6', c2h100std.requiredArtistCount, 6);
-  ok('100kids std 2h: > 4 artists',             c2h100std.requiredArtistCount > 4);
-
-  // 4h: window = 220 min; usable = 198 min
-  const c4h = calculateCapacity({ kidsCount: 50, designStyle: 'standard-party', bookedDurationMinutes: 240 });
-  eq('4h: serviceWindowMinutes = 220', c4h.serviceWindowMinutes, 220);
-  eq('4h: usableMinutesPerArtist = 198', c4h.usableMinutesPerArtist, 198);
-
-  // Zero usable time guard
-  const c0 = calculateCapacity({ kidsCount: 5, designStyle: 'standard-party', bookedDurationMinutes: 10 });
-  eq('10min booking: serviceWindowMinutes = 0', c0.serviceWindowMinutes, 0);
-  ok('10min booking: requiredArtistCount = 99 (guard)', c0.requiredArtistCount === 99);
+  eq('100 kids quick 2h: requiredArtistMinutes = 300', c2h100qk.requiredArtistMinutes, 300);
+  eq('100 kids quick 2h: three artists', c2h100qk.requiredArtistCount, 3);
+  const c2h100std = standard(100, 120);
+  eq('100 kids standard 2h: five artists', c2h100std.requiredArtistCount, 5);
 
   // ── Travel fee (DEC-R7-041..043) ────────────────────────────────────────────
   eq('travel 0mi: fee = 0',      getTravelFee(0).feeCents, 0);
@@ -155,34 +139,43 @@ export function runValidation(): { passed: number; failed: number; failures: str
   ok('50mi: requires manual approval', p50mi.requiresManualApproval);
 
   // ── Eligibility: instant-book ────────────────────────────────────────────────
-  const capSimple = calculateCapacity({ kidsCount: 10, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 60 });
+  const capSimple = calculateCapacity({ kidsCount: 10, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 90 });
   const eligSimple = assessEligibility({
     eventType: 'birthday-party', services: ['face-painting'],
     kidsCount: 10, designStyle: 'quick-cheek-arm',
-    durationMinutes: 60, travelMiles: 10, capacityResult: capSimple,
+    durationMinutes: 90, travelMiles: 10, capacityResult: capSimple,
   });
   eq('simple birthday: instant-book',        eligSimple.status, 'instant-book');
   truthy('simple birthday: pricing present',  eligSimple.pricing);
   ok('simple birthday: no reasons',           eligSimple.reasons.length === 0);
+  for (const durationMinutes of [60, 75, 95, 119]) {
+    const manual = assessEligibility({
+      eventType: 'birthday-party', services: ['face-painting', 'face-gems'],
+      kidsCount: 10, designStyle: 'standard-party',
+      durationMinutes, travelMiles: 0, capacityResult: standard(10, durationMinutes),
+    });
+    eq(`${durationMinutes} minutes requires review`, manual.status, 'custom-review');
+    nil('invalid or legacy duration has no pricing', manual.pricing);
+  }
 
   // ── Eligibility: institutional event → custom-review ────────────────────────
-  const capSchool = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
+  const capSchool = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 90 });
   const eligSchool = assessEligibility({
     eventType: 'school-event', services: ['face-painting'],
     kidsCount: 10, designStyle: 'standard-party',
-    durationMinutes: 60, travelMiles: 10, capacityResult: capSchool,
+    durationMinutes: 90, travelMiles: 10, capacityResult: capSchool,
   });
   eq('school event: custom-review', eligSchool.status, 'custom-review');
   ok('school event: institutional-event reason', eligSchool.reasons.includes('institutional-event'));
   nil('school event: no pricing', eligSchool.pricing);
 
   // corporate and festival also custom
-  const capCorp = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
+  const capCorp = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 90 });
   eq('corporate: custom-review',
-    assessEligibility({ eventType: 'corporate-family-day', services: ['face-painting'], kidsCount: 10, designStyle: 'standard-party', durationMinutes: 60, travelMiles: 0, capacityResult: capCorp }).status,
+    assessEligibility({ eventType: 'corporate-family-day', services: ['face-painting'], kidsCount: 10, designStyle: 'standard-party', durationMinutes: 90, travelMiles: 0, capacityResult: capCorp }).status,
     'custom-review');
   eq('festival: custom-review',
-    assessEligibility({ eventType: 'festival-community', services: ['face-painting'], kidsCount: 10, designStyle: 'standard-party', durationMinutes: 60, travelMiles: 0, capacityResult: capCorp }).status,
+    assessEligibility({ eventType: 'festival-community', services: ['face-painting'], kidsCount: 10, designStyle: 'standard-party', durationMinutes: 90, travelMiles: 0, capacityResult: capCorp }).status,
     'custom-review');
 
   // ── Eligibility: > 4 artists → custom-review ────────────────────────────────
@@ -194,17 +187,17 @@ export function runValidation(): { passed: number; failed: number; failures: str
   eq('100kids std 2h: custom-review',         eligLarge.status, 'custom-review');
   ok('100kids std 2h: exceeds-max-artists',   eligLarge.reasons.includes('exceeds-max-artists'));
 
-  // ── Eligibility: 100kids 2h quick → instant-book (4 artists ≤ max) ──────────
+  // ── Eligibility: 100kids 2h quick → instant-book (3 artists ≤ max) ──────────
   const elig100qk2h = assessEligibility({
     eventType: 'birthday-party', services: ['face-painting'],
     kidsCount: 100, designStyle: 'quick-cheek-arm',
     durationMinutes: 120, travelMiles: 10, capacityResult: c2h100qk,
   });
   eq('100kids quick 2h: instant-book',         elig100qk2h.status, 'instant-book');
-  eq('100kids quick 2h: 4 artists confirmed',  elig100qk2h.capacityResult.requiredArtistCount, 4);
+  eq('100kids quick 2h: 3 artists confirmed',  elig100qk2h.capacityResult.requiredArtistCount, 3);
   truthy('100kids quick 2h: pricing present',  elig100qk2h.pricing);
-  eq('100kids quick 2h: $1200 event total',    elig100qk2h.pricing?.eventTotalCents, 120000);
-  eq('100kids quick 2h: $240 retainer',        elig100qk2h.pricing?.retainerCents, 24000);
+  eq('100kids quick 2h: $900 event total',    elig100qk2h.pricing?.eventTotalCents, 90000);
+  eq('100kids quick 2h: $180 retainer',        elig100qk2h.pricing?.retainerCents, 18000);
 
   // ── Eligibility: > 4h → custom-review ───────────────────────────────────────
   const cap5h = calculateCapacity({ kidsCount: 20, designStyle: 'standard-party', bookedDurationMinutes: 300 });
@@ -217,43 +210,43 @@ export function runValidation(): { passed: number; failed: number; failures: str
   ok('5h: exceeds-max-duration reason',     elig5h.reasons.includes('exceeds-max-duration'));
 
   // ── Eligibility: > 40mi → custom-review ─────────────────────────────────────
-  const capFar = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
+  const capFar = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 90 });
   const eligFar = assessEligibility({
     eventType: 'birthday-party', services: ['face-painting'],
     kidsCount: 10, designStyle: 'standard-party',
-    durationMinutes: 60, travelMiles: 50, capacityResult: capFar,
+    durationMinutes: 90, travelMiles: 50, capacityResult: capFar,
   });
   eq('50mi: custom-review',                 eligFar.status, 'custom-review');
   ok('50mi: exceeds-max-travel reason',     eligFar.reasons.includes('exceeds-max-travel'));
 
   // ── Eligibility: combo → custom-review ──────────────────────────────────────
-  const capCombo = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
+  const capCombo = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 90 });
   const eligCombo = assessEligibility({
     eventType: 'birthday-party', services: ['combo'],
     kidsCount: 10, designStyle: 'standard-party',
-    durationMinutes: 60, travelMiles: 10, capacityResult: capCombo,
+    durationMinutes: 90, travelMiles: 10, capacityResult: capCombo,
   });
   eq('combo: custom-review',               eligCombo.status, 'custom-review');
   ok('combo: combo-service reason',         eligCombo.reasons.includes('combo-service'));
 
   // ── Eligibility: non-face service → custom-review ───────────────────────────
-  const capBalloon = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 60 });
+  const capBalloon = calculateCapacity({ kidsCount: 10, designStyle: 'standard-party', bookedDurationMinutes: 90 });
   const eligBalloon = assessEligibility({
     eventType: 'birthday-party', services: ['balloon-twisting'],
     kidsCount: 10, designStyle: 'standard-party',
-    durationMinutes: 60, travelMiles: 10, capacityResult: capBalloon,
+    durationMinutes: 90, travelMiles: 10, capacityResult: capBalloon,
   });
   eq('balloon-twisting: custom-review',    eligBalloon.status, 'custom-review');
 
   // ── Eligibility: face-gems add-on → two-service pricing ─────────────────────
-  const capGems = calculateCapacity({ kidsCount: 10, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 60 });
+  const capGems = calculateCapacity({ kidsCount: 10, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 90 });
   const eligGems = assessEligibility({
     eventType: 'birthday-party', services: ['face-painting', 'face-gems'],
     kidsCount: 10, designStyle: 'quick-cheek-arm',
-    durationMinutes: 60, travelMiles: 0, capacityResult: capGems,
+    durationMinutes: 90, travelMiles: 0, capacityResult: capGems,
   });
   eq('face-gems add-on: instant-book',     eligGems.status, 'instant-book');
-  eq('face-gems: two-service pricing',     eligGems.pricing?.eventTotalCents, 18000);
+  eq('face-gems: two-service pricing',     eligGems.pricing?.eventTotalCents, 25500);
 
   // ── Eligibility: > 160 kids → custom-review ─────────────────────────────────
   const cap200 = calculateCapacity({ kidsCount: 200, designStyle: 'quick-cheek-arm', bookedDurationMinutes: 240 });

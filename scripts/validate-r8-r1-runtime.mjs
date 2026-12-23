@@ -12,91 +12,8 @@
 // No build step. No test runner. No live Stripe call. No credentials read.
 // All Stripe interactions mocked to verify request construction and response handling.
 
-// ── Mirror: capacity engine ───────────────────────────────────────────────────
-const UTILIZATION_FACTOR = 0.90;
-const SETUP_MINUTES = 10;
-const BREAKDOWN_MINUTES = 10;
-const MINUTES_PER_CHILD = {
-  'quick-cheek-arm': 3, 'fast-event-menu': 3,
-  'standard-party': 5, 'not-sure': 5, 'full-face': 6,
-};
-const BUCKET_MIDPOINTS = {
-  '1-10': 8, '11-18': 15, '19-25': 22, '26-40': 33, '40-plus': 50, 'not-sure': 25,
-};
-function getMinutesPerChild(style) { return MINUTES_PER_CHILD[style] ?? 5; }
-function calculateCapacity({ kidsCount, designStyle, bookedDurationMinutes }) {
-  const mpc = getMinutesPerChild(designStyle);
-  const serviceWindowMinutes = Math.max(0, bookedDurationMinutes - SETUP_MINUTES - BREAKDOWN_MINUTES);
-  const usableMinutesPerArtist = serviceWindowMinutes * UTILIZATION_FACTOR;
-  const requiredArtistMinutes = kidsCount * mpc;
-  const requiredArtistCount = usableMinutesPerArtist > 0
-    ? Math.ceil(requiredArtistMinutes / usableMinutesPerArtist)
-    : 99;
-  return { requiredArtistMinutes, usableMinutesPerArtist, serviceWindowMinutes, requiredArtistCount, kidsCount, durationMinutes: bookedDurationMinutes };
-}
-function resolveKidsCount(bucket, actual) {
-  if (typeof actual === 'number' && actual > 0) return actual;
-  if (!bucket) return 25;
-  return BUCKET_MIDPOINTS[bucket] ?? 25;
-}
-
-// ── Mirror: pricing engine ────────────────────────────────────────────────────
-const FIXED_PACKAGES_CENTS = {
-  'one-service': { 60: 15000, 90: 21500, 120: 27500 },
-  'two-service': { 60: 18000, 90: 25500, 120: 32500 },
-};
-const HOURLY_RATE_CENTS = 15000;
-function getTravelFee(miles) {
-  if (miles <= 20) return { feeCents: 0, requiresManualApproval: false };
-  if (miles <= 40) return { feeCents: 2500, requiresManualApproval: false };
-  if (miles <= 60) return { feeCents: 5000, requiresManualApproval: true };
-  return { feeCents: 0, requiresManualApproval: true };
-}
-function calculatePricing({ serviceType, durationMinutes, artistCount, travelMiles }) {
-  const { feeCents: travelFeeCents, requiresManualApproval } = getTravelFee(travelMiles);
-  const fixedPrice = FIXED_PACKAGES_CENTS[serviceType]?.[durationMinutes];
-  let pricingModel, basePriceCents;
-  if (artistCount === 1 && fixedPrice !== undefined) {
-    pricingModel = 'fixed-package'; basePriceCents = fixedPrice;
-  } else {
-    pricingModel = 'hourly'; basePriceCents = artistCount * (durationMinutes / 60) * HOURLY_RATE_CENTS;
-  }
-  const eventTotalCents = basePriceCents + travelFeeCents;
-  const retainerCents = Math.round(eventTotalCents * 0.20);
-  return { eventTotalCents, retainerCents, travelFeeCents, pricingModel, requiresManualApproval };
-}
-
-// ── Mirror: eligibility engine ────────────────────────────────────────────────
-const MAX_INSTANT_DURATION_MINUTES = 240;
-const MAX_INSTANT_ARTISTS = 4;
-const MAX_INSTANT_TRAVEL_MILES = 40;
-const MAX_INSTANT_KIDS = 160;
-const INSTANT_BOOK_EVENT_TYPES = new Set(['birthday-party']);
-const CUSTOM_REVIEW_EVENT_TYPES = new Set(['school-event', 'corporate-family-day', 'festival-community']);
-const INSTANT_BOOK_SERVICES = new Set(['face-painting', 'face-gems']);
-function assessEligibility({ eventType, services, kidsCount, durationMinutes, travelMiles, capacityResult }) {
-  const reasons = [];
-  if (CUSTOM_REVIEW_EVENT_TYPES.has(eventType)) reasons.push('institutional-event');
-  else if (!INSTANT_BOOK_EVENT_TYPES.has(eventType)) reasons.push('event-type-not-supported');
-  if (services.includes('combo')) reasons.push('combo-service');
-  else {
-    const unsupported = services.filter(s => !INSTANT_BOOK_SERVICES.has(s) && s !== 'not-sure');
-    if (unsupported.length > 0) reasons.push('service-not-supported-for-instant-book');
-  }
-  if (capacityResult.requiredArtistCount > MAX_INSTANT_ARTISTS) reasons.push('exceeds-max-artists');
-  if (durationMinutes > MAX_INSTANT_DURATION_MINUTES) reasons.push('exceeds-max-duration');
-  if (travelMiles > MAX_INSTANT_TRAVEL_MILES) reasons.push('exceeds-max-travel');
-  if (kidsCount > MAX_INSTANT_KIDS) reasons.push('exceeds-max-kids');
-  const preStatus = reasons.length === 0 ? 'instant-book' : 'custom-review';
-  let pricing = null;
-  if (preStatus === 'instant-book') {
-    const serviceType = services.includes('face-gems') ? 'two-service' : 'one-service';
-    pricing = calculatePricing({ serviceType, durationMinutes, artistCount: capacityResult.requiredArtistCount, travelMiles });
-    if (pricing.requiresManualApproval) reasons.push('pricing-requires-manual-approval');
-  }
-  const finalStatus = reasons.length === 0 ? 'instant-book' : 'custom-review';
-  return { status: finalStatus, reasons, pricing: finalStatus === 'instant-book' ? pricing : null, capacityResult };
-}
+import { calculateCapacity, resolveKidsCount } from '../src/lib/booking/capacity-engine.ts';
+import { assessEligibility } from '../src/lib/booking/eligibility.ts';
 
 // ── Mock KV ───────────────────────────────────────────────────────────────────
 function makeMockKV() {
@@ -146,6 +63,7 @@ async function runCheckoutLogic({ stripeKey, kv, stripe, body, origin = 'http://
 
   // 3. Server-authoritative capacity + eligibility + pricing (client price IGNORED)
   const kidsCount = resolveKidsCount(kidsCountBucket ?? null, kidsCountActual ?? null);
+  if (kidsCount === null) return { status: 400, body: { ok: false, reasons: ['child-count-unknown'] } };
   const capacity = calculateCapacity({ kidsCount, designStyle: designStyle || 'standard-party', bookedDurationMinutes: durationMinutes });
   const eligibility = assessEligibility({ eventType, services, kidsCount, designStyle: designStyle || 'standard-party', durationMinutes, travelMiles, capacityResult: capacity });
 
@@ -302,14 +220,8 @@ const MOCK_STRIPE_KEY = 'sk_test_mock_key_for_validation';
   assert(!result.body.session, 'T1.1 full session object NOT returned');
 
   // Verify retainer = 20% of server-calculated total
-  const expectedTotal = 21500; // 15 kids × 5 mpc = 75 min required; 90-20=70 sw×0.9=63 usable → 2 artists? no: 15×5=75, 63 usable per artist → ceil(75/63)=2; 2 artists × 90min/60 × 15000 = 45000
-  // Actually: 15 kids (bucket 11-18 midpoint), standard-party 5 mpc, 90 min duration
-  // service_window = 90-10-10=70; usable=70*0.9=63; required=15*5=75; artists=ceil(75/63)=2
-  // 2 artists × 1.5h × $150 = $450 = 45000 cents; retainer = 9000
-  const kidsCount = 15;
-  const sw = 70; const usable = 63;
-  const artists = Math.ceil(kidsCount * 5 / usable);
-  const expectedTotalCents = artists * 1.5 * 15000;
+  // 15 standard designs fit one artist in 90 minutes.
+  const expectedTotalCents = 21500;
   const expectedRetainer = Math.round(expectedTotalCents * 0.20);
   const sentAmount = capturedSessions[capturedSessions.length - 1]?.line_items[0]?.price_data?.unit_amount;
   assert(sentAmount === expectedRetainer, `T1.1 retainer amount = 20% of server total (${sentAmount} === ${expectedRetainer})`);
@@ -335,14 +247,14 @@ const MOCK_STRIPE_KEY = 'sk_test_mock_key_for_validation';
     body: {
       eventType: 'birthday-party', services: ['face-painting'],
       kidsCountBucket: '1-10', designStyle: 'quick-cheek-arm',
-      durationMinutes: 60, travelMiles: 0,
+      durationMinutes: 90, travelMiles: 0,
     },
   });
-  assert(result.status === 200, 'T1.2 single-artist 1h fixed-package → 200');
-  // 8 kids × 3 mpc = 24; service_window=40; usable=36; ceil(24/36)=1 artist
-  // Fixed package one-service 60min = 15000; retainer = 3000
+  assert(result.status === 200, 'T1.2 single-artist 1.5h fixed-package → 200');
+  // 8 quick designs fit one artist in 90 minutes.
+  // Fixed package one-service 90min = 21500, retainer = 4300
   const sent = capturedSessions[capturedSessions.length - 1]?.line_items[0]?.price_data?.unit_amount;
-  assert(sent === 3000, `T1.2 retainer = 3000 (20% of fixed $150) — got ${sent}`);
+  assert(sent === 4300, `T1.2 retainer = 4300 (20% of fixed $215) — got ${sent}`);
 }
 
 // T1.3 — Custom-review event (school) cannot create Checkout Session
@@ -383,7 +295,7 @@ const MOCK_STRIPE_KEY = 'sk_test_mock_key_for_validation';
   const kv = makeMockKV(); const stripe = makeMockStripe(capturedSessions);
   const result = await runCheckoutLogic({
     stripeKey: '', kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   assert(result.status === 503, 'T1.5 missing STRIPE_SECRET_KEY → 503');
 }
@@ -393,7 +305,7 @@ const MOCK_STRIPE_KEY = 'sk_test_mock_key_for_validation';
   const kv = makeMockKV(); const stripe = makeMockStripe(capturedSessions);
   const result = await runCheckoutLogic({
     stripeKey: 'pk_test_not_a_secret_key', kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   assert(result.status === 503, 'T1.6 wrong key prefix → 503');
 }
@@ -427,26 +339,26 @@ const MOCK_STRIPE_KEY = 'sk_test_mock_key_for_validation';
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
     body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '40-plus', kidsCountActual: 100, designStyle: 'standard-party', durationMinutes: 120, travelMiles: 0 },
   });
-  // 100 kids × 5 mpc = 500; sw = 120-20 = 100; usable = 90; artists = ceil(500/90) = 6
+  // 100 standard designs need five artists in 120 minutes.
   assert(result.status === 400, 'T1.9 100 kids/2h/standard → >4 artists → 400 rejected');
   assert(result.body.reasons?.includes('exceeds-max-artists'), 'T1.9 reason: exceeds-max-artists');
 }
 
-// T1.10 — 100 kids/2h/quick → exactly 4 artists → eligible
+// T1.10 — 121 kids/2h/quick → exactly 4 artists → eligible
 {
   const kv = makeMockKV(); const stripe = makeMockStripe(capturedSessions);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '40-plus', kidsCountActual: 100, designStyle: 'quick-cheek-arm', durationMinutes: 120, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '40-plus', kidsCountActual: 121, designStyle: 'quick-cheek-arm', durationMinutes: 120, travelMiles: 0 },
   });
-  // 100 kids × 3 mpc = 300; sw = 100; usable = 90; artists = ceil(300/90) = 4
-  assert(result.status === 200, 'T1.10 100 kids/2h/quick → 4 artists (boundary) → eligible');
+  // At 40 per artist, child 121 requires the fourth artist.
+  assert(result.status === 200, 'T1.10 121 kids/2h/quick → 4 artists (boundary) → eligible');
 }
 
 // T1.11 — STRIPE_SECRET_KEY value never appears in any returned value
 {
   const kv = makeMockKV(); const stripe = makeMockStripe(capturedSessions);
-  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 } });
+  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 } });
   const responseStr = JSON.stringify(result.body);
   assert(!responseStr.includes(MOCK_STRIPE_KEY), 'T1.11 STRIPE_SECRET_KEY not in response body');
   assert(!responseStr.includes('sk_test'), 'T1.11 sk_test prefix not in response body');
@@ -564,7 +476,7 @@ console.log('\n── Section 3: Availability gate — Option B (DEF-PUBLIC-R8-0
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   const bookingId = result.bookingId;
   const raw = await kv.get(`booking:${bookingId}`);
@@ -579,7 +491,7 @@ console.log('\n── Section 3: Availability gate — Option B (DEF-PUBLIC-R8-0
   for (let i = 0; i < 3; i++) {
     await runCheckoutLogic({
       stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-      body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+      body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
     });
   }
   let allFalse = true;
@@ -597,7 +509,7 @@ console.log('\n── Section 3: Availability gate — Option B (DEF-PUBLIC-R8-0
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   const raw = await kv.get(`booking:${result.bookingId}`);
   const record = JSON.parse(raw);
@@ -626,7 +538,7 @@ console.log('\n── Section 4: KV storage logic (DEF-PUBLIC-R8-004) ──');
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   const { bookingId, sessionParams } = result;
   const raw = await kv.get(`booking:${bookingId}`);
@@ -640,7 +552,7 @@ console.log('\n── Section 4: KV storage logic (DEF-PUBLIC-R8-004) ──');
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   const raw = await kv.get(`booking:${result.bookingId}`);
   const record = JSON.parse(raw);
@@ -690,7 +602,7 @@ console.log('\n── Section 4: KV storage logic (DEF-PUBLIC-R8-004) ──');
   const stripe = makeMockStripe([]);
   const result = await runCheckoutLogic({
     stripeKey: MOCK_STRIPE_KEY, kv: null, stripe,
-    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 },
+    body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 },
   });
   assert(result.status === 503, 'T4.6 missing KV binding → 503');
 }
@@ -701,7 +613,7 @@ console.log('\n── Section 5: Security properties ──');
 // T5.1 — STRIPE_SECRET_KEY never in checkout response
 {
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
-  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 } });
+  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 } });
   const s = JSON.stringify(result.body);
   assert(!s.includes('sk_'), 'T5.1 sk_ prefix absent from checkout response');
   assert(!s.includes('STRIPE_SECRET_KEY'), 'T5.1 STRIPE_SECRET_KEY name absent from response');
@@ -710,7 +622,7 @@ console.log('\n── Section 5: Security properties ──');
 // T5.2 — client_secret never returned (hosted checkout, not Elements)
 {
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
-  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 } });
+  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 } });
   const s = JSON.stringify(result.body);
   assert(!s.includes('client_secret'), 'T5.2 client_secret absent from checkout response');
 }
@@ -718,7 +630,7 @@ console.log('\n── Section 5: Security properties ──');
 // T5.3 — Only checkoutUrl returned (not full session object)
 {
   const kv = makeMockKV(); const stripe = makeMockStripe([]);
-  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0 } });
+  const result = await runCheckoutLogic({ stripeKey: MOCK_STRIPE_KEY, kv, stripe, body: { eventType: 'birthday-party', services: ['face-painting'], kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0 } });
   const keys = Object.keys(result.body);
   assert(keys.includes('ok') && keys.includes('checkoutUrl') && !keys.includes('session') && !keys.includes('payment_intent'), 'T5.3 response has only ok+checkoutUrl, no Stripe internals');
 }
@@ -730,7 +642,7 @@ console.log('\n── Section 5: Security properties ──');
     stripeKey: MOCK_STRIPE_KEY, kv, stripe,
     body: {
       eventType: 'birthday-party', services: ['face-painting'],
-      kidsCountBucket: '1-10', durationMinutes: 60, travelMiles: 0,
+      kidsCountBucket: '1-10', durationMinutes: 90, travelMiles: 0,
       customerEmail: 'customer@example.com',
     },
   });

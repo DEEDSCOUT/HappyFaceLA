@@ -92,6 +92,7 @@ export interface CanonicalLeadInput {
   designStyle: string;
   selectedDurationMinutes: number | null;
   recommendedDurationMinutes: number | null;
+  overEightHours?: boolean;
   serviceWindowMinutes: number | null;
   requiredArtistCount: number | null;
   // travel
@@ -452,7 +453,11 @@ export function buildCanonicalLead(input: CanonicalLeadInput): CanonicalPlanMyPa
   if (!input.eventCity) manualReviewReasons.push('event_city_missing');
   if (input.services.length === 0) manualReviewReasons.push('services_missing');
   if (child.manualReviewReason) manualReviewReasons.push(child.manualReviewReason);
-  if (duration.durationSource === 'manual_review') manualReviewReasons.push('duration_unknown');
+  if (duration.durationSource === 'manual_review') {
+    manualReviewReasons.push(input.overEightHours ? 'duration_over_eight_hours' : 'duration_unknown');
+  } else if (input.selectedDurationMinutes === 60) {
+    manualReviewReasons.push('duration_below_minimum');
+  }
   if (travel.zone === 'manual_review') manualReviewReasons.push('travel_exceeds_standard_zone');
   if (input.quoteClassification === 'custom-quote-required' || input.quoteClassification === 'manual-approval-required') {
     manualReviewReasons.push('custom_or_manual_review_quote');
@@ -640,7 +645,8 @@ export function buildCanonicalNotificationPayload(lead: CanonicalPlanMyPartyLead
     selected_duration_minutes: lead.selectedDurationMinutes,
     recommended_duration_minutes: lead.recommendedDurationMinutes,
     duration_source: lead.durationSource,
-    duration_source_label: DURATION_SOURCE_LABEL[lead.durationSource],
+    duration_source_label: lead.manualReviewReasons.includes('duration_over_eight_hours')
+      ? 'More than 8 hours' : DURATION_SOURCE_LABEL[lead.durationSource],
     service_window_minutes: lead.serviceWindowMinutes,
     required_artist_count: lead.requiredArtistCount,
 

@@ -90,7 +90,8 @@ export function createOutcomeMeasurementBrowserSubmitter(
     const response = await fetchImpl(route.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      referrerPolicy: 'no-referrer',
+      // WebKit otherwise sends Origin: null for same-origin POST. Never send a path or query.
+      mode: 'same-origin', redirect: 'error', referrerPolicy: 'strict-origin',
       body,
     });
     return { response, payload: JSON.parse(body) as Record<string, unknown> };

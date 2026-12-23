@@ -72,6 +72,10 @@
   vertical-align: middle;
 }
 
+.wizard-recommended-badge.hidden {
+  display: none;
+}
+
 /* ── Capacity-aware badge color variants ────────────────────── */
 .wizard-badge-green {
   color: #15803d;
@@ -166,6 +170,18 @@
 
 .wizard-summary-value {
   color: #1e293b; /* slate-800 */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The saved summary may render before a new availability response arrives. */
+.wizard-plan-status {
+  min-block-size: 8rem;
+}
+
+.wizard-step7-cta:disabled {
+  opacity: .6;
+  cursor: progress;
 }
 
 /* ── Confirmation screen ────────────────────────────────────── */
@@ -184,6 +200,12 @@
   .wizard-option {
     width: 100%;
   }
+  .wizard-step7-cta {
+    width: 100%;
+  }
+  .wizard-plan-status {
+    min-block-size: 10rem;
+  }
 }
 
 /* ── Focus visible for accessibility ────────────────────────── */
@@ -193,11 +215,12 @@
 }
 
 /* Server and client use the same first paint and progress geometry. */
-#hfla-wizard { min-width: 0; overflow-wrap: anywhere; }
+#hfla-wizard { min-width: 0; min-block-size: calc(100svh - 8.5rem); overflow-wrap: anywhere; }
 #hfla-wizard .wizard-step { scroll-margin-top: 7.5rem; min-block-size: clamp(16rem, 42svh, 27rem); }
 #hfla-wizard .wizard-step[data-wizard-step="7"] { min-block-size: 31rem; }
 #hfla-wizard .planner-feedback { min-block-size: 3.5rem; }
-#hfla-wizard #step8-error { margin: 0; }
+#hfla-wizard #step8-error { margin: 0; scroll-margin-block: 8rem 5rem; }
+#hfla-wizard [aria-invalid="true"] { outline: 2px solid #be123c; outline-offset: 2px; }
 #hfla-wizard #btn-next { min-inline-size: 8rem; }
 #hfla-wizard :is(button, select, input:not([type="radio"], [type="checkbox"], [type="hidden"])) { min-block-size: 44px; }
 #hfla-wizard :is(input, select, textarea) { min-width: 0; max-width: 100%; font-size: 1rem; scroll-margin-block: 8rem 5rem; }

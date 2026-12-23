@@ -26,6 +26,19 @@ test('the host stays silent on denied, malformed, mismatched, uncertain or missi
     assert(!s.calls().some(x=>x.lead_id));
   }
 });
+
+test('planner errors restrict reason and step and never expose arbitrary diagnostic text',()=>{
+  const p=site().open(planner);
+  p.accept();
+  for(const error_reason of ['edge_challenge','turnstile','rate_limit','validation','past_date','server',
+    'network','timeout','eligibility','consent','invalid_receipt',personal]){
+    assert(p.m.planner('hfla_planner_error',{...diagnostic,step:99,error_reason}));
+    const signal=asJson(p.queue.at(-1)).signal;
+    assert.equal(signal.step,diagnostic.planner_step);
+    assert.equal(signal.error_reason,error_reason===personal?'validation':error_reason);
+    assert(!JSON.stringify(signal).includes(personal));
+  }
+});
 test('a reduction, expiry or cross-tab withdrawal while the receiver is deciding cancels the host signal',async()=>{
   for(const mode of ['withdrawal','expiry','cross-tab']){
     const deferred=Promise.withResolvers();

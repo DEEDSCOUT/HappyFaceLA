@@ -3,6 +3,7 @@
 
 import type { EligibilityInput, EligibilityResult, EligibilityStatus } from './types.ts';
 import { calculatePricing } from './pricing-engine.ts';
+import { isServiceWindow, supportsPaintingCapacity } from './capacity-engine.ts';
 
 const MAX_INSTANT_DURATION_MINUTES = 240;  // 4h
 const MAX_INSTANT_ARTISTS = 4;
@@ -15,9 +16,6 @@ const CUSTOM_REVIEW_EVENT_TYPES = new Set([
   'corporate-family-day',
   'festival-community',
 ]);
-
-// First Stripe release: face painting (+ face-gems add-on) only
-const INSTANT_BOOK_SERVICES = new Set(['face-painting', 'face-gems']);
 
 export function assessEligibility(input: EligibilityInput): EligibilityResult {
   const { eventType, services, kidsCount, durationMinutes, travelMiles, capacityResult } = input;
@@ -33,13 +31,8 @@ export function assessEligibility(input: EligibilityInput): EligibilityResult {
   // Service gate
   if (services.includes('combo')) {
     reasons.push('combo-service');
-  } else {
-    const unsupported = services.filter(
-      s => !INSTANT_BOOK_SERVICES.has(s) && s !== 'not-sure',
-    );
-    if (unsupported.length > 0) {
-      reasons.push('service-not-supported-for-instant-book');
-    }
+  } else if (!supportsPaintingCapacity(services)) {
+    reasons.push('service-not-supported-for-instant-book');
   }
 
   // Artist count gate (from capacity formula)
@@ -50,6 +43,8 @@ export function assessEligibility(input: EligibilityInput): EligibilityResult {
   // Duration gate
   if (durationMinutes > MAX_INSTANT_DURATION_MINUTES) {
     reasons.push('exceeds-max-duration');
+  } else if (!isServiceWindow(durationMinutes)) {
+    reasons.push(durationMinutes < 90 ? 'below-min-duration' : 'invalid-duration');
   }
 
   // Travel gate

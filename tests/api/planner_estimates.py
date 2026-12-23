@@ -14,7 +14,6 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
 ORIGIN = "https://planner.invalid"
-LABEL = "Estimated price — availability & staffing confirmed after quote review"
 
 
 def fixture(body, blocked, submitting):
@@ -30,7 +29,14 @@ def fixture(body, blocked, submitting):
     return json.loads(result.stdout)
 
 
-def exercise(browser, bucket, travel, total, detail, blocked):
+def check_quote_only(page):
+    wizard = page.locator("#hfla-wizard")
+    text = wizard.inner_text().lower()
+    assert "$" not in text and "availability hold" not in text and "estimated price" not in text
+    assert not wizard.locator(':is([href*="checkout"], [id*="reserve"], #rec-pricing-panel, #rec-price-display)').count()
+
+
+def exercise(browser, bucket, count, travel, blocked):
     context = browser.new_context(
         viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
         service_workers="block", accept_downloads=False,
@@ -73,7 +79,7 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     ]:
         page.locator(f'label:has(input[name="{field}"][value="{value}"])').tap()
         if field == "kidsCountBucket":
-            page.locator("#field-kidsExact").fill("22" if bucket == "19-25" else "8")
+            page.locator("#field-kidsExact").fill(str(count))
         nxt.tap()
     event_date = date.today() + timedelta(days=45)
     page.locator("#field-eventDate").fill(str(event_date))
@@ -82,24 +88,21 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     page.locator("#field-eventCity").fill(location)
     page.locator("#field-travelBand").select_option(travel)
     nxt.tap()
-    panel = page.locator("#rec-pricing-panel")
-    panel.wait_for()
-    assert panel.get_by_text(LABEL, exact=True).is_visible()
-    summary = page.locator("#rec-summary-rows")
+    summary = page.locator("#rec-custom-summary-rows")
+    summary.get_by_text("Custom quote", exact=True).wait_for()
+    assert summary.get_by_text(str(count), exact=True).is_visible()
+    assert summary.get_by_text("2 hours", exact=True).is_visible()
     assert summary.get_by_text(location, exact=True).is_visible() and not summary.locator("b").count()
-    assert page.locator("#rec-price-display").inner_text() == total
-    assert page.locator("#rec-pricing-detail").inner_text() == detail
+    check_quote_only(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    assert not page.locator('#hfla-wizard :is([href*="checkout"], [id*="reserve"])').count()
     if blocked:
-        # Edit after seeing a price. A newly blocked time must clear the old price.
+        # A newly blocked time must show the updated status and still allow a request.
         block_slot = True
         page.locator("#btn-edit-answers").tap()
         page.locator("#field-eventDate").fill(str(event_date + timedelta(days=1)))
         nxt.tap()
         page.get_by_text("Requested time unavailable", exact=True).wait_for()
-        assert not panel.is_visible() and not page.locator("#rec-price-display").text_content()
-        assert "$" not in page.locator("#rec-fast").inner_text()
+        check_quote_only(page)
     page.locator(".wizard-step7-cta:visible").tap()
     page.locator("#field-firstName").fill("Synthetic")
     page.locator("#field-lastName").fill("Fixture")
@@ -109,6 +112,7 @@ def exercise(browser, bucket, travel, total, detail, blocked):
     page.locator("#btn-submit-quote").tap()
     page.locator("#wizard-confirm-reference").wait_for()
     page.wait_for_timeout(650)
+    check_quote_only(page)
     assert not errors
     assert posts == ["/api/booking-eligibility"] * (2 if blocked else 1) + ["/api/quote-request"]
     assert page.evaluate("window.cls") == 0
@@ -121,7 +125,8 @@ with sync_playwright() as playwright:
         args=["--disable-background-networking", "--no-pings", "--host-resolver-rules=MAP * ~NOTFOUND"],
     )
     for blocked in (False, True):
-        exercise(browser, "19-25", "30", "$625", "Hourly service $600 · 2 artists · $25 travel", blocked)
-        exercise(browser, "1-10", "0", "$275", "Fixed package $275 · 1 artist · Travel included", blocked)
+        exercise(browser, "19-25", 22, "30", blocked)
+        exercise(browser, "19-25", 25, "30", blocked)
+        exercise(browser, "1-10", 8, "0", blocked)
     browser.close()
-    print("PASS 4 mobile quote receipts, 2 blocked edits, zero layout shift and no Checkout requests")
+    print("PASS 6 mobile custom quotes, 3 blocked edits, zero layout shift, no prices, holds or Checkout requests")

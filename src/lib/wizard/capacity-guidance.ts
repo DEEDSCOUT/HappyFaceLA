@@ -2,30 +2,24 @@ import type { KidsCountBucket, DesignStyle } from './types.ts';
 
 export const CAPACITY_GUIDANCE: Record<KidsCountBucket, string> = {
   '1-10':
-    'Great for a smaller, intimate party. A 1-hour booking is usually enough for simple or standard designs — ' +
-    'plenty of time for every child to get a great experience.',
+    'For a smaller party, service starts at 90 minutes. Setup and cleanup happen outside that time.',
   '11-18':
-    'A medium-sized group. We typically recommend 1.5 hours so every child gets a quality design ' +
-    'without feeling rushed. 1 hour works for quick designs only.',
+    'An estimate is fine if you’re still waiting for RSVPs.',
   '19-25':
-    'A lively party size! 2 hours gives everyone a quality experience. ' +
-    'We can also discuss a fast-design menu if your time window is tighter.',
+    'We’ll review your guest count and service window together, especially if you have a tight schedule.',
   '26-40':
-    'This is a bigger group — 2 or more hours, or a fast event menu, helps keep the line moving ' +
-    'and every child happy. We may recommend a set fast-design menu for this size.',
+    'For a larger group, a menu of quick designs can help keep the line moving.',
   '40-plus':
-    "Large-event territory! We'll build a custom entertainment plan — possibly with a second artist — " +
-    "so no child waits too long. Request your plan and we'll be in touch.",
+    'We’ll review the schedule and staffing for your group in your custom quote.',
   'not-sure':
-    "No problem — give us your best estimate and we'll make sure the plan fits. " +
-    "We'll confirm the final details when we send your official quote.",
+    'You can confirm the number of children later. We’ll wait to recommend staffing until you know.',
 };
 
 export const SPEED_GUIDANCE: Record<DesignStyle, string> = {
   'quick-cheek-arm':
     'Quick designs let us serve the most kids per hour — great for tight schedules or larger groups.',
   'standard-party':
-    'The most popular choice — a great mix of variety and speed. Most families with your group size love this.',
+    'Standard face painting takes about five minutes per child, including face gems and design selection.',
   'full-face':
     'Stunning results, but each design takes more time. Best for smaller groups or when your time window is generous.',
   'fast-event-menu':

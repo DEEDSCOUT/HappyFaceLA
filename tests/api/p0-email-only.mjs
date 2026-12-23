@@ -93,6 +93,81 @@ function setup(t) {
   return { sql: db.sql, post, counts, calls, failures };
 }
 
+for (const [label, selected, choice, reason] of [
+  ['legacy combined choice', 'custom', undefined, 'duration_unknown'],
+  ['missing duration', undefined, undefined, 'duration_unknown'],
+  ['undecided', null, 'undecided', 'duration_unknown'],
+  ['longer than eight hours', null, 'over-8', 'duration_over_eight_hours'],
+]) {
+  test('planner preserves ' + label + ' without substituting a recommendation', async t => {
+    const { sql, post, calls } = setup(t);
+    migrate(sql);
+    const result = await post('PLAN_MY_PARTY', { ...planner,
+      selectedDurationMinutes: selected, durationChoice: choice, recommendedDurationMinutes: 120,
+      quoteOutcome: 'instant-quote-eligible', quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID() });
+    assert.equal(result.status, 200);
+    assert.equal(calls.length, 1);
+    for (const key of ['duration_minutes', 'selected_duration_minutes', 'recommended_duration_minutes',
+      'estimated_service_end_time', 'service_window_minutes', 'required_artist_count', 'system_estimated_total_cents']) {
+      assert.equal(calls[0][key], null, key);
+    }
+    assert.equal(calls[0].duration_source, 'manual_review');
+    assert.equal(calls[0].quote_classification, 'custom-quote-required');
+    assert.ok(calls[0].manual_review_reasons.includes(reason));
+    if (choice === 'over-8') assert.equal(calls[0].duration_source_label, 'More than 8 hours');
+  });
+}
+
+for (const [label, overrides, artists, reviewReason] of [
+  ['unknown attendance', { kidsCountBucket: 'not-sure', kidsCountActual: null }, null, 'child_count_unknown'],
+  ['unknown attendance at 5.5 hours',
+    { kidsCountBucket: 'not-sure', kidsCountActual: null, selectedDurationMinutes: 330 }, null, 'child_count_unknown'],
+  ['legacy hourly request', { selectedDurationMinutes: 60 }, null, 'duration_below_minimum'],
+  ['multiple full services', { services: ['face-painting', 'balloon-twisting'], kidsCountActual: 35 }, null],
+  ['undecided services', { services: ['not-sure'] }, null],
+  ['five hours', { selectedDurationMinutes: 300 }, 1],
+  ['eight hours', { selectedDurationMinutes: 480 }, 1],
+  ['ending at midnight', { selectedDurationMinutes: 480, eventTime: '16:00' }, 1],
+  ['gems at exactly 90 minutes', { services: ['face-painting', 'face-gems'], kidsCountActual: 18 }, 1],
+  ['one more child', { services: ['face-painting', 'face-gems'], kidsCountActual: 19 }, 2],
+]) {
+  test('custom quote preserves the full window for ' + label, async t => {
+    const { sql, post, calls } = setup(t);
+    migrate(sql);
+    const payload = { ...planner, selectedDurationMinutes: 90, recommendedDurationMinutes: 120,
+      quoteOutcome: 'custom-quote-required', ...overrides, quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID() };
+    const result = await post('PLAN_MY_PARTY', payload);
+    assert.equal(result.status, 200);
+    assert.equal(calls.length, 1);
+    const notification = calls[0];
+    const saved = JSON.parse(sql.prepare('SELECT canonical_payload_json FROM website_intake').get().canonical_payload_json);
+    assert.equal(saved.serviceWindowMinutes, payload.selectedDurationMinutes);
+    assert.equal(saved.requiredArtistCount, artists);
+    assert.equal(notification.service_window_minutes, saved.serviceWindowMinutes);
+    assert.equal(notification.required_artist_count, artists);
+    if (label === 'ending at midnight') assert.equal(notification.estimated_service_end_time, null);
+    assert.equal(notification.quote_classification, 'custom-quote-required');
+    assert.equal(notification.system_estimated_total_cents, null);
+    assert.equal(notification.system_retainer_cents, null);
+    assert.equal(notification.manual_review_required, true);
+    if (reviewReason) assert.ok(notification.manual_review_reasons.includes(reviewReason));
+    if (artists === null || payload.selectedDurationMinutes > 240) {
+      assert.equal(notification.recommended_duration_minutes, null);
+    }
+  });
+}
+
+test('contradictory and malformed time choices fail before persistence', async t => {
+  const { sql, post, counts } = setup(t);
+  migrate(sql);
+  for (const [selected, choice] of [[90, 'undecided'], [null, 'other'], [481], [0], ['long'], [60.5], [30], [89], [95], [301]]) {
+    const result = await post('PLAN_MY_PARTY', { ...planner, selectedDurationMinutes: selected,
+      durationChoice: choice, quoteRequestIdempotencyKey: 'qrq_' + crypto.randomUUID() });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(counts(), [0, 0, 0, 0]);
+});
+
 test('the planner requires a phone only for Text or Call when an email is provided', () => {
   for (const preferredContactMethod of ['email', 'any', 'phone', 'text']) {
     const answers = { ...planner, preferredContactMethod };

@@ -8,7 +8,7 @@
 //   GOOGLE_PLACES_API_KEY  — restricted API key with Places API (New) enabled
 //   GOOGLE_PLACES_PLACE_ID — Happy Faces LA Google Business Profile place ID
 //
-// Response shape (stable):
+// Response shape when configured:
 //   {
 //     placeId: string,
 //     rating: number | null,
@@ -84,6 +84,13 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) => {
     const placeId = env.GOOGLE_PLACES_PLACE_ID;
 
     if (!apiKey || !placeId) {
+        // Pages branch and deployment previews intentionally omit Places bindings.
+        // Keep the optional section hidden without masking configuration errors elsewhere.
+        const hostname = new URL(request.url).hostname;
+        if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.happyfacesla\.pages\.dev$/.test(hostname)) {
+            return json({ reviews: [], rating: null, userRatingCount: null, googleMapsUri: null });
+        }
+
         return json(
             {
                 error: "Google Places API not configured",

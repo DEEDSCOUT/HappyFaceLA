@@ -42,7 +42,7 @@ const {
   </head>
   <body class="bg-slate-50 text-slate-900">
     <!-- Run after Astro’s blocking stylesheets and before any application code. -->
-    <script is:inline data-cpf-mode={measurement.mode} data-measurement={measurement.measurement}
+    <script is:inline data-cpf-mode={measurement.mode} data-page-path={canonicalPath} data-measurement={measurement.measurement}
       data-script={measurement.script} data-queue={measurement.queue} set:html={runtime}></script>
     <Header />
     <main class="pb-24 md:pb-0">

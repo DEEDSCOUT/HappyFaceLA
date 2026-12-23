@@ -102,14 +102,23 @@
     }
     return Object.keys(params).length?{at:raw.at,params}:null;
   };
-  /** @typedef {Omit<HflaAttribution,"consent">} TouchPair */
+  /** @typedef {Omit<HflaAttribution,"consent"> & {firstPath?:string, latestPath?:string}} TouchPair */
+  // Store paths with the touch they belong to, separately from campaign values.
+  // The template supplies public paths. Never store the raw URL, query or fragment.
+  /** @param {unknown} path */
+  function publicPath(path) {
+    return analytics() && typeof path === "string" && path.length<=180 && !restricted(path)
+      && /^\/(?:[a-z0-9-]+\/)*$/.test(path) && !/\d{10}/.test(path) ? path : undefined;
+  }
+  const documentPath = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.pagePath;
   /** @type {TouchPair|null} */
   let memory=null;
   const readTouches=()=>{
-    const raw=fields(analytics()||ads()?read(touches)??memory:null);
+    const raw=fields(analytics()||ads()?memory??read(touches):null);
     const first=cleanTouch(raw?.first),latest=cleanTouch(raw?.latest);
     if(!latest || (first && first.at>latest.at))return {first:null,latest:null};
-    return {first:first||latest,latest};
+    return {first:first||latest,latest,firstPath:publicPath(first?raw.firstPath:raw.latestPath),
+      latestPath:publicPath(raw.latestPath)};
   };
   /** @param {TouchPair} pair */
   const persist = pair => {
@@ -131,7 +140,9 @@
     }
     const next=cleanTouch({at:Date.now(),params:values});
     captured=true;
-    persist(next?{first:previous.first||next,latest:next}:previous);
+    const path=publicPath(documentPath);
+    persist(next?{first:previous.first||next,latest:next,
+      firstPath:previous.first ? previous.firstPath : path,latestPath:path}:previous);
   }
   function clearCookies() {
     // Remove only known first-party measurement cookies, never operational data.
@@ -242,6 +253,9 @@
     if(!write(pref,choice)){
       remove(pref);
       applyChoice(null);
+      // No durable choice means no tracking. Don't cover the planner indefinitely.
+      const panel=d.getElementById("hfla-choice");
+      if(panel)panel.hidden=true;
       return;
     }
     applyChoice(choice);
@@ -251,7 +265,18 @@
     if(!allowedPage())return {consent:{...denied},first:null,latest:null};
     const pair=readTouches();
     if(ads()||analytics())persist(pair);
-    return {consent:{...consent},...pair};
+    return {consent:{...consent},first:pair.first,latest:pair.latest};
+  }
+  function landingPaths(){
+    checkChoice();
+    if(!allowedPage()||!analytics())return {};
+    const pair=readTouches();
+    return {...(pair.firstPath && {first_landing_page:pair.firstPath}),
+      ...(pair.latestPath && {landing_page:pair.latestPath,submit_landing_page:pair.latestPath})};
+  }
+  function clickEvidence(){
+    const params=ads()?readTouches().latest?.params:null;
+    return params?.gclid||params?.gbraid||params?.wbraid ? 'google_marker' : 'unknown';
   }
   /** @param {HflaSignal} signal */
   function emit(signal){
@@ -289,7 +314,12 @@
     const recent=Array.isArray(list)?list.map(fields).filter(r=>usable(r.at,ttl)&&leadId(r.id)):[];
     if(emitted.has(id)||recent.some(r=>r.id===id))return false;
     // A loading or failed tag must not reserve the lead or consume the server permit.
-    if(mode==="production" && adapter?.canHandoff()!==true)return false;
+    if(mode==="production" && adapter?.canHandoff()!==true){
+      const choice=selected;
+      if(!await adapter?.waitForLoad())return false;
+      checkChoice();
+      if(choice!==selected || adapter!==transport || !adapter.canHandoff() || emitted.has(id))return false;
+    }
     // Local reservations are an optimization. Only the first committed server
     // transition may release a host signal, even if another tab lost its state.
     emitted.add(id);
@@ -300,7 +330,8 @@
     try {
       const reply=await w.fetch("/api/conversion-handoff",{
         method:"POST",mode:"same-origin",credentials:"omit",redirect:"error",
-        cache:"no-store",referrerPolicy:"no-referrer",signal:attempt.signal,
+        // Preserve the same-origin header on WebKit without sending a path or query.
+        cache:"no-store",referrerPolicy:"strict-origin",signal:attempt.signal,
         headers:{"content-type":"application/json"},
         body:JSON.stringify({lead_id:id,conversion_permit:permit})
       });
@@ -309,7 +340,7 @@
       if(ack.ok!==true||ack.accepted!==true||ack.lead_id!==id||ack.conversion_stage!=="web-lead-received")return false;
       checkChoice();
       if(attempt.signal.aborted||active!==transport||choice!==selected)return false;
-      return emit({name,lead_id:id,event_id:id,transaction_id:id});
+      return emit({name,lead_id:id,event_id:id,transaction_id:id,click_evidence:clickEvidence()});
     } finally {
       w.clearTimeout(timeout);
       inFlight.delete(attempt);
@@ -360,6 +391,8 @@
   w.addEventListener("pageshow",e=>{if(e.persisted)applyChoice(savedChoice())});
   // Destroy unversioned attribution from the previous implementation.
   for(const area of areas)for(const k of ["hfla_attribution","hfla_google_click_touch_v1","hflaWizardQuoteStartedV1"])remove(k,area);
+  const reasons = new Set(["validation","consent","past_date","turnstile","edge_challenge","rate_limit",
+    "network","timeout","server","invalid_receipt","eligibility"]);
   /** @param {HflaDiagnostic} name @param {HflaStep} detail */
   function planner(name,detail) {
     const step=detail?.planner_step, steps=detail?.planner_steps, viewport=detail?.viewport_group;
@@ -368,12 +401,12 @@
       || !['mobile','desktop'].includes(viewport))return false;
     checkChoice();
     if(!analytics()||!transport||sensitive)return false;
-    const params=ads()?readTouches().latest?.params:null;
-    const googleClick=!!(params?.gclid || params?.gbraid || params?.wbraid);
+    const error_reason = detail.error_reason && reasons.has(detail.error_reason) ? detail.error_reason : 'validation';
     return emit({name,planner_step:step,planner_steps:steps,viewport_group:viewport,
-      click_evidence:googleClick?'google_marker':'unknown'});
+      ...(name==='hfla_planner_error' ? {step,error_reason} : {}),
+      click_evidence:clickEvidence()});
   }
-  w.hflaMeasure=Object.freeze({event,finish,snapshot,planner});
+  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner});
   const saved=savedChoice();
   if(saved)applyChoice(saved);else {erase();remove(pref);}
   d.addEventListener("DOMContentLoaded",()=>{

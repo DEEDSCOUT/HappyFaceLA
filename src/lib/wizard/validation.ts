@@ -1,8 +1,16 @@
 import type { WizardAnswers } from './types.ts';
+import { isServiceWindow } from '../booking/capacity-engine.ts';
 
 export interface StepValidation {
   valid: boolean;
   errors: string[];
+  firstField?: keyof WizardAnswers;
+}
+
+function fieldErrors(issues: Partial<Record<keyof WizardAnswers, string>>): StepValidation {
+  const errors = Object.values(issues);
+  const firstField = Object.keys(issues)[0] as keyof WizardAnswers | undefined;
+  return { valid: errors.length === 0, errors, firstField };
 }
 
 export function validateStep(step: number, answers: WizardAnswers): StepValidation {
@@ -10,27 +18,27 @@ export function validateStep(step: number, answers: WizardAnswers): StepValidati
     case 1:
       return answers.eventType !== null
         ? { valid: true, errors: [] }
-        : { valid: false, errors: ['Please select your event type.'] };
+        : fieldErrors({ eventType: 'Please select your event type.' });
 
     case 2:
       return answers.services.length > 0
         ? { valid: true, errors: [] }
-        : { valid: false, errors: ['Please select at least one service.'] };
+        : fieldErrors({ services: 'Please select at least one service.' });
 
     case 3: {
       if (answers.kidsCountBucket === null) {
-        return { valid: false, errors: ['Please select the number of participating children.'] };
+        return fieldErrors({ kidsCountBucket: 'Please select the number of participating children.' });
       }
       const actual = answers.kidsCountActual;
       if (actual !== null && actual !== undefined) {
         // Exact/estimated count entered — whole number, 1–200.
         if (!Number.isInteger(actual) || actual < 1 || actual > 200) {
-          return { valid: false, errors: ['Please enter a whole number of children between 1 and 200.'] };
+          return fieldErrors({ kidsCountActual: 'Please enter a whole number of children between 1 and 200.' });
         }
       } else if (answers.kidsCountBucket !== 'not-sure') {
         // Numeric ranges must include an exact or best-estimate count. The
         // separate "not sure" option is the explicit needs-confirmation path.
-        return { valid: false, errors: ['Please enter the exact child count or your best estimate, or choose Not sure yet.'] };
+        return fieldErrors({ kidsCountActual: 'Please enter the exact child count or your best estimate, or choose Not sure yet.' });
       }
       return { valid: true, errors: [] };
     }
@@ -38,45 +46,50 @@ export function validateStep(step: number, answers: WizardAnswers): StepValidati
     case 4:
       return answers.designStyle !== null
         ? { valid: true, errors: [] }
-        : { valid: false, errors: ['Please select a design style.'] };
+        : fieldErrors({ designStyle: 'Please select a design style.' });
 
-    case 5:
-      return answers.selectedDurationOption !== null
+    case 5: {
+      const duration = answers.selectedDurationOption;
+      if (duration === 'long') {
+        return fieldErrors({ selectedDurationOption: 'Choose the number of hours or select “Not sure yet”.' });
+      }
+      return isServiceWindow(duration) || duration === 'undecided' || duration === 'over-8'
         ? { valid: true, errors: [] }
-        : { valid: false, errors: ['Please select your service window.'] };
+        : fieldErrors({ selectedDurationOption: 'Please select your service window.' });
+    }
 
     case 6: {
-      const errors: string[] = [];
-      if (!answers.eventDate) errors.push('Please enter your preferred event date.');
+      const issues: Partial<Record<keyof WizardAnswers, string>> = {};
+      if (!answers.eventDate) issues.eventDate = 'Please enter your preferred event date.';
       if (!answers.eventTime) {
-        errors.push('Please enter your preferred start time.');
+        issues.eventTime = 'Please enter your preferred start time.';
       } else if (!isValidPartyStartTime(answers.eventTime)) {
-        errors.push('Please choose a valid party start time.');
+        issues.eventTime = 'Please choose a valid party start time.';
       }
-      if (!answers.eventCity.trim()) errors.push('Please enter your event city or neighborhood.');
-      return { valid: errors.length === 0, errors };
+      if (!answers.eventCity.trim()) issues.eventCity = 'Please enter your event city or neighborhood.';
+      return fieldErrors(issues);
     }
 
     case 7:
       return { valid: true, errors: [] }; // recommendation screen — no input required
 
     case 8: {
-      const errors: string[] = [];
-      if (!answers.firstName.trim()) errors.push('First name is required.');
-      if (!answers.lastName.trim()) errors.push('Last name is required.');
-      if (!answers.email.trim()) errors.push('Email address is required.');
+      const issues: Partial<Record<keyof WizardAnswers, string>> = {};
+      if (!answers.firstName.trim()) issues.firstName = 'First name is required.';
+      if (!answers.lastName.trim()) issues.lastName = 'Last name is required.';
+      if (!answers.email.trim()) issues.email = 'Email address is required.';
       else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(answers.email))
-        errors.push('Please enter a valid email address.');
+        issues.email = 'Please enter a valid email address.';
       if (!answers.preferredContactMethod) {
-        errors.push('Please choose your preferred contact method.');
+        issues.preferredContactMethod = 'Please choose your preferred contact method.';
       }
       if (
         (answers.preferredContactMethod === 'text' || answers.preferredContactMethod === 'phone') &&
         !answers.phone.trim()
       ) {
-        errors.push('Phone number is required when you prefer text or call.');
+        issues.phone = 'Phone number is required when you prefer text or call.';
       }
-      return { valid: errors.length === 0, errors };
+      return fieldErrors(issues);
     }
 
     default:
