@@ -13,7 +13,7 @@ type HflaStep = Readonly<{
   planner_step: number;
   error_reason?: HflaPlannerError;
   step?: number;
-  planner_steps: 4 | 8;
+  planner_steps: 4 | 5 | 8;
   viewport_group: 'mobile' | 'desktop';
 }>;
 

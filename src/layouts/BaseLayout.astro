@@ -1,9 +1,14 @@
 ---
 import PrivacyChoices from "../components/PrivacyChoices.astro";
-import consentRuntime from "../measurement/consent.js?raw";
+import consentSource from "../measurement/consent.js?raw";
 import transportRuntime from "../measurement/google-transport.js?raw";
 import { measurementBuild } from "../measurement/destination.mjs";
 const measurement = measurementBuild();
+// Restrict the five-step diagnostic extension to the matching build. Keep the
+// approved Stage A consent program and its inline CSP digest byte-identical.
+const v2 = process.env.HFLA_INTAKE_V2_ENABLED === 'true';
+const consentRuntime = v2 ? consentSource.replace('![4,8].includes(steps)', '![4,5,8].includes(steps)') : consentSource;
+if (v2 && consentRuntime === consentSource) throw Error('Planner diagnostics changed');
 const runtime = measurement.mode === "off" ? consentRuntime :
   "(() => {\n" + transportRuntime + "\n" + consentRuntime + "\n})();";
 import Header from "../components/layout/Header.astro";

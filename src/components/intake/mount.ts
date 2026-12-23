@@ -1,0 +1,284 @@
+import { draft } from './draft.ts';
+import { coverage, durationText, summary } from './view.ts';
+import {
+  parseEventV2, validateSelection, fullServiceCount, parseEventServices, parseEventLocation,
+  parseEventAttendance, parseEventWindow, type EventV2,
+} from '../../lib/forms/event-v2.ts';
+import { requestAttempt, submitWithTimeout } from '../../lib/forms/client.ts';
+import { validReceipt } from '../../lib/forms/receipt.ts';
+import { createWidget } from '../../lib/forms/widget-v2.ts';
+import { submitOutcomeMeasurementBrowserRoute, type OutcomeMeasurementBrowserRouteId } from '../../lib/outcome-measurement/browser-route.ts';
+import { plannerFunnel } from '../../utils/plannerFunnel.ts';
+
+export function mountIntake(form:HTMLFormElement) {
+  if (form.dataset.mounted) return;
+  form.dataset.mounted='true';
+  const q=<T extends HTMLElement=HTMLElement>(selector:string)=>form.querySelector<T>(selector)!;
+  const field=(name:string)=>q<HTMLInputElement>('[name="'+name+'"]');
+  const planner=form.hasAttribute('data-planner');
+  const route=form.dataset.route as OutcomeMeasurementBrowserRouteId;
+  const demo=form.hasAttribute('data-demo');
+  const state=planner?draft(form):null;
+  const funnel=planner?plannerFunnel(form,5):null;
+  const attempt=requestAttempt();
+  const widget=createWidget(form);
+  const panels=[...form.querySelectorAll<HTMLElement>('[data-panel]')];
+  const submit=q<HTMLButtonElement>('[data-send]'), alert=q('[data-error]');
+  const place=q('[data-location]');
+  const date=field('eventDate');
+  const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles'}).format(new Date());
+  date.min=today();
+  let step:number=state?.step??1, choice:string=state?.choice??'', busy=false, finished=false;
+  let missingLocation=planner && step>=3;
+  const val=(name:string)=>String((form.elements.namedItem(name) as HTMLInputElement|RadioNodeList|null)?.value??'').trim();
+  const isQuestion=()=>val('inquiryType')==='general';
+  function read():EventV2 {
+    const services=Array.from(form.querySelectorAll<HTMLInputElement>('input[name=services]:checked'),input=>input.value);
+    const multi=fullServiceCount(services)>1;
+    const unsure=field('timeUnsure').checked;
+    const full=val('locationMode')==='full_address';
+    return {
+      eventType:val('eventType'),services,eventDate:val('eventDate'),timeUnsure:unsure,
+      startTime:unsure?'':val('startTime'),endTime:unsure?'':val('endTime'),
+      locationMode:full?'full_address':'zip_only',city:val('city'),zip:val('zip'),venueName:val('venueName'),
+      street:full?val('street'):'',state:full?val('state'):'',
+      countMode:val('countMode') as EventV2['countMode'],
+      children:val('countMode')==='unsure'||!val('children')?null:Number(val('children')),
+      allServices:multi?val('allServices') as EventV2['allServices']:'yes',
+      staffingModel:multi&&val('allServices')==='yes'&&val('staffingModel')==='dedicated_stations'?'dedicated_stations':'multi_skill',
+    };
+  }
+  function fail(reason:HflaPlannerError,message:string) {
+    alert.textContent=message;
+    alert.scrollIntoView({block:'nearest'});
+    funnel?.error(step,reason);
+  }
+  function validate(n:number) {
+    const e=read();
+    try {
+      if(n===1)parseEventServices(e);
+      if(n===2) {
+        parseEventWindow(e);
+        if(e.eventDate<today()){fail('past_date','Please choose today or a future date.');return false}
+        parseEventLocation(e);
+      }
+      if(n===3)parseEventAttendance(e);
+      if(n===4)validateSelection(e,choice);
+      if(n===5) {
+        if(!isQuestion()) {
+          if(e.eventDate<today()){fail('past_date','Please choose today or a future date.');return false}
+          parseEventV2(e);validateSelection(e,choice);
+        }
+        if(!field('consent').checked){fail('consent','Please agree to be contacted so we can respond.');return false}
+        if (!val('firstName')||!val('lastName')||!val('email')||isQuestion()&&!val('specialRequests'))
+          throw new Error('Add your name, email and any required message.');
+        const method=val('preferredContactMethod');
+        if(method!=='text' && method!=='email')throw new Error('Choose Text or Email so we can reach you.');
+        const phone=val('phone');
+        if(method==='text' && !phone){
+          field('phone').focus();
+          throw new Error('Enter a phone number so we can text you.');
+        }
+        if(!form.reportValidity())throw new Error('Please review the highlighted field.');
+        if(phone && (!/^\+?[\d(). -]+$/.test(phone)||!/^\d{7,15}$/.test(phone.replace(/\D/g,''))))
+          throw new Error('Please check the phone number, including the area code.');
+      }
+      return true;
+    } catch (err) {
+      fail('validation',err instanceof Error && !err.message.includes(' at ')?err.message:'Please check the details on this step.');
+      return false;
+    }
+  }
+  function present() {
+    const e=read(),full=e.locationMode==='full_address', several=fullServiceCount(e.services)>1;
+    const general=isQuestion(),phone=val('preferredContactMethod')==='text';
+    q('[data-quote]').hidden=general;
+    for(const f of form.querySelectorAll<HTMLInputElement>('[data-quote] input,[data-quote] select')) f.disabled=general;
+    q('[data-street]').hidden=q('[data-state]').hidden=!full;
+    field('street').required=field('state').required=full;
+    field('endTime').disabled=field('startTime').disabled=general||e.timeUnsure;
+    q('[data-duration]').textContent=durationText(e);
+    q('[data-count]').hidden=e.countMode==='unsure';
+    const staffing=several && e.allServices==='yes';
+    q('[data-mix]').hidden=!several;
+    q('[data-staffing]').hidden=!staffing;
+    // Native posts need one canonical value per group even when that question is hidden.
+    if(!several)q<HTMLInputElement>('[name=allServices][value=yes]').checked=true;
+    if(!staffing||!val('staffingModel'))q<HTMLInputElement>('[name=staffingModel][value=multi_skill]').checked=true;
+    field('allServices').required=several;
+    field('staffingModel').required=staffing;
+    field('phone').required=phone;
+    q('[data-phone]').textContent=phone?'Phone number':'Phone number (optional)';
+    field('specialRequests').required=general;
+    q('[data-notes]').textContent=general?'Your question':'Anything else? (optional)';
+    q('[data-disclaimer]').hidden=general;
+    if(!demo) submit.textContent=general?'Send my question':'Request my custom quote';
+    if(!planner) {
+      let complete=false;
+      if(!general)try {
+        parseEventV2(e); complete=true;
+      } catch { /* Cards appear after all inputs validate. */ }
+      panels[3].hidden=!complete;
+      if(complete)cards(e);
+    }
+  }
+  function cards(e:EventV2) {
+    coverage(panels[3],e,choice,missingLocation);
+    choice=val('coverageChoice');
+  }
+  function show(n:number,focus=true) {
+    step=n;alert.textContent='';
+    q('[data-stage]').textContent='Step '+n+' of 5';
+    const tabs=form.querySelectorAll<HTMLElement>('ol li');
+    tabs.forEach((tab,i)=>{
+      tab.toggleAttribute('data-done',i+1<n);
+      if(i+1===n)tab.setAttribute('aria-current','step');else tab.removeAttribute('aria-current');
+    });
+    q('[data-stage-title]').textContent=tabs[n-1].textContent;
+    panels.forEach((p,i)=>p.hidden=n!==i+1);
+    q('[data-back]').hidden=n===1;
+    q('[data-next]').hidden=n===5;submit.hidden=n!==5;
+    if(n===2) q('[data-location-slot]').append(place);
+    const e=read();
+    if(n===4)cards(e);
+    if(n===5) {
+      const label=q<HTMLSelectElement>('[name=eventType]').selectedOptions[0]?.textContent||'Event';
+      summary(q('[data-summary]'),e,choice,label,missingLocation);
+      if(missingLocation)q('[data-reentry]').append(place);
+      if(!demo)widget.show();
+    }
+    if(focus){
+      form.style.minHeight='';
+      panels[n-1].querySelector('h2')?.focus({preventScroll:true});
+      form.scrollIntoView({block:'start',behavior:'instant'});
+    }
+    state?.save(step,e,choice);
+    funnel?.step(n);
+  }
+  function forward() {
+    if(busy||step>=5||!validate(step))return;
+    if(step===2)missingLocation=false;
+    show(step+1);
+  }
+  if(planner) {
+    q('[data-next]').addEventListener('click',forward);
+    q('[data-back]').addEventListener('click',()=>{if(!busy&&step>1)show(step-1)});
+    q('[data-summary]').addEventListener('click',ev=>{
+      const n=Number((ev.target as HTMLElement).closest('button')?.dataset.edit);
+      if(n>=1&&n<=4&&!busy)show(n);
+    });
+  }else{
+    let started=false;
+    for(const name of ['input','click']) form.addEventListener(name,e=>{
+      if(!started&&e.isTrusted&&!isQuestion()){
+        started=true;
+        window.hflaMeasure?.event(route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_start':route==='PACKAGES'?'packages_form_start':'quote_form_start');
+      }
+    });
+    document.addEventListener('click',e=>{
+      const name=(e.target as HTMLElement).closest<HTMLElement>('[data-package-choice]')?.dataset.packageChoice;
+      if(name&&field('selectedPackage'))field('selectedPackage').value=name;
+    });
+  }
+  const changed=(event:Event)=>{
+    const el=event.target as HTMLInputElement;
+    if(!el.name||el.name==='cf-turnstile-response')return;
+    alert.textContent='';
+    if(el.name==='coverageChoice'){choice=el.value;state?.save(step,read(),choice);return}
+    if(el.name==='services'&&el.checked){
+      for(const opt of form.querySelectorAll<HTMLInputElement>('input[name=services]')){
+        if(el!==opt&&(el.value==='not-sure'||opt.value==='not-sure'))opt.checked=false;
+      }
+    }
+    if(el.closest('[data-panel="1"],[data-panel="2"],[data-panel="3"]')||el.name==='inquiryType'){
+      choice='';q('[data-options]').replaceChildren();
+    }
+    if(el.name==='locationMode'&&el.value==='zip_only')field('street').value='';
+    if(el.name==='services'){
+      for(const radio of form.querySelectorAll<HTMLInputElement>('[data-mix] input'))radio.checked=radio.defaultChecked;
+    }
+    if(!el.closest('[data-panel="5"]') || ['preferredContactMethod','locationMode'].includes(el.name))present();
+    state?.save(step,read(),choice);
+  };
+  form.addEventListener('input',changed);
+  form.addEventListener('change',changed);
+  form.addEventListener('submit',async ev=>{
+    ev.preventDefault();
+    if(busy||finished||val('honeypot'))return;
+    if(planner&&step<5){forward();return}
+    if (planner && step===5 && !isQuestion() && read().eventDate<today()) {
+      show(2);fail('past_date','Please choose today or a future date.');return;
+    }
+    if(!planner&&!isQuestion())for(let i=1;i<5;i++){if(!validate(i))return}
+    if(!validate(5))return;
+    const general=isQuestion();
+    const token=widget.token();
+    if(!token&&!demo) {
+      fail('turnstile','Please complete the security check before sending. If unavailable, try again or use the contact options.');
+      widget.show();return;
+    }
+    const done=(message:string)=>{
+      finished=true;state?.clear();attempt.complete();
+      form.reset();q('[data-inner]').hidden=true;
+      const ok=q('[data-success]');ok.hidden=false;ok.textContent=message;ok.focus();
+    };
+    if(demo){done('Preview complete. Your selections passed local validation. No request was sent.');return}
+    busy=true;submit.disabled=true;
+    try{
+      const payload:Record<string,unknown>={
+        intakeVersion:'2',inquiryType:general?'general':'quote',source_page:location.pathname,
+        firstName:val('firstName'),lastName:val('lastName'),email:val('email'),phone:val('phone'),
+        preferredContactMethod:val('preferredContactMethod'),specialRequests:val('specialRequests'),consent:true,honeypot:'',
+        ...(!general?{...parseEventV2(read()),coverageChoice:choice,gallerySlugs:state?.gallerySlugs||[],selectedPackage:val('selectedPackage')}:{}),
+      };
+      payload.quoteRequestIdempotencyKey=await attempt.key(payload);
+      payload['cf-turnstile-response']=token;
+      if(!general)try{
+        Object.assign(payload,window.hflaMeasure?.landingPaths?.(),{wave4:window.hflaMeasure?.snapshot()});
+      }catch{/* An unavailable measurement layer must not block intake. */}
+      const {response}=await submitOutcomeMeasurementBrowserRoute({routeId:route,basePayload:payload,fetchImpl:submitWithTimeout});
+      const result=await response.json().catch(()=>null);
+      if(response.status===200&&!response.redirected&&validReceipt(result)) {
+        done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.');
+        if(!general)try {
+          funnel?.complete(result);
+          void window.hflaMeasure?.finish(route,result,planner?'hfla_quote_submit':route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_submit':'generate_lead').catch(()=>false);
+        } catch { /* The receipt remains authoritative. */ }
+        return;
+      }
+      const reason=response.headers.get('cf-mitigated')==='challenge'?'edge_challenge':
+        response.status===429?'rate_limit':(result?.error==='verification_required'||result?.error==='verification_unavailable')?'turnstile':
+        response.status===400||response.status===422?'validation':response.ok?'invalid_receipt':'server';
+      fail(reason,reason==='turnstile'?'Please repeat the security check and try again.':
+        reason==='validation'?'Check the event details and contact fields, then try again.':'We couldn’t confirm receipt. Please retry or contact us.');
+    }catch(err){
+      if(!finished)fail(err instanceof DOMException&&['TimeoutError','AbortError'].includes(err.name)?'timeout':'network',
+        'Connection interrupted. Your answers are still here. Please try again.');
+    }finally{
+      busy=false;submit.disabled=false;
+      if(!finished)widget.reset();
+    }
+  });
+  form.noValidate=true;
+  present();
+  if(planner){
+    if(step>1)try {
+      parseEventServices(read());
+      if(step>2) {
+        parseEventWindow(read());
+        if(date.value<today())step=2;
+      }
+      if(step>3)parseEventAttendance(read());
+      if(step===5)validateSelection(read(),choice);
+    }catch{step=1;choice='';missingLocation=false}
+    if(step<3)missingLocation=false;
+    show(step,false);
+    // Preserve the initial footprint through hydration. Clear on explicit step navigation.
+    form.style.visibility='';
+  }else if(!demo){
+    const details=form.closest('details');
+    if(details)details.addEventListener('toggle',()=>{if(details.open)widget.show()});
+    if(!details||details.open)widget.show();
+  }
+  if(demo)q('[data-challenge]').textContent='Local walkthrough only. No verification token or delivery is required.';
+}

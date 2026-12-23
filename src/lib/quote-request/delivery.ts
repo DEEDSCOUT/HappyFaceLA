@@ -1,3 +1,5 @@
+import { redactSensitiveTokens } from './redact.ts';
+import { intakeV2 } from '../forms/server-v2.ts';
 import { intakeFailure, persistIntake, type IntakeEnv } from './intake.ts';
 import {
   calculateCapacity, isServiceWindow, resolveKidsCount, supportsPaintingCapacity,
@@ -21,7 +23,7 @@ import type {
 } from '../outcome-measurement/contracts.ts';
 
 export const QUOTE_REQUEST_FAILURE_MESSAGE =
-  'We could not submit your request. Please call/text (310) 800-2860.';
+  'We could not submit your request. Please text (310) 800-2860.';
 
 export const QUOTE_REQUEST_SUCCESS_MESSAGE = 'Your request was received.';
 
@@ -168,16 +170,6 @@ const DESIGN_STYLE_ALLOWLIST = new Set([
   'not-sure',
 ]);
 
-const SENSITIVE_TOKEN_PATTERNS = [
-  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_]+/gi,
-  /\bwhsec_[A-Za-z0-9_]+/gi,
-  /\bcs_(?:live|test)_[A-Za-z0-9_]+/gi,
-  /\bpi_[A-Za-z0-9_]+/gi,
-  /\bch_[A-Za-z0-9_]+/gi,
-  /\bpm_[A-Za-z0-9_]+/gi,
-  /\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b/g,
-];
-
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -249,13 +241,6 @@ function hasMeaningfulCustomerField(body: Record<string, unknown>, services: str
     isMeaningfulCustomerText(body.customerBudget) ||
     isMeaningfulCustomerText(body.budget) ||
     isMeaningfulCustomerText(body.budget_range)
-  );
-}
-
-function redactSensitiveTokens(value: string): string {
-  return SENSITIVE_TOKEN_PATTERNS.reduce(
-    (current, pattern) => current.replace(pattern, '[redacted]'),
-    value,
   );
 }
 
@@ -429,8 +414,15 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
   if (!sourcePage) {
     return { ok: false, message: 'Source page is required.' };
   }
+  const preferredContactMethod = normalizePreferredContactMethod(body.preferredContactMethod);
+  if (preferredContactMethod === 'text') {
+    const entered = typeof body.phone === 'string' ? body.phone.trim() : '';
+    if (entered !== phone || !/^\+?[\d(). -]+$/.test(entered) || !/^\d{7,15}$/.test(entered.replace(/\D/g, ''))) {
+      return { ok: false, message: 'Enter a valid mobile number for texts.' };
+    }
+  }
   if (!email && !phone) {
-    return { ok: false, message: 'Phone or email is required.' };
+    return { ok: false, message: 'Enter a mobile number for texts or an email address.' };
   }
   if (!firstName && !lastName && !email && !phone) {
     return { ok: false, message: 'Contact identity is required.' };
@@ -509,7 +501,7 @@ function validatePayload(raw: Record<string, unknown>, sourcePage: string | null
       submittedAt: normalizeNullableString(body.submittedAt, 40),
       consentAcknowledgement: true,
       lookbookInspirations: normalizeLookbookInspirations(body.lookbook_inspirations),
-      preferredContactMethod: normalizePreferredContactMethod(body.preferredContactMethod),
+      preferredContactMethod,
       customerBudgetRaw: normalizeNullableString(body.customerBudget ?? body.budget ?? body.budget_range, 80),
       sourcePage,
       ...parseQuoteAttributionRequest(body),
@@ -705,20 +697,30 @@ export async function handleQuoteRequest(
   const verified = formSource(raw, request);
   const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
   if (!verified) raw.wave4 = null;
-  const parsed = validatePayload(raw, sourcePage);
-  if (!parsed.ok) {
-    logQuoteValidationFailure(request, raw, 'invalid_payload', [parsed.message]);
-    return failure(parsed.message, 400);
+  const leadId = makeLeadId();
+  const createdAt = new Date().toISOString();
+  const v2 = await intakeV2(request, env, raw, {
+    ...parseQuoteAttributionRequest(raw), endpoint: 'quote-request', sourcePage, leadId, createdAt,
+  });
+  if (v2 instanceof Response) return v2;
+  let canonical;
+  if (v2) {
+    canonical = v2;
+  } else {
+    const parsed = validatePayload(raw, sourcePage);
+    if (!parsed.ok) {
+      logQuoteValidationFailure(request, raw, 'invalid_payload', [parsed.message]);
+      return failure(parsed.message, 400);
+    }
+    const body = parsed.value;
+    canonical = {
+      ...buildCanonical(body, leadId, createdAt),
+      lookbookInspirations: body.lookbookInspirations,
+      wizardVersion: body.wizardVersion,
+      submittedAt: body.submittedAt,
+      travelBand: getTravelBand(body.travelMiles),
+    };
   }
-
-  const body = parsed.value;
-  const canonical = {
-    ...buildCanonical(body, makeLeadId(), new Date().toISOString()),
-    lookbookInspirations: body.lookbookInspirations,
-    wizardVersion: body.wizardVersion,
-    submittedAt: body.submittedAt,
-    travelBand: getTravelBand(body.travelMiles),
-  };
   return persistIntake(env, {
     route: '/api/quote-request',
     raw,
@@ -726,7 +728,7 @@ export async function handleQuoteRequest(
     canonical,
     onStored: async () => {
       if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
-          || !measurementAllowed(body.wave4.consent)) return;
+          || !canonical.wave4 || !measurementAllowed(canonical.wave4.consent)) return;
       const measurement = buildQuoteAttributionCaptureInput(canonical);
       const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
       if (execution) execution.waitUntil(capture);

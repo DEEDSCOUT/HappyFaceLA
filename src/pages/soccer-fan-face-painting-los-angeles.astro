@@ -1,4 +1,5 @@
 ---
+import TextLink from "../components/sections/TextLink.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import FAQAccordion from "../components/content/FAQAccordion.astro";
@@ -228,18 +229,10 @@ const faqs = [
       >
         Request Matchday Pricing
       </a>
-      <a
+      <TextLink
         class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900"
-        href="tel:3108002860"
-        data-track-event="phone_click"
-      >
-        Call/Text (310) 800-2860
-      </a>
+      />
     </div>
-    <p class="mt-4 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-slate-900">
-      For fastest soccer fan paint bookings, text or call Happy Faces LA at
-      (310) 800-2860.
-    </p>
     <p class="mt-4 text-sm text-slate-600">
       Insured · High-throughput setup · Family-friendly · Booking international
       soccer season activations now.
@@ -475,22 +468,14 @@ const faqs = [
         >
           Book a Fan Paint Bar
         </a>
-        <a
+        <TextLink
           class="rounded-xl border border-slate-500 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800"
-          href="tel:3108002860"
-          data-track-event="phone_click"
-        >
-          Call/Text (310) 800-2860
-        </a>
+        />
       </div>
     </section>
 
     <!-- Lead capture -->
     <section id="book" class="scroll-mt-24">
-      <p class="mb-4 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-slate-900">
-        For fastest soccer fan paint bookings, text or call Happy Faces LA at
-        (310) 800-2860.
-      </p>
       <QuoteForm
         formVariant="soccer-b2b"
         title="Request a Soccer Fan Paint Bar Quote"

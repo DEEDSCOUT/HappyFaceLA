@@ -1,4 +1,5 @@
 ---
+import IntakeSlot from '../components/intake/StageA.astro';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import WizardShell from '../components/wizard/WizardShell.astro';
 
@@ -17,7 +18,7 @@ const canonicalPath = '/plan-my-party/';
 >
   <div id="main-content" class="py-8 sm:py-12">
     <div class="max-w-2xl mx-auto px-4">
-      <header class="text-center mb-8">
+      <IntakeSlot planner><header class="text-center mb-8">
         <p class="text-sm font-semibold uppercase tracking-wide text-orange-500 mb-2">
           Party Planning Made Easy
         </p>
@@ -30,7 +31,7 @@ const canonicalPath = '/plan-my-party/';
         </p>
       </header>
 
-      <WizardShell />
+      <WizardShell /></IntakeSlot>
     </div>
   </div>
 </BaseLayout>

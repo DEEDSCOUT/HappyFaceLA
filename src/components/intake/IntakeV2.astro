@@ -1,0 +1,173 @@
+---
+import { lookbookItems } from '../../data/lookbook';
+import './intake-v2.css';
+
+interface Props { planner?: boolean; title?: string; packageOptions?: string[] }
+const { planner = false, title = 'Request a custom quote', packageOptions = [] } = Astro.props;
+const path = Astro.url.pathname;
+const hire = path === '/hire-face-painter-los-angeles/';
+const contact = path === '/contact/';
+const packages = path === '/packages/';
+const options = [
+  ['face-painting','Face painting','Painted designs'],
+  ['balloon-twisting','Balloon twisting','Take-home creations'],
+  ['glitter-tattoos','Glitter tattoos','Sparkly stencils'],
+  ['face-gems','Face gems','Add-on with painting'],
+  ['henna','Henna','Hand-drawn designs'],
+  ['not-sure','Help me choose','Get a custom plan'],
+];
+const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
+const hosted = process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-planner-v2' &&
+  process.env.HFLA_VISUAL_PREVIEW === '1';
+const preview = hosted || (process.env.HFLA_LOCAL_DEMO === '1' && !process.env.CF_PAGES);
+const key = preview ? '' : process.env.PUBLIC_TURNSTILE_SITE_KEY || '';
+const route = planner ? 'PLAN_MY_PARTY' : hire ? 'HIRE_FACE_PAINTER' : packages ? 'PACKAGES' : 'QUOTE_FORM';
+const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.service,x.title]])) : {};
+---
+<form method="post" action={planner || hire ? '/api/quote-request' : '/api/lead'}
+  data-intake-v2 data-planner={planner || undefined} data-route={route} data-demo={preview || undefined}
+  data-clarity-mask="true" data-lookbook={planner ? JSON.stringify(lookups) : undefined}
+  id={hire ? 'availability-form' : undefined} class="iv2" autocomplete="off">
+  <input type="hidden" name="source_page" value={path} />
+  <input type="hidden" name="intakeVersion" value="2" />
+  <label hidden aria-hidden="true">Leave blank<input type="text" name="honeypot" autocomplete="off" tabindex="-1" /></label>
+  {preview && <div class="iv-preview">{hosted?'HOSTED PREVIEW':'LOCAL PREVIEW'} · Synthetic details only · No external delivery</div>}
+  <div data-inner>
+    {planner ? (
+      <header class="iv-guide">
+        <div><strong data-stage>Step 1 of 5</strong><span data-stage-title>Services</span></div>
+        <ol aria-label="Planning progress">{tabs.map((label,i)=><li aria-current={i===0?'step':undefined}><span>{label}</span></li>)}</ol>
+        <div data-inspiration hidden></div>
+      </header>
+    ) : <h2>{title}</h2>}
+    {contact ? <fieldset class="iv-choice">
+      <legend>How can we help?</legend>
+      <label><input type="radio" name="inquiryType" value="quote" checked />Request a custom quote</label>
+      <label><input type="radio" name="inquiryType" value="general" />General question</label>
+    </fieldset> : <input type="hidden" name="inquiryType" value="quote" />}
+    <div data-quote>
+      <section data-panel="1">
+        <h2 tabindex="-1">{planner ? 'What are you celebrating?' : 'Event details'}</h2>
+        <label>Event type
+          <select name="eventType" required>
+            <option value="">Choose your event</option>
+            <option value="birthday-party" selected={path.includes('birthday')}>Birthday party</option>
+            <option value="school-event" selected={path.includes('school-')}>School event</option>
+            <option value="corporate-family-day" selected={path.includes('corporate-')}>Corporate family day</option>
+            <option value="festival-community">Festival or community event</option>
+            <option value="other">Other celebration</option>
+          </select>
+        </label>
+        {packageOptions.length>0 && <label>Package interest<select name="selectedPackage">{packageOptions.map(p=><option value={p}>{p}</option>)}</select></label>}
+        <fieldset><legend>Choose one or more services</legend>
+          <div class="iv-services">
+            {options.map(([value,label,hint],i)=>
+              <label class="iv-tile">
+                <input type="checkbox" name="services" value={value} checked={(hire || path.includes('soccer')) && i===0} />
+                <span>{label}{planner && <small>{hint}</small>}</span>
+              </label>
+            )}
+          </div>
+        </fieldset>
+        {planner && <p class="iv-help">Face gems fit into a face painting design without adding a separate service.</p>}
+      </section>
+      <section data-panel="2" hidden={planner}>
+        <h2 tabindex="-1">When and where?</h2>
+        <label>Event date<input type="date" name="eventDate" required /></label>
+        <div class="iv-grid">
+          <label>Service start<input type="time" name="startTime" /></label>
+          <label>Service end<input type="time" name="endTime" /></label>
+        </div>
+        <label class="iv-check"><input type="checkbox" name="timeUnsure" value="true"/> Times not finalized / 8+ hours</label>
+        <p data-duration class="iv-help" aria-live="polite">Enter the service window in Pacific time. Setup and cleanup are separate.</p>
+        <div data-location-slot>
+          <fieldset data-location><legend>Event location</legend>
+            <div class="iv-choice">
+              <label><input type="radio" name="locationMode" value="zip_only" checked />City and ZIP</label>
+              <label><input type="radio" name="locationMode" value="full_address" />Full address</label>
+            </div>
+            <label data-street>Street address<input name="street" maxlength="200" autocomplete="off" /></label>
+            <div class="iv-grid">
+              <label>City<input name="city" maxlength="100" required /></label>
+              <label data-state>State<input name="state" maxlength="50" value="CA" /></label>
+              <label>5-digit ZIP<input name="zip" type="text" inputmode="numeric" maxlength="5" pattern="[0-9]{5}" required /></label>
+            </div>
+            <label>Venue name (optional)<input name="venueName" maxlength="200" /></label>
+          </fieldset>
+        </div>
+      </section>
+      <section data-panel="3" hidden={planner}>
+        <h2 tabindex="-1">How many kids will join in?</h2>
+        <fieldset class="iv-choice">
+          <legend>Participating children</legend>
+          <label><input name="countMode" type="radio" value="exact" checked />Exact</label>
+          <label><input name="countMode" type="radio" value="approximate" />Approximate</label>
+          <label><input name="countMode" type="radio" value="unsure" />Not sure yet</label>
+        </fieldset>
+        <label data-count>Number of children<input name="children" type="number" min="1" step="1" inputmode="numeric" /></label>
+        <div data-mix hidden>
+          <fieldset>
+            <legend>Will each child receive all selected services?</legend>
+            <label class="iv-card"><input type="radio" name="allServices" value="yes" /><span>Yes, each child gets all services</span></label>
+            <label class="iv-card"><input type="radio" name="allServices" value="no" /><span>No, children choose different activities</span></label>
+            <label class="iv-card"><input type="radio" name="allServices" value="unsure" /><span>Not sure yet</span></label>
+          </fieldset>
+          <fieldset data-staffing hidden>
+            <legend>How would you like the activities arranged?</legend>
+            <label class="iv-card"><input type="radio" name="staffingModel" value="multi_skill" checked /><span>Artists who offer the full combination</span></label>
+            <label class="iv-card"><input type="radio" name="staffingModel" value="dedicated_stations" /><span>Separate stations for each activity</span></label>
+          </fieldset>
+        </div>
+        <p class="iv-help">Count only children who want to participate. If you’re unsure, we can plan the group size together.</p>
+      </section>
+      <section data-panel="4" hidden>
+        <h2 tabindex="-1">Choose your coverage</h2>
+        <p data-request></p>
+        <div data-options></div>
+        <p class="iv-help">These are planning options. We’ll check availability and confirm staffing in your custom quote.</p>
+      </section>
+    </div>
+    <section data-panel="5" hidden={planner}>
+      {planner && <><h2 tabindex="-1">Review your party plan</h2><dl data-summary></dl><div data-reentry></div></>}
+      <h3>How can we reach you?</h3>
+      <div class="iv-grid">
+        <label>First name<input name="firstName" autocomplete="given-name" maxlength="70" required /></label>
+        <label>Last name<input name="lastName" autocomplete="family-name" maxlength="70" required /></label>
+        <label>Email<input type="email" name="email" autocomplete="email" maxlength="200" required /></label>
+        <label>Preferred contact<select name="preferredContactMethod" required><option value="email">Email</option><option value="text">Text</option></select></label>
+      </div>
+      <label><span data-phone>Phone number (optional)</span><input name="phone" type="tel" autocomplete="tel" maxlength="27" /></label>
+      <label><span data-notes>Anything else? (optional)</span><textarea name="specialRequests" rows="3" maxlength="1200" placeholder="Theme, access details or questions"></textarea></label>
+      <label class="iv-check"><input type="checkbox" name="consent" required value="true" />I agree to be contacted about this request.</label>
+      <div data-challenge data-sitekey={key}></div>
+      <p class="iv-help" data-disclaimer>We’ll review your request and send a custom quote. Your date is not reserved yet.</p>
+    </section>
+    <div class="iv-alert" role="alert" data-error></div>
+    <div class="iv-actions">
+      {planner && <><button type="button" data-back hidden>Back</button><button type="button" data-next>Next <span aria-hidden="true">→</span></button></>}
+      <button type="submit" data-send hidden={planner}>{preview ? 'Test request locally' : 'Request my custom quote'}</button>
+    </div>
+    <noscript><p>JavaScript is needed for the security check. You can also reach us through the contact options below.</p></noscript>
+  </div>
+  <div hidden data-success role="status" tabindex="-1"></div>
+</form>
+{planner && <script is:inline>
+  // Keep the first render in place until a saved panel has been restored.
+  (() => {
+    const pane = document.querySelector('[data-planner]');
+    try {
+      const params = new URLSearchParams(location.search);
+      const prefill = ['service','design_style','inspirations','inspiration_board','public_look_slug'].some(k => params.has(k));
+      const saved = prefill ? null : JSON.parse(sessionStorage.getItem('hflaPlannerV2') || 'null');
+      if (pane && (prefill || (saved?.step > 1 && saved.step <= 5 && Date.now() - saved.at < 1800000))) {
+        pane.style.visibility = 'hidden';
+        pane.style.minHeight = Math.max(780, innerHeight) + 'px';
+        setTimeout(() => {pane.style.visibility = '';}, 2400);
+      }
+    } catch {}
+  })()
+</script>}
+<script>
+  import { mountIntake } from './mount.ts';
+  document.querySelectorAll<HTMLFormElement>('form[data-intake-v2]').forEach(mountIntake);
+</script>

@@ -1,4 +1,5 @@
 ---
+import TextLink from "../../components/sections/TextLink.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import Breadcrumbs from "../../components/seo/Breadcrumbs.astro";
 import PageIntro from "../../components/sections/PageIntro.astro";
@@ -185,13 +186,9 @@ const serviceFaqs = [
         >
           Plan My Party
         </a>
-        <a
+        <TextLink
           class="inline-block rounded-xl border border-orange-300 px-5 py-3 text-sm font-semibold text-orange-950 hover:bg-orange-100"
-          href="tel:3108002860"
-          data-track-event="phone_click"
-        >
-          Call/Text (310) 800-2860
-        </a>
+        />
       </div>
     </article>
 

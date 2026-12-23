@@ -1,0 +1,160 @@
+import { parseEventV2, projectEventV2, validateSelection } from './event-v2.ts';
+import { verifyV2Challenge } from './challenge-v2.ts';
+import { isNativeRequest } from './native-post.ts';
+import { HIRE, LEAD_PAGES } from './payload.ts';
+import { buildCanonicalLead, type CanonicalPlanMyPartyLead, type LeadEndpoint } from '../quote-request/canonical-lead.ts';
+import { intakeFailure, type IntakeEnv } from '../quote-request/intake.ts';
+import { redactSensitiveTokens } from '../quote-request/redact.ts';
+import { attributionFields, sanitizeSubmissionAttribution, type SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
+
+const pacificDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' });
+
+type VerifiedContext = {
+  endpoint: LeadEndpoint;
+  sourcePage: string | null;
+  leadId: string;
+  createdAt: string;
+  wave4: SubmissionAttribution;
+  sourcePath: string | null;
+  landingPage: string | null;
+  firstLandingPage?: string | null;
+  firstSourcePath?: string | null;
+  submitLandingPage?: string | null;
+  submitSourcePath?: string | null;
+};
+
+function text(value: unknown, max: number, optional = false): string {
+  if (optional && value == null) return '';
+  if (typeof value !== 'string' || (!optional && !value.trim()) || value.length > max ||
+      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) {
+    throw new Error('Invalid text field');
+  }
+  return redactSensitiveTokens(value).trim().replace(/\s+/g, ' ');
+}
+
+// The published slug is the only gallery field admitted to a receipt.
+function publicSlugs(input: Record<string, unknown>): string[] {
+  const looks = input.gallerySlugs ?? input.lookbook_inspirations ?? [];
+  if (!Array.isArray(looks) || looks.length > 6) throw new Error('Invalid gallery selection');
+  return [...new Set(looks.map(look => {
+    const slug = typeof look === 'string' ? look : look?.public_look_slug;
+    if (typeof slug !== 'string' || !/^[a-z0-9-]{1,120}$/.test(slug)) throw new Error('Invalid slug');
+    return slug;
+  }))];
+}
+
+function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, native: boolean) {
+  const { sourcePage, endpoint } = context;
+  const general = input.inquiryType === 'general';
+  if (input.intakeVersion !== '2' || (!general && input.inquiryType !== 'quote') ||
+      !sourcePage || (endpoint === 'lead-adapter' ? !LEAD_PAGES.has(sourcePage)
+        : sourcePage !== '/plan-my-party/' && sourcePage !== HIRE) ||
+      (general && (endpoint !== 'lead-adapter' || sourcePage !== '/contact/')) ||
+      input.consent !== true || input.honeypot ||
+      (input.source_page !== undefined && input.source_page !== sourcePage) ||
+      (input.sourcePage !== undefined && input.sourcePage !== sourcePage)) {
+    throw new Error('Invalid inquiry');
+  }
+  const firstName = text(input.firstName, 80);
+  const lastName = text(input.lastName, 80);
+  const email = text(input.email, 254).toLowerCase();
+  const phone = text(input.phone, 40, true) || null;
+  const notes = text(input.specialRequests, 2000, !general) || null;
+  const method = input.preferredContactMethod;
+  if ((method !== 'email' && method !== 'text' && method !== 'phone' && method !== 'any') ||
+      ((method === 'text' || method === 'phone') && !phone) ||
+      (phone && (!/^\+?[\d(). -]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, '')))) ||
+      !/^[^\s@<>,;:"\\[\]]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email) ||
+      /[\r\n]/.test(String(input.email))) throw new Error('Invalid contact');
+
+  const gallerySlugs = general ? [] : publicSlugs(input);
+  const selectedPackage = general ? '' : text(input.selectedPackage, 120, true);
+  const event = general ? null : parseEventV2(input);
+  if (event) {
+    if (event.eventDate < pacificDay.format(new Date(context.createdAt))) throw new Error('Past event date');
+    for (const field of ['city', 'street', 'state', 'venueName'] as const) {
+      event[field] = redactSensitiveTokens(event[field]);
+    }
+  }
+  // A no-script form cannot compute options. Preserve the missing preference
+  // as missing. JSON clients must explicitly select a server-derived option.
+  const coverageChoice = !event || (native && input.coverageChoice === undefined)
+    ? null : validateSelection(event, input.coverageChoice);
+  const projection = event ? projectEventV2(event) : null;
+  const chosen = projection?.options.find(option => option.id === coverageChoice);
+  const minutes = chosen?.minutes ?? projection?.requestedMinutes ?? null;
+  const count = event?.children ?? null;
+  const full = event?.locationMode === 'full_address';
+  // Questions do not participate in measurement. Even a client-supplied grant
+  // must not create an eligible receipt in the existing 0009 view.
+  const attribution = general
+    ? { endpoint, sourcePage, leadId: context.leadId, createdAt: context.createdAt,
+        ...attributionFields(sanitizeSubmissionAttribution(null)), wave4: undefined }
+    : { ...context, ...attributionFields(context.wave4) };
+  const canonical = buildCanonicalLead({
+    ...attribution,
+    firstName, lastName, email, phone, preferredContactMethod: method, notes,
+    consentAcknowledgement: true,
+    eventType: event?.eventType ?? '',
+    eventDate: event?.eventDate ?? null,
+    startTime: event?.startTime || null,
+    eventCity: event?.city ?? '',
+    venueOrAddress: full ? event.street : event?.venueName || null,
+    services: event?.services ?? [],
+    childCountBucket: count === null ? 'not-sure' : count <= 10 ? '1-10' : count <= 18 ? '11-18'
+      : count <= 25 ? '19-25' : count <= 40 ? '26-40' : '40-plus',
+    childCountActual: event?.countMode === 'exact' ? count : null,
+    designStyle: 'not-sure',
+    selectedDurationMinutes: minutes,
+    recommendedDurationMinutes: null,
+    serviceWindowMinutes: minutes,
+    requiredArtistCount: chosen?.artists ?? null,
+    travelMiles: null,
+    hasExactAddress: full,
+    quoteClassification: general ? null : 'custom-quote-required',
+    recommendationSummary: null,
+    systemEstimatedTotalCents: null,
+    systemRetainerCents: null,
+    pricingModel: null,
+    customerBudgetRaw: null,
+  });
+  if (event && projection) {
+    canonical.intakeV2 = { version: '2', inquiryType: 'quote', event, projection, coverageChoice, gallerySlugs };
+    if (projection.reviewReason) canonical.manualReviewReasons.push(projection.reviewReason);
+    if (projection.travelReview) canonical.manualReviewReasons.push('travel_review');
+    if (!coverageChoice) canonical.manualReviewReasons.push('coverage_not_selected');
+  } else {
+    canonical.intakeV2 = { version: '2', inquiryType: 'general', gallerySlugs };
+    canonical.manualReviewReasons = [];
+    canonical.travelNote = null;
+  }
+  return {
+    ...canonical,
+    selectedPackage,
+    lookbookInspirations: gallerySlugs.map(public_look_slug => ({ public_look_slug })),
+    wizardVersion: 'intake-v2',
+    travelBand: 'unknown',
+  };
+}
+
+/** A version marker cannot enable V2 or downgrade V2 traffic to an old adapter. */
+export async function intakeV2(
+  request: Request, env: IntakeEnv, input: Record<string, unknown>, context: VerifiedContext,
+): Promise<CanonicalPlanMyPartyLead | Response | null> {
+  if (env.HFLA_INTAKE_V2_ENABLED !== 'true') {
+    return input.intakeVersion === undefined && input.inquiryType === undefined ? null : intakeFailure(400);
+  }
+  const site = request.headers.get('sec-fetch-site');
+  if (request.headers.get('origin') !== new URL(request.url).origin || (site && site !== 'same-origin')) {
+    return intakeFailure(403);
+  }
+  let canonical;
+  try {
+    canonical = buildReceipt(input, context, isNativeRequest(request));
+  } catch {
+    return intakeFailure(400);
+  }
+  const failed = await verifyV2Challenge(request, env, input);
+  delete input['cf-turnstile-response'];
+  return failed ?? canonical;
+}

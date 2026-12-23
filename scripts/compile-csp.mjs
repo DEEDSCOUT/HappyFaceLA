@@ -8,15 +8,23 @@ import {parse} from 'parse5';
 import {approvedDestination} from '../src/measurement/destination.mjs';
 
 const hash = text => "'sha256-" + createHash('sha256').update(text).digest('base64') + "'";
+const challenges = 'https://challenges.cloudflare.com';
 let reviewed;
 
 export function policyForHtml(html) {
   const scripts = new Set(["'self'"]), styles = new Set(["'self'"]), connections = new Set(["'self'"]);
   const tree = parse(String(html));
   let mode;
-  function visit(node) {
+  let hasChallenge = false, visualDemo = false;
+  function visit(node, inV2Form = false) {
     const attrs = Object.fromEntries((node.attrs || []).map(a => [a.name,a.value]));
     if (Object.keys(attrs).some(k=>/^on[a-z]+$/i.test(k))) throw Error('Inline listener is not permitted');
+    if (node.tagName === 'form') inV2Form = 'data-intake-v2' in attrs;
+    if (inV2Form && node.tagName === 'form' && 'data-demo' in attrs) visualDemo = true;
+    if (inV2Form && node.tagName === 'div' && 'data-challenge' in attrs && attrs['data-sitekey']?.trim()) {
+      hasChallenge = true;
+      scripts.add(challenges);
+    }
     if (node.tagName === 'script' || node.tagName === 'style') {
       if ('data-cpf-mode' in attrs) {
         if (mode) throw Error('Duplicate measurement bootstrap');
@@ -42,12 +50,12 @@ export function policyForHtml(html) {
         if (text) (node.tagName==='script'?scripts:styles).add(hash(text));
       }
     }
-    for (const child of node.childNodes || []) visit(child);
+    for (const child of node.childNodes || []) visit(child, inV2Form);
   }
   visit(tree);
   return [
-    "default-src 'self'", "base-uri 'none'", "object-src 'none'", "form-action 'self'",
-    "frame-ancestors 'none'", "frame-src 'none'", "img-src 'self' data:",
+    "default-src 'self'", "base-uri 'none'", "object-src 'none'", visualDemo ? "form-action 'none'" : "form-action 'self'",
+    "frame-ancestors 'none'", "frame-src " + (hasChallenge ? challenges : "'none'"), "img-src 'self' data:",
     "style-src " + [...styles].join(' '), "style-src-attr 'unsafe-inline'",
     "script-src " + [...scripts].join(' '), "script-src-attr 'none'",
     "connect-src " + [...connections].join(' '),

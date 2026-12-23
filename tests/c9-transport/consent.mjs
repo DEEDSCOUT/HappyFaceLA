@@ -45,6 +45,19 @@ function browser(build=live){
     advance:ms=>{now+=ms;},event:()=>window.hflaMeasure.event('phone_click'),
     finish:()=>window.hflaMeasure.finish('PLAN_MY_PARTY',receipt,'hfla_quote_submit')};
 }
+test('SMS actions respect consent and withdrawal and do not forward the href',()=>{
+  const b=browser();
+  const click=()=>b.window.hflaMeasure.event('sms_click', {href:'sms:private'});
+  assert.equal(click(),false);
+  b.accept();
+  b.load();
+  assert.equal(click(),true);
+  assert.equal(commands(b.queue()).filter(row=>row==='event sms_click').length,1);
+  assert.doesNotMatch(JSON.stringify(b.queue()),/sms:private/);
+  b.reject();
+  assert.equal(click(),false);
+});
+
 const commands=queue=>Array.from(queue,row=>row[0]==='js'?'js':row[0]+' '+row[1]);
 const safe=['consent default','set ads_data_redaction','set url_passthrough'];
 const started=[...safe,'consent update','js','config '+live.measurement,'event page_view'];

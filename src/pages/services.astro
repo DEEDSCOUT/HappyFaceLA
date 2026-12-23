@@ -1,4 +1,5 @@
 ---
+import TextLink from "../components/sections/TextLink.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import ServiceCrossSell from "../components/sections/ServiceCrossSell.astro";
@@ -62,13 +63,9 @@ const canonicalPath = "/services/";
         >
           Plan My Party
         </a>
-        <a
+        <TextLink
           class="rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-900"
-          href="tel:3108002860"
-          data-track-event="phone_click"
-        >
-          Call/Text (310) 800-2860
-        </a>
+        />
       </div>
       <p class="mt-5 text-sm text-slate-600">
         Face painting • Balloon twisting • Glitter tattoos • Face gems •

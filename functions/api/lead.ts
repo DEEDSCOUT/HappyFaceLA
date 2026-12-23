@@ -1,5 +1,6 @@
 import { canaryPermit, guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import { wrapNative } from '../../src/lib/forms/native-post.ts';
+import { intakeV2 } from '../../src/lib/forms/server-v2.ts';
 import { intakeFailure, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
   buildCanonicalLead,
@@ -217,7 +218,7 @@ function validateLead(payload: LeadPayload): Record<string, string> {
         errors.source_page = "Source page is required.";
     }
     if (!hasPhone && !hasEmail) {
-        errors.contact = "Phone or email is required.";
+        errors.contact = "Enter a mobile number for texts or an email address.";
     }
     if (
         hasEmail &&
@@ -352,6 +353,39 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
 
     const sourcePage = parsedAttribution.sourcePage ||
         (input.source_page || input.source_path ? '/unverified-source/' : undefined);
+    const leadId = crypto.randomUUID();
+    const submittedAt = new Date().toISOString();
+    const v2 = await intakeV2(request, env, input, {
+        endpoint: 'lead-adapter', leadId, createdAt: submittedAt,
+        ...parsedAttribution, sourcePath: parsedAttribution.sourcePage,
+    });
+    if (v2 instanceof Response) return v2;
+    const canonical = v2 ?? normalizeLegacyLead(input, sourcePage, parsedAttribution, leadId, submittedAt, request);
+    if (canonical instanceof Response) return canonical;
+    return persistIntake(env, {
+        route: "/api/lead",
+        raw: input,
+        clientKey: input.quoteRequestIdempotencyKey,
+        canary: canaryPermit(request),
+        canonical,
+        onStored: async () => {
+            if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+                || canonical.intakeV2?.inquiryType === 'general'
+                || !measurementAllowed(parsedAttribution.wave4.consent)) return;
+            const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
+                sourceLeadId: leadId,
+                submittedAt,
+                ...parsedAttribution,
+            }), { discardedOptionalFields: filtered.discarded });
+            if (typeof context.waitUntil === "function") context.waitUntil(capture);
+            else await capture;
+        },
+    });
+}
+
+function normalizeLegacyLead(input: LeadPayload, sourcePage: string | undefined,
+    parsedAttribution: ParsedLeadAttributionRequest, leadId: string, submittedAt: string,
+    request: Request): CanonicalPlanMyPartyLead | Response {
     const soccer = sourcePage === '/soccer-fan-face-painting-los-angeles/';
     const normalized: LeadPayload = {
         first_name: normalizeString(input.first_name),
@@ -393,8 +427,6 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         return json({ ok: false, errors }, 400);
     }
 
-    const leadId = crypto.randomUUID();
-    const submittedAt = new Date().toISOString();
     const attributionSummary = [
         normalized.lead_source ? `lead_source=${normalized.lead_source}` : "",
         normalized.source_path ? `source_path=${normalized.source_path}` : "",
@@ -420,24 +452,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         needInvoiceCoi: normalized.need_invoice_coi,
         consentAcknowledgement: [true, "true", "on", "yes", "1"].includes(normalized.consent_to_contact ?? false),
     };
-    return persistIntake(env, {
-        route: "/api/lead",
-        raw: input,
-        clientKey: input.quoteRequestIdempotencyKey,
-        canary: canaryPermit(request),
-        canonical,
-        onStored: async () => {
-            if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
-                || !measurementAllowed(parsedAttribution.wave4.consent)) return;
-            const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
-                sourceLeadId: leadId,
-                submittedAt,
-                ...parsedAttribution,
-            }), { discardedOptionalFields: filtered.discarded });
-            if (typeof context.waitUntil === "function") context.waitUntil(capture);
-            else await capture;
-        },
-    });
+    return canonical;
 }
 
 export const onRequest = guardIntake(originalRequest, true);

@@ -17,7 +17,7 @@ const suites = [
   'tests/conversion-handoff.mjs',
   'tests/api/preview-reviews.mjs',
 ];
-const minimumTests = 142; // 139 intake and measurement checks plus 3 Preview regressions.
+const minimumTests = 144; // 142 Stage A checks plus SMS consent and contact validation.
 
 // Node can count an empty test module as a passing file.
 for (const file of suites) {

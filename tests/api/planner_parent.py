@@ -476,7 +476,10 @@ def walkthrough(ctx, send, target, files, *, read_asset=None, mobile=True, count
         step(8)
         q("#field-firstName").fill("Synthetic")
         q("#field-lastName").fill("Fixture")
+        q("#field-contact-method").select_option("text")
+        require(q("#field-phone").evaluate("n => n.required && n.validity.valueMissing"), "text-phone-required")
         q("#field-contact-method").select_option("email")
+        require(q("#field-phone").evaluate("n => !n.required && n.validity.valid"), "email-phone-optional")
         q("#field-email").fill("fixture@example.test")
         if validate:
             press("#btn-submit-quote")
