@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import test from 'node:test';
 import { onRequest } from '../../functions/release-manifest.json.js';
 
 const url = 'https://example.invalid/release-manifest.json';
-const catalog = readFileSync('dist/release-manifest.json', 'utf8');
+const catalog = readFileSync('.astro/release-manifest.json', 'utf8');
+
+test('the hosted build keeps the catalog out of static assets and pins its revision', () => {
+  assert.equal(existsSync('dist/asset-manifest.json'), false);
+  assert.equal(JSON.parse(catalog).revision, JSON.parse(readFileSync('dist/build-manifest.json')).gitCommit);
+  if (process.env.CF_PAGES === '1') assert.equal(existsSync('dist/release-manifest.json'), false);
+  else assert.equal(readFileSync('dist/release-manifest.json', 'utf8'), catalog);
+});
 
 test('GET serves the exact built catalog without static fallback or environment access', async () => {
   const response = await onRequest({ request: new Request(url) });

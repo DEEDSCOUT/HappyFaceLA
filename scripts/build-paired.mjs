@@ -53,7 +53,17 @@ try {
   const retained = retain(legacy,graphs,paired,selected);
   execFileSync(process.execPath,['scripts/build-manifest.mjs'],{stdio:'inherit'});
   const {gitCommit:revision} = JSON.parse(readFileSync('dist/build-manifest.json','utf8'));
-  writeFileSync('dist/release-manifest.json',JSON.stringify({version:1,revision,mode:active,...retained})+'\n');
+  const catalog = JSON.stringify({version:1,revision,mode:active,...retained})+'\n';
+  // Pages bundles this private input in the exact-path Function. Never upload
+  // a static copy that could populate the preservation cache on a fallback.
+  writeFileSync('.astro/release-manifest.json',catalog);
+  if (Object.hasOwn(process.env, 'CF_PAGES')) {
+    if (process.env.CF_PAGES !== '1' || readdirSync('dist').includes('release-manifest.json'))
+      throw Error('Unexpected Pages packaging for release manifest');
+  } else {
+    // The offline verification tools pin each build from its local directory.
+    writeFileSync('dist/release-manifest.json',catalog,{flag:'wx'});
+  }
   console.log('Verified retained _astro inventory',selected,active,Object.keys(retained.assets).length);
 } finally {
   rmSync(scratch, {recursive:true, force:true});

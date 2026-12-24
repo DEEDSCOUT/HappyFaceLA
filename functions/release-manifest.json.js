@@ -1,6 +1,6 @@
 // Serve the catalog bundled with this deployment. Calling next() or ASSETS
 // here could seed Pages' seven-day static asset fallback across rollback.
-import manifest from '../dist/release-manifest.json' with { type: 'json' };
+import manifest from '../.astro/release-manifest.json' with { type: 'json' };
 
 const body = JSON.stringify(manifest) + '\n';
 const headers = {

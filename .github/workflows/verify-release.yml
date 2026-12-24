@@ -82,3 +82,12 @@ jobs:
         run: |
           HFLA_INTAKE_V2_ENABLED=true PUBLIC_TURNSTILE_SITE_KEY=test-qualification npm run build
           V1_DIST="$RUNNER_TEMP/hfla-v1" node --experimental-vm-modules --test tests/api/turnstile-boundary.mjs
+
+      - name: Verify Pages packaging without a static release catalog
+        env:
+          CF_PAGES: "1"
+          CF_PAGES_BRANCH: event-platform/p66-stage-1
+        run: |
+          npm run build
+          node --test tests/api/release-manifest.mjs
+          npx --no-install wrangler pages functions build --outfile "$RUNNER_TEMP/worker.js"
