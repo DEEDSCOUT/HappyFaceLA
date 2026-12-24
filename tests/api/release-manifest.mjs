@@ -4,11 +4,13 @@ import test from 'node:test';
 import { onRequest } from '../../functions/release-manifest.json.js';
 
 const url = 'https://example.invalid/release-manifest.json';
-const catalog = readFileSync('.astro/release-manifest.json', 'utf8');
+import catalog from '../../.astro/release-manifest.mjs';
 
 test('the hosted build keeps the catalog out of static assets and pins its revision', () => {
   assert.equal(existsSync('dist/asset-manifest.json'), false);
-  assert.equal(JSON.parse(catalog).revision, JSON.parse(readFileSync('dist/build-manifest.json')).gitCommit);
+  const data = JSON.parse(catalog);
+  assert.equal(data.revision, JSON.parse(readFileSync('dist/build-manifest.json')).gitCommit);
+  assert.deepEqual(data.assets, JSON.parse(readFileSync('scripts/retained-assets.json')).union);
   if (process.env.CF_PAGES === '1') assert.equal(existsSync('dist/release-manifest.json'), false);
   else assert.equal(readFileSync('dist/release-manifest.json', 'utf8'), catalog);
 });

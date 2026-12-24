@@ -56,7 +56,9 @@ try {
   const catalog = JSON.stringify({version:1,revision,mode:active,...retained})+'\n';
   // Pages bundles this private input in the exact-path Function. Never upload
   // a static copy that could populate the preservation cache on a fallback.
-  writeFileSync('.astro/release-manifest.json',catalog);
+  // Pages' hosted bundler predates JSON import attributes. Export the exact
+  // bytes as a JS string literal instead of relying on its JSON loader.
+  writeFileSync('.astro/release-manifest.mjs','export default '+JSON.stringify(catalog)+';\n');
   if (Object.hasOwn(process.env, 'CF_PAGES')) {
     if (process.env.CF_PAGES !== '1' || readdirSync('dist').includes('release-manifest.json'))
       throw Error('Unexpected Pages packaging for release manifest');
