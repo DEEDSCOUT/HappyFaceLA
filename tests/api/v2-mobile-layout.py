@@ -35,7 +35,19 @@ async def inspect(page,path):
         await f.locator('[name=services][value="'+service+'"]').check()
     if planner: await f.locator('[data-next]').click()
     for k,v in [('eventDate',(date.today()+timedelta(days=80)).isoformat()),('startTime','15:00'),('endTime','17:00'),('city','Synthetic'),('zip','90001')]:
-        await f.locator('[name='+k+']').fill(v)
+        control=f.locator('[name='+k+']')
+        if k in ('startTime','endTime'):
+            assert await control.input_value()==''
+            assert await control.evaluate("""el=>{
+                const style=getComputedStyle(el), box=el.getBoundingClientRect();
+                const ctx=document.createElement('canvas').getContext('2d');
+                ctx.font=style.font;
+                const room=el.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-24;
+                return box.left>=0 && box.right<=innerWidth && box.height>=44 &&
+                    [...el.options].every(o=>ctx.measureText(o.text).width<=room);
+            }"""),(path,k)
+            await control.select_option(v)
+        else: await control.fill(v)
     if planner: await f.locator('[data-next]').click()
     await f.locator('[name=children]').fill('40')
     await f.locator('[name=allServices][value=yes]').check()

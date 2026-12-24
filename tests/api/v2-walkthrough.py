@@ -84,7 +84,22 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
  go();phase(2)
  ctrl('eventDate').fill(date_str)
  if time:
-  ctrl('startTime').fill('15:00'); ctrl('endTime').fill(time)
+  start,end=ctrl('startTime'),ctrl('endTime')
+  assert start.input_value()==end.input_value()==''
+  end.select_option(time)
+  start.select_option('15:00')
+  assert end.input_value()==time
+  assert f.evaluate("""form=>{const d=new FormData(form);
+    return [d.getAll('startTime'),d.getAll('endTime')]}""")==[['15:00'],[time]]
+  if run=='short':
+   start.select_option('16:30');go();phase(2)
+   assert 'later' in f.locator('[data-error]').inner_text()
+   assert end.input_value()==time
+   start.select_option('15:00')
+   ctrl('timeUnsure').check()
+   assert start.is_disabled() and end.is_disabled()
+   ctrl('timeUnsure').uncheck()
+   assert start.input_value()=='15:00' and end.input_value()==time
  else:ctrl('timeUnsure').check()
  loc()
  if full:
@@ -171,7 +186,7 @@ def quick(b):
    x('specialRequests').fill('Synthetic question')
   else:
    x('eventType').select_option('birthday-party')
-   x('eventDate').fill(date_str);x('startTime').fill('15:00');x('endTime').fill('17:00')
+   x('eventDate').fill(date_str);x('startTime').select_option('15:00');x('endTime').select_option('17:00')
    x('city').fill('TestCity');x('children').fill('40')
    assert x('coverageChoice').count()==0
    x('zip').fill('93001')

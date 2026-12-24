@@ -17,6 +17,17 @@ const options = [
   ['not-sure','Help me choose','Get a custom plan'],
 ];
 const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
+// Pacific wall-clock values are independent of the visitor's clock and time zone.
+const times = Array.from({length: 34}, (_, i) => {
+  const hour = 7 + Math.floor(i / 2);
+  const minutes = i % 2 ? '30' : '00';
+  return {
+    value: String(hour).padStart(2, '0') + ':' + minutes,
+    label: (hour % 12 || 12) + ':' + minutes + (hour < 12 ? ' AM' : ' PM'),
+  };
+});
+// Keep the existing managed widget visible on this branch, with submission disabled.
+const reviewOnly = process.env.CF_PAGES === '1' && process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-time-select';
 const hosted = ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity','event-platform/phase2c-retained-assets'].includes(process.env.CF_PAGES_BRANCH ?? '') &&
   process.env.HFLA_VISUAL_PREVIEW === '1';
 const preview = hosted || (process.env.HFLA_LOCAL_DEMO === '1' && !process.env.CF_PAGES);
@@ -32,6 +43,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
   <input type="hidden" name="intakeVersion" value="2" />
   <label hidden aria-hidden="true">Leave blank<input type="text" name="honeypot" autocomplete="off" tabindex="-1" /></label>
   {preview && <div class="iv-preview">{hosted?'HOSTED PREVIEW':'LOCAL PREVIEW'} · Synthetic details only · No external delivery</div>}
+  {reviewOnly && <div class="iv-preview">Preview only · Use sample details. Sending is disabled.</div>}
   <div data-inner>
     {planner ? (
       <header class="iv-guide">
@@ -73,9 +85,19 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
       <section data-panel="2" hidden={planner}>
         <h2 tabindex="-1">When and where?</h2>
         <label>Event date<input type="date" name="eventDate" required /></label>
-        <div class="iv-grid">
-          <label>Service start<input type="time" name="startTime" /></label>
-          <label>Service end<input type="time" name="endTime" /></label>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label>Service start
+            <select name="startTime">
+              <option value="">Select start time</option>
+              {times.slice(0, -1).map(({value, label}) => <option value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label>Service end
+            <select name="endTime">
+              <option value="">Select end time</option>
+              {times.slice(1).map(({value, label}) => <option value={value}>{label}</option>)}
+            </select>
+          </label>
         </div>
         <label class="iv-check"><input type="checkbox" name="timeUnsure" value="true"/> Times not finalized / 8+ hours</label>
         <p data-duration class="iv-help" aria-live="polite">Enter the service window in Pacific time. Setup and cleanup are separate.</p>
@@ -144,7 +166,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
     <div class="iv-alert" role="alert" data-error></div>
     <div class="iv-actions">
       {planner && <><button type="button" data-back hidden>Back</button><button type="button" data-next>Next <span aria-hidden="true">→</span></button></>}
-      <button type="submit" data-send hidden={planner}>{preview ? 'Test request locally' : 'Request my custom quote'}</button>
+      <button type="submit" data-send hidden={planner} disabled={reviewOnly}>{preview ? 'Test request locally' : 'Request my custom quote'}</button>
     </div>
     <noscript><p>JavaScript is needed for the security check. You can also reach us through the contact options below.</p></noscript>
   </div>

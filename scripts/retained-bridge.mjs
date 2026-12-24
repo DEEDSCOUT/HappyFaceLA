@@ -19,7 +19,8 @@ export function stage(env) {
   assert([undefined,'true','false'].includes(flag), 'Invalid runtime flag');
   assert([undefined,'0','1'].includes(env.HFLA_PRE_CARRIER), 'Invalid carrier flag');
   const shadow = env.CF_PAGES === '1' && [
-    'event-platform/phase2c-retained-assets', 'event-platform/p66-stage-0', 'event-platform/p66-stage-1'
+    'event-platform/phase2c-retained-assets', 'event-platform/p66-stage-0', 'event-platform/p66-stage-1',
+    'event-platform/phase2c-time-select'
   ].includes(env.CF_PAGES_BRANCH);
   if (shadow) {
     assert(!env.HFLA_CPF_PRODUCTION_GOOGLE && !env.HFLA_CPF_PREVIEW_ORIGIN &&

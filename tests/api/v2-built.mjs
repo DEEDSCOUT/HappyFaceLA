@@ -21,6 +21,33 @@ const expectedForms = new Map([
   ['/share-your-experience/', ['/api/testimonial']],
 ]);
 const files = readdirSync('dist',{recursive:true}).filter(f=>f.endsWith('.html'));
+function checkTimeSelects(form, route) {
+  const controls = [];
+  function collect(node) {
+    const attrs = Object.fromEntries((node.attrs ?? []).map(a => [a.name, a.value]));
+    assert.ok(node.tagName !== 'input' || attrs.type?.toLowerCase() !== 'time', route);
+    if (['startTime', 'endTime'].includes(attrs.name)) controls.push([node, attrs.name]);
+    for (const child of node.childNodes ?? []) collect(child);
+  }
+  collect(form);
+  assert.deepEqual(controls.map(([, name]) => name), ['startTime', 'endTime'], route);
+  for (const [select, name] of controls) {
+    assert.equal(select.tagName, 'select', route);
+    assert.equal(select.parentNode.tagName, 'label', route);
+    const start = name === 'startTime';
+    const expected = [['', start ? 'Select start time' : 'Select end time']];
+    for (let m = start ? 420 : 450; m <= (start ? 1380 : 1410); m += 30) {
+      const h = Math.floor(m / 60), mm = m % 60 === 0 ? '00' : '30';
+      expected.push([String(h).padStart(2, '0') + ':' + mm,
+        (h % 12 || 12) + ':' + mm + (h >= 12 ? ' PM' : ' AM')]);
+    }
+    const options = select.childNodes.filter(n => n.tagName === 'option');
+    assert.deepEqual(options.map(option => {
+      assert.ok(!option.attrs.some(a => a.name === 'selected'), route);
+      return [option.attrs.find(a => a.name === 'value')?.value, option.childNodes[0].value];
+    }), expected, route + ' ' + name);
+  }
+}
 const headers = dist('_headers');
 let forms=0, v2=0, planner=0, areas=0, reviews=0;
 for(const file of files) {
@@ -46,6 +73,7 @@ for(const file of files) {
       else {
         assert.ok(['/api/lead','/api/quote-request'].includes(props.action));
         assert.ok('data-intake-v2' in props && 'data-demo' in props);
+        checkTimeSelects(node, route);
         assert.ok(csp.includes("form-action 'none'"));v2++;
         if('data-planner' in props){assert.equal(route,'/plan-my-party/');planner++}
       }
