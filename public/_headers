@@ -1,6 +1,7 @@
-/asset-manifest.json
+/release-manifest.json
   Cache-Control: no-store
   CDN-Cache-Control: no-store
+  X-Robots-Tag: noindex, nofollow
 
 /build-manifest.json
   Cache-Control: no-store

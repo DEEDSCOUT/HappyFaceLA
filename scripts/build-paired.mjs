@@ -53,7 +53,7 @@ try {
   const retained = retain(legacy,graphs,paired,selected);
   execFileSync(process.execPath,['scripts/build-manifest.mjs'],{stdio:'inherit'});
   const {gitCommit:revision} = JSON.parse(readFileSync('dist/build-manifest.json','utf8'));
-  writeFileSync('dist/asset-manifest.json',JSON.stringify({version:1,revision,mode:active,...retained})+'\n');
+  writeFileSync('dist/release-manifest.json',JSON.stringify({version:1,revision,mode:active,...retained})+'\n');
   console.log('Verified retained _astro inventory',selected,active,Object.keys(retained.assets).length);
 } finally {
   rmSync(scratch, {recursive:true, force:true});

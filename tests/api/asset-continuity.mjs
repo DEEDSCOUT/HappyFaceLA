@@ -31,7 +31,7 @@ const routeFor = file => ('/' + file).replace(/\/index\.html$/, '/');
 
 function build(dir, stage) {
   const read = name => readFileSync(join(dir, name), 'utf8');
-  const manifest = JSON.parse(read('asset-manifest.json'));
+  const manifest = JSON.parse(read('release-manifest.json'));
   const buildManifest = JSON.parse(read('build-manifest.json'));
   const assets = new Map(), pages = new Map();
   const html = {};
@@ -40,6 +40,10 @@ function build(dir, stage) {
     if (!entry.isFile()) continue;
     const file = join(entry.parentPath, entry.name);
     const path = '/' + relative(dir, file).replaceAll('\\', '/');
+    assert.notEqual(path, '/asset-manifest.json', 'stale release path in output');
+    if (/\.(?:html|xml|m?js|css|txt|webmanifest)$/i.test(path)) {
+      assert.doesNotMatch(readFileSync(file, 'utf8'), /(?:asset|release)-manifest\.json/i, path);
+    }
     if (path.startsWith('/_astro/')) assets.set(path, readFileSync(file));
     else if (path.endsWith('.html')) {
       const bytes = readFileSync(file);
@@ -126,7 +130,9 @@ function checkHeaders(text, pages) {
     assert.ok(headers && parts.length && !headers.has(name), 'invalid or duplicate header ' + key);
     headers.set(name, parts.join(':').trim());
   }
-  for (const file of ['/build-manifest.json', '/asset-manifest.json']) {
+  assert.equal(rules.has('/asset-manifest.json'), false);
+  assert.equal(rules.get('/release-manifest.json')?.get('x-robots-tag'), 'noindex, nofollow', 'release robots');
+  for (const file of ['/build-manifest.json', '/release-manifest.json']) {
     for (const key of ['cache-control', 'cdn-cache-control']) {
       assert.equal(rules.get(file)?.get(key), 'no-store', file + ' ' + key);
     }
@@ -146,6 +152,14 @@ test('all documents carry the release and exact CSP, both manifests forbid brows
   assert.throws(() => checkHeaders(headers.replace(/CDN-Cache-Control:\s*no-store/i, 'CDN-Cache-Control: public'), pre.pages),
     /cdn-cache-control/);
   assert.throws(() => checkHeaders(headers.replaceAll(revision, legacySource), pre.pages), /release/);
+});
+
+test('all stages retire the previous catalog and forbid indexing the internal path', () => {
+  for (const { read, pages } of [pre, v1, v2]) {
+    const headers = read('_headers');
+    assert.throws(() => checkHeaders(headers.replace('noindex, nofollow', 'noindex'), pages), /release robots/);
+    assert.throws(() => checkHeaders(headers.replace('/release-manifest.json', '/asset-manifest.json'), pages));
+  }
 });
 
 test('even unused files must be present, intact and independently pinned', () => {

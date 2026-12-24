@@ -114,7 +114,7 @@ async function run() {
         const retained = historical.includes(key);
         if (retained && createHash('sha256').update(content).digest('hex') !== pins.union[key])
             failures.push('Altered historical asset: ' + path);
-        if (!retained && key !== '/asset-manifest.json' && historical.some(p => content.includes(p.split('/').pop())))
+        if (!retained && key !== '/release-manifest.json' && historical.some(p => content.includes(p.split('/').pop())))
             failures.push('Active reference to historical asset: ' + path);
         if (retiredPromotion.test(content) && !retiredIds.has(key)) failures.push("Retired campaign reference: " + path);
         if (file.endsWith(".html") && content.includes("TBD_BY_OWNER")) {

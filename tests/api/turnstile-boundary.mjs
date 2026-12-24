@@ -17,7 +17,7 @@ const routes = new Set([
 
 function build(dir, mode) {
   const read = path => readFileSync(join(dir, path), 'utf8');
-  assert.equal(JSON.parse(read('asset-manifest.json')).mode, mode);
+  assert.equal(JSON.parse(read('release-manifest.json')).mode, mode);
   const policies = new Map(), pages = new Map();
   let route;
   for (const line of read('_headers').split(/\r?\n/)) {

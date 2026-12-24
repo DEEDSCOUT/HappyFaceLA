@@ -56,6 +56,7 @@ jobs:
       - name: Build and preserve the pinned V1 pre-carrier
         run: |
           HFLA_PRE_CARRIER=1 npm run build
+          node --test tests/api/release-manifest.mjs
           mv dist "$RUNNER_TEMP/hfla-pre"
       - name: Build
         run: npm run build
@@ -68,11 +69,13 @@ jobs:
           npm run qa:postbuild
           node tests/api/v2-built.mjs v1
           node tests/api/text-actions.mjs v1
+          node --test tests/api/release-manifest.mjs
           mv dist "$RUNNER_TEMP/hfla-v1"
           HFLA_INTAKE_V2_ENABLED=true HFLA_LOCAL_DEMO=1 npm run build
           npm run qa:postbuild
           node tests/api/v2-built.mjs v2
           node tests/api/text-actions.mjs v2
+          node --test tests/api/release-manifest.mjs
           PRE_DIST="$RUNNER_TEMP/hfla-pre" V1_DIST="$RUNNER_TEMP/hfla-v1" node --test tests/api/asset-continuity.mjs
 
       - name: Check CSP and mount the keyed Turnstile build offline
