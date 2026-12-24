@@ -3,7 +3,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const flag = process.env.HFLA_INTAKE_V2_ENABLED;
@@ -34,7 +33,9 @@ function build(mode, env, dir) {
 }
 
 // Keep the inactive output outside the upload tree, even on an interrupted build.
-const scratch = mkdtempSync(join(tmpdir(), 'hfla-paired-'));
+// Astro resolves source images relative to the project on a cold build.
+mkdirSync('.astro', {recursive:true});
+const scratch = mkdtempSync(join(process.cwd(), '.astro', 'hfla-paired-'));
 let sibling;
 try {
   sibling = build(other, {...process.env, HFLA_INTAKE_V2_ENABLED:String(other === 'v2')}, scratch);
