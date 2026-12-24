@@ -2,7 +2,7 @@
 // No historical scripts are imported by the current site or the Pages Functions.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {strict as assert} from 'node:assert';
 
@@ -37,6 +37,10 @@ export function legacyBuild(dest) {
   // Do not rely on prior dist caches, an old Pages URL or an unpinned branch.
   // A shallow Pages checkout may not contain the immutable original commit.
   const scratch = mkdtempSync(join(root,'.astro','baseline-'));
+  // Keep the shallow checkout (objects, metadata and templates) and the tar
+  // outside the historical source tree scanned by the CSS compiler.
+  const project = join(scratch,'source');
+  mkdirSync(project);
   const tar = join(scratch,'source.tar');
   try {
     let repository = root;
@@ -48,14 +52,16 @@ export function legacyBuild(dest) {
     }
     assert.equal(git(['-C',repository,'rev-parse',prior+'^{commit}']),prior);
     git(['-C',repository,'-c','core.autocrlf=false','archive','--format=tar','--output='+tar,prior]);
-    execFileSync('tar',['-xf',tar,'-C',scratch]);
-    assert(readFileSync(join(scratch,'package-lock.json')).equals(readFileSync('package-lock.json')), 'Historical dependencies drifted');
+    execFileSync('tar',['-xf',tar,'-C',project]);
+    assert(readFileSync(join(project,'package-lock.json')).equals(readFileSync('package-lock.json')), 'Historical dependencies drifted');
     const pass = ['PATH','SystemRoot','SYSTEMROOT','TEMP','TMP','TMPDIR','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','CI','COMSPEC','PATHEXT','HFLA_CPF_PRODUCTION_GOOGLE'];
     const env = Object.fromEntries(pass.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
     execFileSync(process.execPath, [resolve('node_modules/astro/bin/astro.mjs'),'build'],
-      {cwd:scratch, env:{...env,ASTRO_TELEMETRY_DISABLED:'1',HFLA_INTAKE_V2_ENABLED:'false'},stdio:'inherit'});
+      {cwd:project, env:{...env,ASTRO_TELEMETRY_DISABLED:'1',HFLA_INTAKE_V2_ENABLED:'false'},stdio:'inherit'});
     // Astro resolves image transforms relative to its own project on a cold build.
-    const output = join(scratch,'dist');
+    const output = join(project,'dist');
+    assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),pins.prior);
+    for (const name of pins.prior) assert.equal(sha(readFileSync(join(output,name))),pins.union[name],name);
     const expected = env.HFLA_CPF_PRODUCTION_GOOGLE ? pins.legacyHTMLProduction : pins.legacyHTML;
     const html = files(output).filter(f=>f.name.endsWith('.html'));
     assert.equal(html.length,33);
@@ -64,8 +70,6 @@ export function legacyBuild(dest) {
       const relative = resolve(path).slice(resolve(output).length+1).replaceAll('\\','/');
       assert.equal(sha(readFileSync(path)),expected[relative],'Prior HTML drift: '+relative);
     }
-    assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),pins.prior);
-    for (const name of pins.prior) assert.equal(sha(readFileSync(join(output,name))),pins.union[name],name);
     if (dest === 'dist') {
       // Only the historical build supplies HTML, sitemap, redirects and media.
       // Do not reuse the previous dist directory across consecutive local builds.
