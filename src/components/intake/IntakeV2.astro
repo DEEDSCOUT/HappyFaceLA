@@ -17,7 +17,7 @@ const options = [
   ['not-sure','Help me choose','Get a custom plan'],
 ];
 const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
-const hosted = process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-planner-v2' &&
+const hosted = ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity'].includes(process.env.CF_PAGES_BRANCH ?? '') &&
   process.env.HFLA_VISUAL_PREVIEW === '1';
 const preview = hosted || (process.env.HFLA_LOCAL_DEMO === '1' && !process.env.CF_PAGES);
 const key = preview ? '' : process.env.PUBLIC_TURNSTILE_SITE_KEY || '';
