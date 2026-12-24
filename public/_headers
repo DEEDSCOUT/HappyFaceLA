@@ -1,0 +1,7 @@
+/asset-manifest.json
+  Cache-Control: no-store
+  CDN-Cache-Control: no-store
+
+/build-manifest.json
+  Cache-Control: no-store
+  CDN-Cache-Control: no-store
