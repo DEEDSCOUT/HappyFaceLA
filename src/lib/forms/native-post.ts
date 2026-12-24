@@ -1,6 +1,20 @@
-import { directFields, hireFields, HIRE, LEAD_PAGES, PACKAGES, SOCCER } from "./payload.ts";
+import { directFields, hireFields, HIRE, LEAD_PAGES, PACKAGES } from "./payload.ts";
 import { validReceipt } from "./receipt.ts";
 import { isFormChange, V2_ONLY } from './form-version.ts';
+
+// Old V1 tabs remain valid. Never expose this retired source to new browser routes.
+export const SOCCER = "/soccer-fan-face-painting-los-angeles/";
+function nativeLeadFields(data: URLSearchParams) {
+  const payload = directFields(data);
+  if (payload.source_page === SOCCER) {
+    for (const key of [
+      "lead_source", "campaign", "organization_venue_name", "package_interest",
+      "painting_window", "venue_permission_confirmed", "need_invoice_coi",
+    ]) payload[key] = String(data.get(key) ?? "").trim();
+    payload.selected_package = payload.package_interest;
+  }
+  return payload;
+}
 
 const MAX_BYTES = 64 * 1024;
 const nativeRequests = new WeakSet<Request>();
@@ -79,7 +93,7 @@ async function readFields(request: Request) {
 function validFields(fields: URLSearchParams, path: string) {
   const source = fields.get("source_page") || "";
   const hire = path === "/api/quote-request";
-  if (hire ? source !== HIRE : path !== "/api/lead" || !LEAD_PAGES.has(source)) return false;
+  if (hire ? source !== HIRE : path !== "/api/lead" || !(LEAD_PAGES.has(source) || source === SOCCER)) return false;
   if (fields.get(hire ? "consentAcknowledgement" : "consent_to_contact") !== "true") return false;
   const seen = new Set<string>();
   for (const [key] of fields) {
@@ -130,7 +144,7 @@ export async function wrapNative(
 
   // Native submissions have no client-generated key. The server uses its normalized fallback.
   const payload = versioned ? nativeV2(data)
-    : url.pathname === "/api/quote-request" ? hireFields(data) : directFields(data);
+    : url.pathname === "/api/quote-request" ? hireFields(data) : nativeLeadFields(data);
   if (!payload) return notice(400);
   const headers = new Headers(request.headers);
   headers.delete("content-length");

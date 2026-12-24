@@ -5,7 +5,7 @@
  *
  * Purpose: make it mechanically impossible for any future agent/PR to silently
  * work from a stale branch or reintroduce old phone numbers, old homepage /
- * soccer / Plan My Party baselines, or old sitemap/canonical SEO state.
+ * Plan My Party baselines, retired campaigns, or old sitemap/canonical SEO state.
  *
  * This script is the single mechanical gate. It is run:
  *   - locally, by every agent, BEFORE editing  (npm run guard:owner-baseline)
@@ -35,6 +35,7 @@ import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync } from 
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve, relative, sep } from 'node:path';
+import { retiredPath, retiredPromotion, hasDirectServiceRedirects } from './owner-baseline/campaign-retirement.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -239,13 +240,16 @@ if (businessSrc == null) {
   }
 }
 
-// ── CHECK 8 — soccer page baseline (route + confirmed sentinel copy) ───────
+// ── CHECK 8 — retired campaign and permanent replacement ──────────────────
 {
-  const soccer = readIfExists('src/pages/soccer-fan-face-painting-los-angeles.astro');
-  if (soccer == null) {
-    fail('soccer-baseline', 'src/pages/soccer-fan-face-painting-los-angeles.astro is missing.');
-  } else if (!soccer.includes('Soccer Fan Face Painting Los Angeles | Happy Faces LA')) {
-    fail('soccer-baseline', 'soccer page must keep its confirmed SEO title sentinel "Soccer Fan Face Painting Los Angeles | Happy Faces LA".');
+  if (existsSync(join(ROOT, 'src/pages', retiredPath + '.astro')) ||
+      existsSync(join(ROOT, 'src/pages', retiredPath)) ||
+      retiredPromotion.test(readIfExists('src/pages/index.astro') || '')) {
+    fail('campaign-retirement', 'Keep the retired campaign page and homepage promotion removed.');
+  }
+  if (!readIfExists('src/pages/services.astro') ||
+      !hasDirectServiceRedirects(readIfExists('public/_redirects') || '')) {
+    fail('campaign-retirement', 'Both retired paths must redirect directly to /services/ with 301.');
   }
 }
 
@@ -269,7 +273,7 @@ if (businessSrc == null) {
 {
   const current = buildImageInventory();
   if (current == null) {
-    notes.push('Skipped image-inventory check (git not available to hash tracked images).');
+    fail('image-inventory', 'Cannot verify tracked images with Git.');
   } else if (UPDATE_IMAGES) {
     writeImageManifest(current);
     notes.push(`Image inventory baseline regenerated: ${current.count} files. Commit this with owner approval.`);
@@ -325,6 +329,9 @@ function buildImageInventory() {
       .split('\0')
       .filter(Boolean)
       .filter((f) => IMAGE_EXTENSIONS.some((ext) => f.toLowerCase().endsWith(ext)))
+      // An unstaged deletion still appears in ls-files. Report it as removed
+      // when comparing the manifest, and keep hashing every remaining file.
+      .filter((f) => existsSync(join(ROOT, f)))
       .sort();
   } catch {
     return null; // git not available

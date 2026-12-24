@@ -34,7 +34,7 @@ def manifest(dist):
         if route in paths or not re.fullmatch(r'/[a-z0-9/-]*(?:\.html)?', route):
             raise ValueError('invalid-route')
         paths[route] = file
-    if len(paths) != 33 or not {*LIMITS, BALLOON, '/404.html', '/plan-my-party/'} <= paths.keys():
+    if len(paths) != 32 or not {*LIMITS, BALLOON, '/404.html', '/plan-my-party/'} <= paths.keys():
         raise ValueError('incomplete-manifest')
 
     policies = {}

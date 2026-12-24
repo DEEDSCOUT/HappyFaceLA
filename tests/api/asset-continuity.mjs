@@ -13,7 +13,7 @@ const planner = '/plan-my-party/';
 const intakeRoutes = new Set([
   planner, '/contact/', '/packages/', '/pricing/', '/hire-face-painter-los-angeles/',
   '/corporate-event-face-painting-los-angeles/', '/school-festival-face-painting-los-angeles/',
-  '/kids-birthday-party-entertainment-los-angeles/', '/soccer-fan-face-painting-los-angeles/',
+  '/kids-birthday-party-entertainment-los-angeles/',
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const uniqueSorted = paths => [...new Set(paths)].sort();
@@ -42,7 +42,7 @@ test('same revision, both complete graphs and exactly the same asset bytes', () 
     assert.equal(manifest.mode, mode);
     assert.match(manifest.revision, /^[a-f0-9]{40}$/);
     assert.equal(manifest.revision, revision);
-    assert.equal(pages.size, 33);
+    assert.equal(pages.size, 32);
     const graphs = manifest.graphs;
     for (const graph of [graphs.v1, graphs.v2]) assert.deepEqual(graph, uniqueSorted(graph));
     const union = uniqueSorted([...graphs.v1, ...graphs.v2]);
@@ -150,10 +150,10 @@ function trace(route, cached, host) {
 
 for (const [cached, host] of [[v1, v2], [v2, v1]]) {
   const overlap = cached.mode + ' HTML on ' + host.mode + ' assets';
-  test(overlap + ' resolves all 33 routes and 10 intake forms on 9 routes', () => {
+  test(overlap + ' resolves all 32 routes and 9 intake forms on 8 routes', () => {
     let count = 0;
     for (const route of cached.pages.keys()) count += trace(route, cached, host.assets).count;
-    assert.equal(count, 10);
+    assert.equal(count, 9);
   });
 
   test(overlap + ' rejects missing or corrupted planner scripts', () => {
@@ -168,7 +168,7 @@ for (const [cached, host] of [[v1, v2], [v2, v1]]) {
   });
 }
 
-test('losing the shared V2 plannerFunnel import is fatal on each of the nine intake routes', () => {
+test('losing the shared V2 plannerFunnel import is fatal on each of the eight intake routes', () => {
   const damaged = new Map(v1.assets);
   const chunk = [...damaged.keys()].filter(path => /^\/_astro\/plannerFunnel\.[\w-]+\.js$/.test(path));
   assert.equal(chunk.length, 1);

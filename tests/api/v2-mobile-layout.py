@@ -7,7 +7,7 @@ from playwright.async_api import async_playwright
 base = sys.argv[1].rstrip('/')
 assert re.fullmatch(r'http://127\.0\.0\.1:\d+|https://[a-f0-9]{8}\.happyfacesla\.pages\.dev',base)
 routes = re.findall(r'^(/[a-z0-9/-]*)\n  Content-Security-Policy:', Path(sys.argv[2] if len(sys.argv)>2 else 'dist/_headers').read_text('utf8'),re.M)
-assert len(set(routes)) == len(routes) == 33
+assert len(set(routes)) == len(routes) == 32
 primary={'/contact/','/hire-face-painter-los-angeles/','/packages/','/plan-my-party/'}
 assert primary.issubset(routes)
 bounds="""e=>{
@@ -138,7 +138,7 @@ async def audit(browser,width):
         raise AssertionError(faults)
     assert not unexpected, unexpected
     gaps=[t[1] for t in rows if t[1] is not None]
-    print(width,'33/33, 32 header targets, 31 sticky pairs, 10 preference toggles, 0 clipped CTA or overflow, 4/4 forms, 0 errors, gap',min(gaps),max(gaps),'CLS',max((t[0] for t in rows if t[0] is not None), default='unavailable'),flush=True)
+    print(width,'32/32, 31 header targets, 30 sticky pairs, 9 preference toggles, 0 clipped CTA or overflow, 4/4 forms, 0 errors, gap',min(gaps),max(gaps),'CLS',max((t[0] for t in rows if t[0] is not None), default='unavailable'),flush=True)
     await c.close()
 
 async def main():

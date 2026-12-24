@@ -12,7 +12,7 @@ const planner = '/plan-my-party/';
 const routes = new Set([
   planner, '/contact/', '/packages/', '/pricing/', '/hire-face-painter-los-angeles/',
   '/corporate-event-face-painting-los-angeles/', '/school-festival-face-painting-los-angeles/',
-  '/kids-birthday-party-entertainment-los-angeles/', '/soccer-fan-face-painting-los-angeles/',
+  '/kids-birthday-party-entertainment-los-angeles/',
 ]);
 
 function build(dir, mode) {
@@ -32,7 +32,7 @@ function build(dir, mode) {
     const path = '/' + file.replaceAll('\\', '/').replace(/(^|\/)index\.html$/, '$1');
     pages.set(path, { html: read(file), csp: policies.get(path) });
   }
-  assert.equal(pages.size, 33);
+  assert.equal(pages.size, 32);
   assert.deepEqual([...policies.keys()].sort(), [...pages.keys(), '/404'].sort());
   assert.equal(policies.get('/404'), policies.get('/404.html'));
   return { pages, read };
@@ -98,10 +98,10 @@ const v2 = build(process.env.V2_DIST || 'dist', 'v2');
 const builds = [['v2', v2]];
 if (process.env.V1_DIST) builds.push(['v1', build(process.env.V1_DIST, 'v1')]);
 for (const [mode, { pages }] of builds) {
-  test(mode + ' preserves all 33 route policies and inline hashes, including the 404 alias', () => {
+  test(mode + ' preserves all 32 route policies and inline hashes, including the 404 alias', () => {
     let widgets = 0;
     for (const [route, page] of pages) widgets += inspect(route, page, mode).forms.length;
-    assert.equal(widgets, mode === 'v2' ? 10 : 0);
+    assert.equal(widgets, mode === 'v2' ? 9 : 0);
   });
 }
 

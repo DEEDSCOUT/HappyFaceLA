@@ -155,7 +155,7 @@ def quick(b):
  c.route('**/*',handle)
  p=c.new_page();p.add_init_script(clock)
  p.on('pageerror',lambda e:errors.append(e.name));p.on('console',lambda m:errors.append(m.type) if m.type=='error' else None)
- for path in ['contact','packages','hire-face-painter-los-angeles','pricing','soccer-fan-face-painting-los-angeles','kids-birthday-party-entertainment-los-angeles','corporate-event-face-painting-los-angeles','school-festival-face-painting-los-angeles','plan-my-party']:
+ for path in ['contact','packages','hire-face-painter-los-angeles','pricing','kids-birthday-party-entertainment-los-angeles','corporate-event-face-painting-los-angeles','school-festival-face-painting-los-angeles','plan-my-party']:
   p.goto(base+'/'+path+'/')
   if path=='plan-my-party':p.locator('.v2-quick summary').click()
   f=p.locator('form[data-intake-v2][data-mounted]:not([data-planner])')
@@ -194,7 +194,7 @@ def quick(b):
   x('consent').check()
   f.locator('[data-send]').click();f.locator('[data-success]').wait_for()
   assert not errors and not p.evaluate('window.csp') and not urlsplit(p.url).query
- print('PASS 9 quick forms, general without event fields and 8 quotes, zero egress')
+ print('PASS 8 quick forms, general without event fields and 7 quotes, zero egress')
  c.close()
 with sync_playwright() as pw:
  b=pw.chromium.launch()

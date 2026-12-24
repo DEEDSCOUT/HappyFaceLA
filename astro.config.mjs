@@ -8,7 +8,7 @@ import tailwindcss from '@tailwindcss/vite';
 // The dedicated draft branch can show an inert visual build without changing
 // shared Cloudflare bindings. No Pages Function receives this build-time setting.
 if (process.env.CF_PAGES === '1' &&
-    ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity'].includes(process.env.CF_PAGES_BRANCH) &&
+    ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity'].includes(process.env.CF_PAGES_BRANCH ?? '') &&
     process.env.HFLA_INTAKE_V2_ENABLED === undefined) {
   if (process.env.HFLA_CPF_PRODUCTION_GOOGLE || process.env.HFLA_CPF_PREVIEW_ORIGIN)
     throw new Error('A visual preview cannot have a measurement destination');
