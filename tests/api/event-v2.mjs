@@ -17,6 +17,19 @@ const parse = changes => parseEventV2({ ...base, ...changes });
 const project = changes => projectEventV2(parse(changes));
 const invalid = changes => assert.throws(() => parse(changes));
 
+test('half-hour selections preserve the exact requested window across noon and at both limits', () => {
+  for (const [startTime, endTime, minutes] of [
+    ['07:00', '07:30', 30], ['11:30', '12:30', 60], ['14:00', '16:30', 150], ['23:00', '23:30', 30],
+  ]) {
+    const event = parse({ startTime, endTime });
+    assert.deepEqual([event.startTime, event.endTime], [startTime, endTime]);
+    assert.equal(projectEventV2(event).requestedMinutes, minutes);
+  }
+  invalid({ startTime: '', endTime: '' });
+  invalid({ startTime: '14:30', endTime: '14:00' });
+  assert.equal(project({ timeUnsure: true, startTime: '', endTime: '' }).requestedMinutes, null);
+});
+
 test('step validators and the complete event parser produce the same allowlisted fields', () => {
   assert.deepEqual({
     ...parseEventServices(base), ...parseEventWindow(base),
