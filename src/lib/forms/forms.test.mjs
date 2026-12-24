@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requestAttempt } from "./client.ts";
-import { wrapNative } from "./native-post.ts";
-import { directFields, hireFields, HIRE, LEAD_PAGES, SOCCER, PACKAGES } from "./payload.ts";
+import { wrapNative, SOCCER } from "./native-post.ts";
+import { directFields, hireFields, HIRE, LEAD_PAGES, PACKAGES } from "./payload.ts";
 import { validReceipt } from "./receipt.ts";
 
 const origin = "https://fixture.invalid";
@@ -51,12 +51,20 @@ function req(body, extra = {}) {
   });
 }
 
-for (const source of [...LEAD_PAGES, HIRE]) {
+for (const source of [...LEAD_PAGES, HIRE, SOCCER]) {
   test("Native maps once, preserves validation context and returns inert HTML on " + source, async () => {
     const data = fields(source);
     const form = new FormData();
     for (const [key,value] of data) form.append(key,value);
     const expected = source === HIRE ? hireFields(form) : directFields(form);
+    if (source === SOCCER) {
+      assert.equal(LEAD_PAGES.has(source), false);
+      for (const key of ["lead_source", "campaign", "organization_venue_name", "package_interest",
+        "painting_window", "venue_permission_confirmed", "need_invoice_coi"]) {
+        expected[key] = String(form.get(key) ?? "").trim();
+      }
+      expected.selected_package = expected.package_interest;
+    }
     delete expected.submittedAt;
     let calls = 0;
     const result = await wrapNative(req(data), async request => {

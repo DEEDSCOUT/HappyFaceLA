@@ -73,7 +73,7 @@
   }
   /** @type {Set<HflaAction>} */
   const events = new Set(["hfla_quote_start","quote_form_start","hire_face_painter_form_start",
-    "packages_form_start","phone_click","sms_click","instagram_click","package_click","soccer_book_click",
+    "packages_form_start","phone_click","sms_click","instagram_click","package_click",
     "hfla_gallery_to_wizard","hfla_gallery_view","hfla_gallery_filter","hfla_gallery_inspiration_select",
     "hfla_gallery_image_open","pricing_view","testimonial_form_submit"]);
   /** @type {Set<HflaConversion>} */

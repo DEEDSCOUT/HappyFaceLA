@@ -2,8 +2,8 @@
 import { lookbookItems } from '../../data/lookbook';
 import './intake-v2.css';
 
-interface Props { planner?: boolean; title?: string; packageOptions?: string[] }
-const { planner = false, title = 'Request a custom quote', packageOptions = [] } = Astro.props;
+interface Props { planner?: boolean; title?: string }
+const { planner = false, title = 'Request a custom quote' } = Astro.props;
 const path = Astro.url.pathname;
 const hire = path === '/hire-face-painter-los-angeles/';
 const contact = path === '/contact/';
@@ -17,7 +17,7 @@ const options = [
   ['not-sure','Help me choose','Get a custom plan'],
 ];
 const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
-const hosted = process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-planner-v2' &&
+const hosted = ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity'].includes(process.env.CF_PAGES_BRANCH ?? '') &&
   process.env.HFLA_VISUAL_PREVIEW === '1';
 const preview = hosted || (process.env.HFLA_LOCAL_DEMO === '1' && !process.env.CF_PAGES);
 const key = preview ? '' : process.env.PUBLIC_TURNSTILE_SITE_KEY || '';
@@ -58,12 +58,11 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
             <option value="other">Other celebration</option>
           </select>
         </label>
-        {packageOptions.length>0 && <label>Package interest<select name="selectedPackage">{packageOptions.map(p=><option value={p}>{p}</option>)}</select></label>}
         <fieldset><legend>Choose one or more services</legend>
           <div class="iv-services">
-            {options.map(([value,label,hint],i)=>
+            {options.map(([value,label,hint])=>
               <label class="iv-tile">
-                <input type="checkbox" name="services" value={value} checked={(hire || path.includes('soccer')) && i===0} />
+                <input type="checkbox" name="services" value={value} checked={hire && value==='face-painting'} />
                 <span>{label}{planner && <small>{hint}</small>}</span>
               </label>
             )}

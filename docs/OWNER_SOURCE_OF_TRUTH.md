@@ -88,7 +88,7 @@ The guard fails if any of these appear anywhere in `src/` or `public/`:
 | Homepage SEO title | `LA Face Painting & Kids Party Entertainment \| Happy Faces LA` |
 | Homepage FAQ schema | `faqJsonLd(commonFaqs)` |
 | Homepage primary H2 | `Kids Party Entertainment Services in Los Angeles` |
-| Soccer page | `src/pages/soccer-fan-face-painting-los-angeles.astro` with title `Soccer Fan Face Painting Los Angeles \| Happy Faces LA` |
+| Retired campaign | Both spellings of the former route must return 301 directly to `/services/`. Keep this page out of all builds and sitemaps. |
 | Trailing slash policy | `astro.config.mjs` → `trailingSlash: 'always'` |
 | Sitemap exclusion | `/booking-confirmed` and `/booking-confirmed/` (noindex post-payment page) |
 | Technical SEO baseline | PR #12 (homepage canonical/title/schema markers above) |
@@ -107,7 +107,7 @@ The guard fails if any of these appear anywhere in `src/` or `public/`:
 - `/pricing/`
 - `/services/`
 - `/gallery/`
-- soccer page: `/soccer-fan-face-painting-los-angeles/` (route present and confirmed)
+- `/services/` receives the retired campaign redirect.
 
 ---
 

@@ -4,10 +4,9 @@ type Fields = Pick<FormData, "get" | "getAll" | "has">;
 const text = (data: Fields, key: string) => String(data.get(key) ?? "").trim();
 
 export const HIRE = "/hire-face-painter-los-angeles/";
-export const SOCCER = "/soccer-fan-face-painting-los-angeles/";
 export const PACKAGES = "/packages/";
 export const LEAD_PAGES = new Set([
-  "/contact/", "/pricing/", "/kids-birthday-party-entertainment-los-angeles/", SOCCER, PACKAGES,
+  "/contact/", "/pricing/", "/kids-birthday-party-entertainment-los-angeles/", PACKAGES,
   "/corporate-event-face-painting-los-angeles/", "/school-festival-face-painting-los-angeles/",
   "/plan-my-party/", // The standard form remains usable before the planner initializes.
 ]);
@@ -52,14 +51,6 @@ export function directFields(data: Fields): Record<string, unknown> {
     "children_count_optional", "budget_range", "message",
   ]) payload[key] = text(data, key);
   payload.services_requested = data.getAll("services_requested[]").map(v => String(v).trim()).filter(Boolean);
-  if (source === SOCCER) {
-    for (const key of [
-      "lead_source", "campaign", "organization_venue_name", "package_interest",
-      "painting_window", "venue_permission_confirmed", "need_invoice_coi",
-    ]) payload[key] = text(data, key);
-    // Native submissions do not run the synchronizer for the hidden package field.
-    payload.selected_package = payload.package_interest;
-  }
   return payload;
 }
 

@@ -24,7 +24,7 @@ LEAD, QUOTE, ESTIMATE = "/api/lead", "/api/quote-request", "/api/booking-eligibi
 PAGES = (
     PLAN, HIRE, "/contact/", "/corporate-event-face-painting-los-angeles/",
     "/kids-birthday-party-entertainment-los-angeles/", "/packages/", "/pricing/",
-    "/school-festival-face-painting-los-angeles/", "/soccer-fan-face-painting-los-angeles/",
+    "/school-festival-face-painting-los-angeles/",
 )
 DAY = (date.today() + timedelta(days=45)).isoformat()
 EMAIL = "synthetic" + chr(64) + "example.invalid"
@@ -219,12 +219,12 @@ async def main():
             for mode in ("off", "pending", "ready"):
                 for source in PAGES:
                     await exercise(browser, source, mode)
-                print(f"PASS {mode} on all nine routes", flush=True)
+                print(f"PASS {mode} on all {len(PAGES)} routes", flush=True)
             for mode in ("slow", "resume"):
                 await exercise(browser, PLAN, mode)
         finally:
             await browser.close()
-    print("PASS 29 isolated submissions, no field URLs, zero initial planner CLS, Checkout 503")
+    print(f"PASS {3 * len(PAGES) + 2} isolated submissions, no field URLs, zero initial planner CLS, Checkout 503")
 
 
 if __name__ == "__main__":

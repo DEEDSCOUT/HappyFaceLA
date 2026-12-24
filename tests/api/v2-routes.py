@@ -6,7 +6,7 @@ from playwright.async_api import async_playwright
 base = sys.argv[1].rstrip('/')
 assert re.fullmatch(r'http://127\.0\.0\.1:\d+|https://[a-f0-9]{8}\.happyfacesla\.pages\.dev',base)
 routes = re.findall(r'^(/[a-z0-9/-]*)\n  Content-Security-Policy:', Path(sys.argv[2] if len(sys.argv)>2 else 'dist/_headers').read_text('utf8'),re.M)
-assert len(set(routes)) == len(routes) == 33
+assert len(set(routes)) == len(routes) == 32
 async def capture(browser,mobile):
     context = await browser.new_context(is_mobile=mobile, has_touch=mobile, viewport={'width':390 if mobile else 1360,'height':844 if mobile else 900}, service_workers='block')
     context.set_default_timeout(15000)
@@ -47,8 +47,8 @@ async def capture(browser,mobile):
             await p.close()
             return len(forms),area,cls
     rows=await asyncio.gather(*(visit(path) for path in routes))
-    assert sum(t[0] for t in rows)==11 and sum(t[1] for t in rows)==8
-    print('mobile' if mobile else 'desktop','33/33, CSP/console/runtime 0/0/0, 11 POST, 8 excluded, peak CLS %.6f'%max(t[2] for t in rows),flush=True)
+    assert sum(t[0] for t in rows)==10 and sum(t[1] for t in rows)==8
+    print('mobile' if mobile else 'desktop','32/32, CSP/console/runtime 0/0/0, 10 POST, 8 excluded, peak CLS %.6f'%max(t[2] for t in rows),flush=True)
     await context.close()
 
 async def main():
@@ -56,12 +56,20 @@ async def main():
         api=await pw.request.new_context()
         sitemap=await api.get(base+'/sitemap-0.xml',max_redirects=0)
         urls=re.findall(r'<loc>(.*?)</loc>',await sitemap.text())
-        assert sitemap.status==200 and len(set(urls))==len(urls)==20 and not any('/service-areas/' in url for url in urls)
+        assert sitemap.status==200 and len(set(urls))==len(urls)==19 and not any('/service-areas/' in url for url in urls)
         if base.startswith('https:'):
+            # Pages, unlike the local static server, evaluates _redirects.
+            for suffix in ('', '/'):
+                path = '/soccer-fan-face-painting-los-angeles' + suffix
+                redirect = await api.get(base+path, max_redirects=0)
+                assert redirect.status == 301 and redirect.headers.get('location') in ('/services/', base+'/services/'), path
+            target = await api.get(base+'/services/', max_redirects=0)
+            assert target.status == 200 and 'text/html' in target.headers.get('content-type', '')
+            print('Preview direct 301 on both retired paths, Services 200')
             result=await api.get(base+'/api/create-checkout-session',max_redirects=0)
             assert result.status==503 and (await result.json())['code']=='checkout_unavailable'
             print('Preview Checkout 503')
-        print('20 sitemap URLs')
+        print('19 sitemap URLs')
         await api.dispose()
         browser=await pw.chromium.launch()
         for mobile in [False,True]:

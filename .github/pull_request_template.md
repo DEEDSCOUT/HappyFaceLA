@@ -16,7 +16,7 @@
 - [ ] Business phone / owner facts unchanged unless explicitly owner-approved (cite source below)
 - [ ] Homepage baseline marker preserved (`homepage-visual-baseline-v0.3-owner-gallery-20260616`)
 - [ ] Plan My Party route + `/plan-my-party/` canonical preserved
-- [ ] Soccer page baseline preserved
+- [ ] Retired campaign stays absent and both old URL forms return a direct 301 to /services/
 - [ ] PR #12 SEO baseline preserved unless this PR explicitly fixes a proven regression
 
 ### Owner authorization (only if changing owner facts / images / baselines)

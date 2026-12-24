@@ -20,7 +20,7 @@ function content(node) {
 }
 const label = node => content(node).replace(/\s+/g, ' ').trim();
 const files = readdirSync('dist', {recursive:true}).filter(f => f.endsWith('.html'));
-assert.equal(files.length, 33);
+assert.equal(files.length, 32);
 let choices = 0, schemaPhones = 0, bars = 0, links = 0;
 for (const file of files) {
   const root = parse(readFileSync(join('dist', file), 'utf8'));
@@ -81,6 +81,6 @@ for (const file of files) {
     assert.deepEqual(group.map(label).sort(), ['Check Availability','Text '+phone], path);
   }
 }
-assert.deepEqual([choices,bars,schemaPhones],[mode==='v2'?10:1,31,39]);
-console.log('PASS', mode, '33 routes,',links,'SMS links, 0 call or duplicate actions,',choices,
+assert.deepEqual([choices,bars,schemaPhones],[mode==='v2'?9:1,30,37]);
+console.log('PASS', mode, '32 routes,',links,'SMS links, 0 call or duplicate actions,',choices,
   'Text/Email selectors,',bars,'two-button bars,',schemaPhones,'JSON-LD telephone fields');

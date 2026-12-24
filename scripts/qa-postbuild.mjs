@@ -1,17 +1,28 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { retiredPromotion, hasDirectServiceRedirects } from "./owner-baseline/campaign-retirement.mjs";
 
 const distDir = join(process.cwd(), "dist");
 const requiredFiles = [
     "_redirects",
     "robots.txt",
-    "sitemap-index.xml"
+    "sitemap-index.xml",
+    "sitemap-0.xml"
 ];
 
 const requiredHtmlRoutes = [
     "index.html",
+    "404.html",
+    "booking-confirmed/index.html",
     "services/index.html",
+    "face-painting-cost-los-angeles/index.html",
+    "what-are-glitter-tattoos/index.html",
+    "hire-face-painter-los-angeles/index.html",
+    "packages/index.html",
+    "plan-my-party/index.html",
+    "reviews/index.html",
+    "share-your-experience/index.html",
     "face-painting-los-angeles/index.html",
     "balloon-twisting-los-angeles/index.html",
     "glitter-tattoos-los-angeles/index.html",
@@ -19,7 +30,6 @@ const requiredHtmlRoutes = [
     "kids-birthday-party-entertainment-los-angeles/index.html",
     "corporate-event-face-painting-los-angeles/index.html",
     "school-festival-face-painting-los-angeles/index.html",
-    "soccer-fan-face-painting-los-angeles/index.html",
     "pricing/index.html",
     "gallery/index.html",
     "faq/index.html",
@@ -77,12 +87,24 @@ async function run() {
         }
     }
 
-    const htmlFiles = (await walk(distDir)).filter((file) => file.endsWith(".html"));
+    const files = await walk(distDir);
+    const htmlFiles = files.filter((file) => file.endsWith(".html"));
+    if (htmlFiles.length !== 32) failures.push("Expected exactly 32 HTML routes.");
     const tbdPages = [];
 
-    for (const file of htmlFiles) {
+    for (const file of files) {
+        const path = relative(distDir, file);
+        if (retiredPromotion.test(path)) failures.push("Retired campaign file: " + path);
+        if (path === "_redirects") {
+            if (!hasDirectServiceRedirects(await readFile(file, "utf8"))) {
+                failures.push("Both retired paths must redirect directly to /services/ with 301.");
+            }
+            continue;
+        }
+        if (path !== "_headers" && !/\.(?:html|xml|json|m?js|map|css|txt|svg|webmanifest)$/i.test(path)) continue;
         const content = await readFile(file, "utf8");
-        if (content.includes("TBD_BY_OWNER")) {
+        if (retiredPromotion.test(content)) failures.push("Retired campaign reference: " + path);
+        if (file.endsWith(".html") && content.includes("TBD_BY_OWNER")) {
             tbdPages.push(file.replace(`${distDir}\\`, "dist/"));
         }
     }

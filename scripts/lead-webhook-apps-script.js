@@ -219,7 +219,7 @@ function sendLeadEmail(leadId, submittedAt, lead) {
     "Services:      " + services,
     "Budget:        " + (lead.budget_range || "Not specified"),
     "",
-    "SOCCER / B2B DETAILS",
+    "VENUE / EVENT DETAILS",
     "--------------------",
     "Lead Source:              " + (lead.lead_source || "Not specified"),
     "Campaign:                 " + (lead.campaign || "Not specified"),

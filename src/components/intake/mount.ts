@@ -175,10 +175,6 @@ export function mountIntake(form:HTMLFormElement) {
         window.hflaMeasure?.event(route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_start':route==='PACKAGES'?'packages_form_start':'quote_form_start');
       }
     });
-    document.addEventListener('click',e=>{
-      const name=(e.target as HTMLElement).closest<HTMLElement>('[data-package-choice]')?.dataset.packageChoice;
-      if(name&&field('selectedPackage'))field('selectedPackage').value=name;
-    });
   }
   const changed=(event:Event)=>{
     const el=event.target as HTMLInputElement;
@@ -229,7 +225,7 @@ export function mountIntake(form:HTMLFormElement) {
         intakeVersion:'2',inquiryType:general?'general':'quote',source_page:location.pathname,
         firstName:val('firstName'),lastName:val('lastName'),email:val('email'),phone:val('phone'),
         preferredContactMethod:val('preferredContactMethod'),specialRequests:val('specialRequests'),consent:true,honeypot:'',
-        ...(!general?{...parseEventV2(read()),coverageChoice:choice,gallerySlugs:state?.gallerySlugs||[],selectedPackage:val('selectedPackage')}:{}),
+        ...(!general?{...parseEventV2(read()),coverageChoice:choice,gallerySlugs:state?.gallerySlugs||[]}:{}),
       };
       payload.quoteRequestIdempotencyKey=await attempt.key(payload);
       payload['cf-turnstile-response']=token;
