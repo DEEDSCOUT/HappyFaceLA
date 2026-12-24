@@ -1,16 +1,14 @@
 // Browser imports can cross a Pages switch in either direction. Keep the same
 // static closure on both builds. Never publish the other build's HTML or config.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { legacyBuild, retain, stage } from './retained-bridge.mjs';
+import { lstatSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const flag = process.env.HFLA_INTAKE_V2_ENABLED;
-if (flag !== undefined && !['true', 'false'].includes(flag)) throw Error('Invalid intake mode');
-const preview = process.env.CF_PAGES === '1' && flag === undefined &&
-  ['event-platform/phase2c-planner-v2','event-platform/phase2c-asset-continuity'].includes(process.env.CF_PAGES_BRANCH);
-const active = flag === 'true' || preview ? 'v2' : 'v1';
-const other = active === 'v1' ? 'v2' : 'v1';
+const selected = stage(process.env);
+const active = selected === 2 ? 'v2' : 'v1';
+const visual = selected === 2 && process.env.CF_PAGES === '1' &&
+  process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-retained-assets';
 
 function build(mode, env, dir) {
   // A separate process avoids retaining Vite aliases and SSR modules across modes.
@@ -36,32 +34,39 @@ function build(mode, env, dir) {
 // Astro resolves source images relative to the project on a cold build.
 mkdirSync('.astro', {recursive:true});
 const scratch = mkdtempSync(join(process.cwd(), '.astro', 'hfla-paired-'));
-let sibling;
 try {
-  sibling = build(other, {...process.env, HFLA_INTAKE_V2_ENABLED:String(other === 'v2')}, scratch);
+  const graphs = {}, paired = new Map();
+  const legacy = selected === 0 ? 'dist' : join(scratch,'prior');
+  for (const mode of ['v1','v2']) {
+    const dest = selected !== 0 && active === mode ? 'dist' : join(scratch, mode);
+    const env = {...process.env,HFLA_INTAKE_V2_ENABLED:String(mode === 'v2')};
+    if (visual && mode === 'v2') env.HFLA_VISUAL_PREVIEW = '1';
+    const built = build(mode,env,dest);
+    graphs[mode] = [...built.keys()].sort();
+    for (const [path,bytes] of built) {
+      if (paired.has(path) && !paired.get(path).equals(bytes)) throw Error('Hashed asset collision: '+path);
+      paired.set(path,bytes);
+    }
+  }
+  legacyBuild(legacy);
+  copyFileSync('public/_headers', 'dist/_headers');
+  const retained = retain(legacy,graphs,paired,selected);
+  execFileSync(process.execPath,['scripts/build-manifest.mjs'],{stdio:'inherit'});
+  const {gitCommit:revision} = JSON.parse(readFileSync('dist/build-manifest.json','utf8'));
+  const catalog = JSON.stringify({version:1,revision,mode:active,...retained})+'\n';
+  // Pages bundles this private input in the exact-path Function. Never upload
+  // a static copy that could populate the preservation cache on a fallback.
+  // Pages' hosted bundler predates JSON import attributes. Export the exact
+  // bytes as a JS string literal instead of relying on its JSON loader.
+  writeFileSync('.astro/release-manifest.mjs','export default '+JSON.stringify(catalog)+';\n');
+  if (Object.hasOwn(process.env, 'CF_PAGES')) {
+    if (process.env.CF_PAGES !== '1' || readdirSync('dist').includes('release-manifest.json'))
+      throw Error('Unexpected Pages packaging for release manifest');
+  } else {
+    // The offline verification tools pin each build from its local directory.
+    writeFileSync('dist/release-manifest.json',catalog,{flag:'wx'});
+  }
+  console.log('Verified retained _astro inventory',selected,active,Object.keys(retained.assets).length);
 } finally {
   rmSync(scratch, {recursive:true, force:true});
 }
-const selected = build(active, process.env, 'dist');
-const graphs = {v1:[], v2:[]};
-graphs[other] = [...sibling.keys()].sort();
-graphs[active] = [...selected.keys()].sort();
-for (const [key, bytes] of sibling) {
-  if (selected.has(key)) {
-    if (!selected.get(key).equals(bytes)) throw Error('Hashed asset collision: ' + key);
-  } else {
-    const path = 'dist' + key;
-    mkdirSync(dirname(path), {recursive:true});
-    writeFileSync(path, bytes, {flag:'wx'});
-  }
-}
-const assets = {};
-for (const key of [...new Set([...graphs.v1,...graphs.v2])].sort()) {
-  const bytes = readFileSync('dist' + key);
-  if (!bytes.equals(selected.get(key) ?? sibling.get(key))) throw Error('Asset verification failed: ' + key);
-  assets[key] = createHash('sha256').update(bytes).digest('hex');
-}
-execFileSync(process.execPath, ['scripts/build-manifest.mjs'], {stdio:'inherit'});
-const {gitCommit:revision} = JSON.parse(readFileSync('dist/build-manifest.json','utf8'));
-writeFileSync('dist/asset-manifest.json', JSON.stringify({version:1, revision, mode:active, assets, graphs}) + '\n');
-console.log('Verified paired _astro inventory', active, Object.keys(assets).length);

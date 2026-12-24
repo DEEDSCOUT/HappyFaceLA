@@ -3,6 +3,13 @@ import { constants } from "node:fs";
 import { join, relative } from "node:path";
 import { retiredPromotion, hasDirectServiceRedirects } from "./owner-baseline/campaign-retirement.mjs";
 
+import { createHash } from 'node:crypto';
+import { pins } from './retained-bridge.mjs';
+
+// Only two immutable, unreachable legacy chunks contain the former service ID.
+// Reject any changes to their bytes, or any reference from replacement output.
+const historical = pins.prior.filter(p => !pins.v1.includes(p));
+const retiredIds = new Set(historical.filter(p => /\/(?:QuoteForm\.|receipt\.)/.test(p)));
 const distDir = join(process.cwd(), "dist");
 const requiredFiles = [
     "_redirects",
@@ -103,7 +110,13 @@ async function run() {
         }
         if (path !== "_headers" && !/\.(?:html|xml|json|m?js|map|css|txt|svg|webmanifest)$/i.test(path)) continue;
         const content = await readFile(file, "utf8");
-        if (retiredPromotion.test(content)) failures.push("Retired campaign reference: " + path);
+        const key = '/' + path.replaceAll('\\','/');
+        const retained = historical.includes(key);
+        if (retained && createHash('sha256').update(content).digest('hex') !== pins.union[key])
+            failures.push('Altered historical asset: ' + path);
+        if (!retained && key !== '/release-manifest.json' && historical.some(p => content.includes(p.split('/').pop())))
+            failures.push('Active reference to historical asset: ' + path);
+        if (retiredPromotion.test(content) && !retiredIds.has(key)) failures.push("Retired campaign reference: " + path);
         if (file.endsWith(".html") && content.includes("TBD_BY_OWNER")) {
             tbdPages.push(file.replace(`${distDir}\\`, "dist/"));
         }
