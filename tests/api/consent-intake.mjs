@@ -13,11 +13,11 @@ import { syntheticGrant } from '../wave4-server-fixtures.mjs';
 
 const origin = 'https://happyfacesla.com';
 const file = name => readFileSync(new URL('../../migrations/d1/' + name, import.meta.url), 'utf8');
-const run = async (handler, env, payload) => {
+const run = async (handler, env, payload, extra = {}) => {
   const path = handler === quote ? '/api/quote-request' : handler === lead ? '/api/lead' : '/api/conversion-handoff';
   const request = new Request(origin + path, {
     method: 'POST', body: JSON.stringify(payload),
-    headers: { origin, 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID() },
+    headers: { origin, 'content-type': 'application/json', 'cf-connecting-ip': crypto.randomUUID(), ...extra },
   });
   const res = await handler({ request, env });
   return { status: res.status, ...await res.json() };
@@ -58,6 +58,16 @@ function fixture(t) {
 }
 
 for (const [name, handler] of [['lead', lead], ['quote', quote]]) {
+  test(name + ' Sec-GPC blocks conflicting attribution before persistence without dropping intake',async t=>{
+    const {env,sends,canonical,row}=fixture(t);
+    const res=await run(handler,env,input(),{'sec-gpc':'1'});
+    assert.equal(res.status,200);
+    assert(res.persisted && !res.conversion_eligible && !res.conversion_permit);
+    assert.equal(row(res.lead_id),undefined);
+    assert.equal(sends.length,1);
+    assert.doesNotMatch(JSON.stringify([canonical(res.lead_id),sends]),/FORGED|LATEST|FIRST|GAD-CODE|Winter Party/);
+  });
+
   test(name + ' separates all consent combinations and never falls back to raw marketing', async t => {
     const { env, sends, canonical, row } = fixture(t);
     for (let mask = 0; mask < 16; mask++) {

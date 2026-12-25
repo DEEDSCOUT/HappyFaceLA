@@ -121,6 +121,19 @@ def check_touch(snapshot, granted):
         require(snapshot[key]["params"] == TOUCH if granted else snapshot[key] is None, "attribution")
 
 
+def verify_campaign(commands, touch):
+    # Permit only the reviewed config mapping. Click IDs and campaign labels
+    # remain forbidden everywhere else, including conversion event fields.
+    mapping = dict(utm_source="campaign_source", utm_medium="campaign_medium", utm_campaign="campaign_name",
+                   utm_id="campaign_id", utm_term="campaign_term", utm_content="campaign_content")
+    expected = {field: touch[key] for key, field in mapping.items() if key in touch}
+    cfg = commands[5][2]
+    require({k: v for k, v in cfg.items() if k.startswith("campaign_")} == expected, "campaign-context")
+    remaining = {k: v for k, v in cfg.items() if k not in expected}
+    safe = commands[:5] + [commands[5][:2] + [remaining]] + commands[6:]
+    require(not any(value in json.dumps(safe, default=str) for value in touch.values()), "private-click-or-label")
+
+
 def inspect_queue(page, target, granted, mobile, receipt=None, path=PLANNER):
     commands = page.evaluate("q=>Array.from(window[q]||[], c=>Array.from(c))", target["queue"])
     if not granted:
@@ -134,7 +147,8 @@ def inspect_queue(page, target, granted, mobile, receipt=None, path=PLANNER):
             and config["send_page_view"] is False, "page-location")
     forbidden = r"fixture|synthetic|testcity|private-query|example\.test|private-note|conversion_permit|gclid|gbraid|wbraid|utm_|[?&#]"
     raw = json.dumps(commands, default=str)
-    require(not re.search(forbidden, raw, re.I) and not any(v in raw for v in TOUCH.values()), "queue-privacy")
+    require(not re.search(forbidden, raw, re.I), "queue-privacy")
+    verify_campaign(commands, TOUCH)
     events = []
     for kind, name, params in commands[6:]:
         require(kind == "event" and params["send_to"] == target["measurement"], "event-destination")

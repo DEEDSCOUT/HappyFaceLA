@@ -15,9 +15,10 @@ const suites = [
   'tests/cpf-destination.mjs',
   'tests/wave4-browser.mjs',
   'tests/conversion-handoff.mjs',
+  'tests/private-attribution.mjs',
   'tests/api/preview-reviews.mjs',
 ];
-const minimumTests = 144; // 142 Stage A checks plus SMS consent and contact validation.
+const minimumTests = 172; // Includes permit diagnostics, GPC and the operator-only attribution lookup.
 
 // Node can count an empty test module as a passing file.
 for (const file of suites) {

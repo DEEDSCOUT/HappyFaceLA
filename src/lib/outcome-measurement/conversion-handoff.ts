@@ -14,20 +14,33 @@ const origins = new Set(['https://happyfacesla.com', 'https://www.happyfacesla.c
 const isLead = (id: unknown): id is string => typeof id === 'string' && (/^lead_[0-9a-f]{28}$/.test(id) || permitFormat.test(id));
 const permitFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function binding(request: Request, env: ConversionHandoffEnv) {
+type Block = 'disabled' | 'host' | 'origin_null' | 'origin_missing' | 'origin_other' | 'fetch_site' | 'binding' | 'gpc';
+type Outcome = Block | 'issued' | 'write_failed' | 'no_match' | 'unconfirmed' | 'claim' | 'claim_refused' | 'claim_failed'
+  | 'invalid_receipt' | 'write_exception' | 'response_exception';
+
+// Constant labels only. Never log a request, receipt, header, ID, token or exception.
+// One count per decision. Existing D1 receipts remain authoritative for totals.
+function diagnostic(outcome: Outcome) {
+  try { console.info('hfla_handoff_v1', { outcome, count: 1 }); } catch { /* best effort */ }
+}
+
+function binding(request: Request, env: ConversionHandoffEnv): D1Database | Block {
   const { origin } = new URL(request.url);
   const sender = request.headers.get('origin');
   const site = request.headers.get('sec-fetch-site');
   // Origin checks restrict browsers. The permit and receipt authenticate the handoff.
-  if ((env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0' || env.WEB_LEAD_CONVERSION_HANDOFF_ENABLED !== 'true' || !origins.has(origin)
-    || sender !== origin || (site !== null && site !== 'same-origin')) return;
+  if ((env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0' || env.WEB_LEAD_CONVERSION_HANDOFF_ENABLED !== 'true') return 'disabled';
+  if (!origins.has(origin)) return 'host';
+  if (request.headers.get('sec-gpc') === '1') return 'gpc';
+  if (sender !== origin) return sender === null ? 'origin_missing' : sender === 'null' ? 'origin_null' : 'origin_other';
+  if (site !== null && site !== 'same-origin') return 'fetch_site';
   // C8 installed the handoff view alongside intake on the availability database.
   // Require explicit selection and reject competing routes. Never change the intake binding.
-  if (env.WEB_LEAD_CONVERSION_HANDOFF_DB === undefined) return env.QUOTE_REQUESTS_D1;
+  if (env.WEB_LEAD_CONVERSION_HANDOFF_DB === undefined) return env.QUOTE_REQUESTS_D1 ?? 'binding';
   if (env.WEB_LEAD_CONVERSION_HANDOFF_DB === 'AVAILABILITY_D1' && env.QUOTE_REQUESTS_D1 === undefined) {
-    return env.AVAILABILITY_D1;
+    return env.AVAILABILITY_D1 ?? 'binding';
   }
-  return undefined;
+  return 'binding';
 }
 
 // Only wrap a real intake response. The database trigger independently checks
@@ -35,24 +48,40 @@ function binding(request: Request, env: ConversionHandoffEnv) {
 // never change the intake's status or trigger a second operational submission.
 export async function withConversionPermit(request: Request, env: ConversionHandoffEnv, response: Response) {
   if (response.status !== 200) return response;
+  let failure: Outcome = 'invalid_receipt';
   try {
-    const db = binding(request, env);
-    if (!db) return response;
     const result = await response.clone().json() as Record<string, unknown>;
     const id = result.lead_id;
-    if (!isLead(id) || result.website_lead_id !== id || result.leadId !== id || result.ok !== true || result.persisted !== true
-      || result.received !== true || result.duplicate !== false || result.conversion_eligible !== true) return response;
+    if (result.duplicate !== false || result.conversion_eligible !== true) return response;
+    if (!isLead(id) || result.website_lead_id !== id || result.leadId !== id || result.ok !== true ||
+        result.persisted !== true || result.received !== true) {
+      diagnostic('invalid_receipt');
+      return response;
+    }
+    const db = binding(request, env);
+    if (typeof db === 'string') {
+      diagnostic(db);
+      return response;
+    }
+    failure = 'write_exception';
     const permit = crypto.randomUUID();
     const write = await db.prepare(
       `INSERT INTO web_conversion_handoffs_v1
          (immutable_lead_id, conversion_stage, issued_at, permit_sha256)
        SELECT lead_id, ?, unixepoch(), ? FROM web_conversion_eligible_receipts_v1 WHERE lead_id = ?`,
     ).bind(stage, await sha256Hex(permit), id).run();
-    if (write.success !== true || write.meta?.changes !== 1) return response;
-    return Response.json({ ...result, conversion_permit: permit }, {
+    if (write.success !== true || write.meta?.changes !== 1) {
+      diagnostic(write.success !== true ? 'write_failed' : write.meta?.changes === 0 ? 'no_match' : 'unconfirmed');
+      return response;
+    }
+    failure = 'response_exception';
+    const issued = Response.json({ ...result, conversion_permit: permit }, {
       headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
     });
+    diagnostic('issued');
+    return issued;
   } catch {
+    diagnostic(failure);
     return response;
   }
 }
@@ -88,7 +117,7 @@ async function readClaim(request: Request): Promise<Record<string, unknown> | nu
 export async function receiveConversion(request: Request, env: ConversionHandoffEnv) {
   if (request.method !== 'POST') return declined(405);
   const db = binding(request, env);
-  if (!db) return declined(403);
+  if (typeof db === 'string') return declined(403);
   if (new URL(request.url).search || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
     return declined(400);
   }
@@ -114,12 +143,15 @@ export async function receiveConversion(request: Request, env: ConversionHandoff
          )`,
     ).bind(body.lead_id, stage, await sha256Hex(body.conversion_permit)).run();
     if (write.success !== true || write.meta?.changes !== 1) {
+      diagnostic(write.success === true && write.meta?.changes === 0 ? 'claim_refused' : 'claim_failed');
       return declined(write.success === true && write.meta?.changes === 0 ? 200 : 503);
     }
+    diagnostic('claim');
     return Response.json({ ok: true, accepted: true, lead_id: body.lead_id, conversion_stage: stage }, {
       headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
     });
   } catch {
+    diagnostic('claim_failed');
     return declined(503);
   }
 }

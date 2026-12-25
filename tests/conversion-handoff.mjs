@@ -14,6 +14,7 @@ import { queueOfflineConversionOutboxEvent } from '../src/lib/quote-request/offl
 import { reconcileEffect } from '../src/lib/quote-request/intake.ts';
 import { onRequest as quote } from '../functions/api/quote-request.ts';
 import { onRequest as receiver } from '../functions/api/conversion-handoff.ts';
+import { withConversionPermit } from '../src/lib/outcome-measurement/conversion-handoff.ts';
 
 const migration = '../migrations/d1/0009_web_conversion_handoffs.sql';
 const projection = '../migrations/d1/0008_quote_projection_key.sql';
@@ -53,6 +54,59 @@ function fixture(t, apply = true) {
     receiver({ env, request: new Request(origin + endpoint, init(body)) });
   return { core, enabled, submit, claim, rows: () => core.sql.prepare('SELECT * FROM web_conversion_handoffs_v1').all() };
 }
+
+test('an eligible receipt can fail before the claim, with only a fixed reason logged', async t => {
+  const {enabled,rows}=fixture(t);
+  const log=t.mock.method(console,'info',()=>{});
+  for (const [headers, reason] of [
+    [{origin:'null'},'origin_null'],[{},'origin_missing'],[{origin:'https://other.example.test'},'origin_other'],
+    [{origin,'sec-fetch-site':'cross-site'},'fetch_site'],
+  ]) {
+    const request=new Request(origin+'/api/quote-request',{...init(payload()),headers:{...headers,'content-type':'application/json'}});
+    const res=await quote({request,env:enabled});
+    const reply=await res.json();
+    assert.equal(res.status,200);
+    assert(reply.persisted && reply.conversion_eligible && !reply.conversion_permit);
+    assert.deepEqual(log.mock.calls.at(-1).arguments,['hfla_handoff_v1',{outcome:reason,count:1}]);
+  }
+  assert.equal(rows().length,0);
+});
+
+test('no raw headers, permit, identifier, payload or exception in issuance and claim counters', async t => {
+  const {submit,claim,enabled}=fixture(t);
+  const log=t.mock.method(console,'info',()=>{});
+  const first=await submit();
+  const privacy=await receiver({env:enabled,request:new Request(origin+endpoint,{
+    ...init(proof(first)),headers:{origin,'content-type':'application/json','sec-gpc':'1'}})});
+  assert.equal(privacy.status,403);
+  assert.equal((await (await claim(proof(first))).json()).accepted,true);
+  assert.equal((await (await claim(proof(first))).json()).accepted,false);
+  assert.deepEqual(log.mock.calls.map(c=>c.arguments),['issued','claim','claim_refused'].map(outcome=>
+    ['hfla_handoff_v1',{outcome,count:1}]));
+});
+
+test('optional permit failures never retry or leak exception data and leave the receipt intact',async t=>{
+  const log=t.mock.method(console,'info',()=>{});
+  const id=crypto.randomUUID();
+  const request=new Request(origin+'/api/lead',init({}));
+  for(const [outcome,result] of [
+    ['write_failed',{success:false}],['no_match',{success:true,meta:{changes:0}}],
+    ['unconfirmed',{success:true}],['write_exception',null]
+  ]){
+    let writes=0;
+    const db={prepare:()=>({bind:()=>({run:async()=>{
+      writes++;
+      if(!result)throw Error('test-exception-'+id);
+      return result;
+    }})})};
+    const res=Response.json({lead_id:id,leadId:id,website_lead_id:id,ok:true,persisted:true,
+      received:true,duplicate:false,conversion_eligible:true});
+    assert.equal(await withConversionPermit(request,{
+      QUOTE_REQUESTS_D1:db,WEB_LEAD_CONVERSION_HANDOFF_ENABLED:'true'},res),res);
+    assert.equal(writes,1);
+    assert.deepEqual(log.mock.calls.at(-1).arguments,['hfla_handoff_v1',{outcome,count:1}]);
+  }
+});
 
 test('explicit C8 intake binding requires a unique route and an enabled flag', async t => {
   const { core, rows, submit, claim } = fixture(t);
