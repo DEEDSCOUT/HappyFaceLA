@@ -16,9 +16,9 @@ const id='lead_'+'a'.repeat(28);
 const receipt={ok:true,persisted:true,received:true,duplicate:false,conversion_eligible:true,
   lead_id:id,leadId:id,website_lead_id:id,conversion_permit:crypto.randomUUID()};
 
-function browser(build=live){
-  const scripts=[], captured=[], posts=[], rows=new Map(), handlers={};
-  const location=new URL('/plan-my-party/',build===live ? origin : 'https://abcdfabc.hfla-staging-preview.pages.dev');
+function browser(build=live, path='/plan-my-party/', rows=new Map()){
+  const scripts=[], captured=[], posts=[], handlers={};
+  const location=new URL(path,build===live ? origin : 'https://abcdfabc.hfla-staging-preview.pages.dev');
   const dataset={...build,cpfMode:build.mode,pagePath:location.pathname};
   const navigator={globalPrivacyControl:false};
   let now=Date.now();
@@ -59,6 +59,78 @@ test('SMS actions respect consent and withdrawal and do not forward the href',()
 });
 
 const commands=queue=>Array.from(queue,row=>row[0]==='js'?'js':row[0]+' '+row[1]);
+const labels=b=>Object.fromEntries(Object.entries(b.queue()[5][2]).filter(([k])=>k.startsWith('campaign_')));
+const diagnostics=b=>({...b.window.hflaMeasure.diagnostics()});
+const empty={acceptance:0,eligibility:0,permit:0,claim:0,dispatch:0};
+
+for(const click of ['gclid','gbraid','wbraid']){
+  test(click+' stays private while the tagged visit survives untagged internal navigation',async()=>{
+    const b=browser(live,'/?utm_source=testsearch&utm_medium=cpc&utm_campaign=party&utm_id=ad1'+
+      '&utm_term=party+painting&utm_content=hero_a&gad_extra=test&'+click+'=TEST-OPAQUE');
+    b.accept(); b.load();
+    const expected={campaign_source:'testsearch',campaign_medium:'cpc',campaign_name:'party',
+      campaign_id:'ad1',campaign_term:'party painting',campaign_content:'hero_a'};
+    assert.deepEqual(labels(b),expected);
+    for(const path of ['/pricing/','/contact/','/packages/','/hire-face-painter-los-angeles/','/plan-my-party/']){
+      const p=browser(live,path,b.rows);
+      p.load();
+      assert.deepEqual(labels(p),expected);
+      assert.equal(p.queue()[5][2].page_location,origin+path);
+      assert.doesNotMatch(JSON.stringify(p.queue()),/TEST-OPAQUE|gad_extra|utm_|[?&#]/);
+    }
+    const changed=browser(live,'/plan-my-party/?gbraid=TEST-LATER',b.rows);
+    changed.load();
+    assert.deepEqual(labels(changed),{});
+    assert.equal(changed.window.hflaMeasure.snapshot().first.params.utm_campaign,'party');
+    assert.equal(changed.window.hflaMeasure.snapshot().latest.params.utm_source,undefined);
+  });
+}
+
+test('reject personal, ambiguous, duplicate and click-shaped campaign labels',()=>{
+  const b=browser(live,'/?utm_source=bad%40example.test&utm_medium=a&utm_medium=b&utm_campaign=ad_TEST-OPAQUE_extra'+
+    '&gclid=TEST-OPAQUE&utm_date=bad&utm_content=Private_Person&utm_id=123_456_7890&utm_term=192.168.0.1');
+  b.accept();b.load();
+  assert.deepEqual(labels(b),{});
+});
+
+test('queue diagnostics count a receipt once through delayed loader retries and clear on withdrawal',async()=>{
+  const b=browser();
+  b.accept();
+  const one=b.finish(), two=b.finish();
+  assert.deepEqual(diagnostics(b),{...empty,acceptance:1,eligibility:1,permit:1});
+  b.load();
+  assert.deepEqual(await Promise.all([one,two]),[true,false]);
+  assert(!await b.finish());
+  assert.deepEqual(diagnostics(b),{acceptance:1,eligibility:1,permit:1,claim:1,dispatch:1});
+  assert(!JSON.stringify(b.queue()).includes('eligibility'));
+  b.reject();
+  assert.deepEqual(diagnostics(b),empty);
+});
+
+test('diagnostics separate accepted, eligible and no permit without making a claim',async()=>{
+  for(const eligible of [true,false]){
+    const b=browser();
+    b.accept();b.load();
+    const finish=r=>b.window.hflaMeasure.finish('PLAN_MY_PARTY',r,'hfla_quote_submit');
+    assert(!await finish({...receipt,duplicate:true}));
+    assert.deepEqual(diagnostics(b),empty);
+    assert(!await finish({...receipt,conversion_eligible:eligible,conversion_permit:null}));
+    assert.deepEqual(diagnostics(b),{...empty,acceptance:1,eligibility:Number(eligible)});
+    assert.equal(b.posts.length,0);
+  }
+});
+
+test('unacknowledged claims do not dispatch and GPC revokes local measurements',async()=>{
+  const b=browser();
+  b.accept();b.load();
+  b.window.fetch=async()=>Response.json({ok:true,accepted:false});
+  assert(!await b.finish());
+  assert.deepEqual(diagnostics(b),{...empty,acceptance:1,eligibility:1,permit:1});
+  b.navigator.globalPrivacyControl=true;
+  assert.deepEqual(diagnostics(b),empty);
+  assert(!await b.finish());
+  assert.deepEqual(diagnostics(b),empty);
+});
 const safe=['consent default','set ads_data_redaction','set url_passthrough'];
 const started=[...safe,'consent update','js','config '+live.measurement,'event page_view'];
 const noGrant=queue=>assert.doesNotMatch(JSON.stringify(queue),/granted|config|event|page_view/);

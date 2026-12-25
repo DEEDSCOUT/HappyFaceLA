@@ -100,7 +100,7 @@ export function createLeadAttributionRequestParser(
 ) {
     return function parseLeadAttributionRequest(input: Record<string, unknown>, request: Request): ParsedLeadAttributionRequest {
         const sourcePage = formSource(input, request);
-        const wave4 = sanitizeSubmissionAttribution(sourcePage ? input.wave4 : null);
+        const wave4 = sanitizeSubmissionAttribution(sourcePage && request.headers.get('sec-gpc') !== '1' ? input.wave4 : null);
         const parsed: ParsedLeadAttributionRequest = {
             ...attributionFields(wave4),
             landingPage: wave4.consent.analytics_storage === 'granted' ? formPath(input.landing_page) : null,

@@ -696,7 +696,7 @@ export async function handleQuoteRequest(
   raw = filtered.fields;
   const verified = formSource(raw, request);
   const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
-  if (!verified) raw.wave4 = null;
+  if (!verified || request.headers.get('sec-gpc') === '1') raw.wave4 = null;
   const leadId = makeLeadId();
   const createdAt = new Date().toISOString();
   const v2 = await intakeV2(request, env, raw, {

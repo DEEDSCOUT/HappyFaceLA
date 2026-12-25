@@ -48,6 +48,7 @@ interface Window {
     event: (name: string) => boolean;
     finish: (route: string, result: unknown, name: string) => Promise<boolean>;
     snapshot: () => HflaAttribution;
+    diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number>>;
     landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };
     planner: (name: HflaDiagnostic, detail: HflaStep) => boolean;
   }>;

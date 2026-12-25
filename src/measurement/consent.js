@@ -58,7 +58,7 @@
     : ["https://happyfacesla.com","https://www.happyfacesla.com"].includes(initial.origin);
   const allowedPage=()=>trusted && !sensitive && w.location.origin===initial.origin && !restricted(w.location.pathname);
   // A delayed load must pass the same route check as a synchronous signal.
-  const adapter = mode==="capture" || mode==="production" ? createGoogleAdapter(allowedPage,stop) : undefined;
+  const adapter = mode==="capture" || mode==="production" ? createGoogleAdapter(allowedPage,stop,campaign) : undefined;
   // Remove identifiers from links/referrers before allowing a remote library.
   // Keep functional planner parameters, including service selection.
   const sanitized = new URL(initial);
@@ -120,6 +120,23 @@
     return {first:first||latest,latest,firstPath:publicPath(first?raw.firstPath:raw.latestPath),
       latestPath:publicPath(raw.latestPath)};
   };
+  // Resolve once at tag initialization, after the durable choice and landing
+  // capture. Never fill missing labels from a different click or an older visit.
+  function campaign(){
+    if(!analytics() || !ads() || gpc() || !allowedPage())return {};
+    const {first,latest}=readTouches();
+    const ids=[first,latest].flatMap(t=>Object.entries(t?.params??{}))
+      .filter(([k])=>click.test(k)||gad.test(k));
+    // Only short campaign labels reach the destination. Exclude private numbers,
+    // embedded identifiers, URLs and free-form creative text.
+    const creative=/^(?:ad|ads|adgroup|banner|brand|button|campaign|carousel|content|control|copy|creative|cta|desktop|display|footer|group|headline|hero|image|landing|link|logo|mobile|organic|paid|photo|promo|quote|search|social|test|text|top|variant|video|balloon|birthday|face|glitter|hfla|kids|la|painter|painting|party|[a-z]?)\d*$/i;
+    return Object.fromEntries(Object.entries(latest?.params??{}).filter(([key,value])=>
+      utm.test(key) && /^[a-z0-9][a-z0-9._ -]{0,99}$/i.test(value) &&
+      !ids.some(([k,id])=>click.test(k) || id.length>=8
+        ? value.toLowerCase().includes(id.toLowerCase()) : value.toLowerCase()===id.toLowerCase()) &&
+      !/(?:\d[ ._-]*){10,}|\d{3}-\d{2}-\d{4}|(?:\d{1,3}\.){3}\d{1,3}/.test(value) &&
+      (key!=='utm_content'||value.split(/[ ._-]+/).every(part=>creative.test(part)))));
+  }
   /** @param {TouchPair} pair */
   const persist = pair => {
     memory=pair;
@@ -170,6 +187,15 @@
   /** @type {number | undefined} */
   let expiryTimer;
   const emitted=new Set();
+  // In-page observations only. A dispatch is a queue acknowledgement, never
+  // proof of delivery. Do not persist, log or transmit these counters.
+  const observed=new Set();
+  const emptyCounts=()=>({acceptance:0,eligibility:0,permit:0,claim:0,dispatch:0});
+  let counts=emptyCounts();
+  function diagnostics(){
+    checkChoice();
+    return Object.freeze(analytics()&&ads()&&allowedPage()&&!gpc()?{...counts}:emptyCounts());
+  }
   /** @type {Set<AbortController>} */
   const inFlight=new Set();
 
@@ -239,6 +265,8 @@
       stop();
       erase();
       emitted.clear();
+      observed.clear();
+      counts=emptyCounts();
     }
     if(choice)capture();
     else captured=true;
@@ -305,11 +333,19 @@
   async function conversion(name,res){
     checkChoice();
     const id=res.lead_id, permit=res.conversion_permit;
-    if(!isConversion(name)||!analytics()||!ads()||!transport||!selected||closed||busy||!allowedPage()||
+    if(!isConversion(name)||!analytics()||!ads()||!selected||!allowedPage()||gpc()||
         res.ok!==true||res.persisted!==true||res.received!==true||
-        res.duplicate!==false||res.conversion_eligible!==true||
-        typeof permit!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permit)||
+        res.duplicate!==false||
         !leadId(id)||res.leadId!==id||res.website_lead_id!==id)return false;
+    const eligible=res.conversion_eligible===true;
+    const issued=eligible&&typeof permit==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permit);
+    if(!observed.has(id)){
+      observed.add(id);
+      counts.acceptance++;
+      if(eligible)counts.eligibility++;
+      if(issued)counts.permit++;
+    }
+    if(!issued||!transport||closed||busy)return false;
     const list=read("hfla_emitted_v4");
     const recent=Array.isArray(list)?list.map(fields).filter(r=>usable(r.at,ttl)&&leadId(r.id)):[];
     if(emitted.has(id)||recent.some(r=>r.id===id))return false;
@@ -340,7 +376,10 @@
       if(ack.ok!==true||ack.accepted!==true||ack.lead_id!==id||ack.conversion_stage!=="web-lead-received")return false;
       checkChoice();
       if(attempt.signal.aborted||active!==transport||choice!==selected)return false;
-      return emit({name,lead_id:id,event_id:id,transaction_id:id,click_evidence:clickEvidence()});
+      counts.claim++;
+      const dispatched=emit({name,lead_id:id,event_id:id,transaction_id:id,click_evidence:clickEvidence()});
+      if(dispatched)counts.dispatch++;
+      return dispatched;
     } finally {
       w.clearTimeout(timeout);
       inFlight.delete(attempt);
@@ -406,7 +445,7 @@
       ...(name==='hfla_planner_error' ? {step,error_reason} : {}),
       click_evidence:clickEvidence()});
   }
-  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner});
+  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner,diagnostics});
   const saved=savedChoice();
   if(saved)applyChoice(saved);else {erase();remove(pref);}
   d.addEventListener("DOMContentLoaded",()=>{

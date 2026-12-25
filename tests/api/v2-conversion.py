@@ -22,7 +22,7 @@ from urllib.parse import urlencode, urlsplit
 from playwright.sync_api import sync_playwright
 
 from planner_parent import (CLAIM, DENIED, EVENT, FINISH, GRANTED, LOCATION, MIME, ORIGIN, PLANNER, QUOTE, ROOT,
-                            approved_file, destination, documents, require, wait_javascript)
+                            approved_file, destination, documents, require, verify_campaign, wait_javascript)
 from stage_a_preview import ORIGIN_POLICY
 
 CHALLENGE = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
@@ -100,8 +100,8 @@ def inspect_queue(page, target, touch, granted, receipt=None):
             and config["send_page_view"] is False, "page-location")
     raw = json.dumps(commands, default=str)
     require(not re.search(r"fixture|synthetic|testcity|private-query|example\.test|conversion_permit|"
-                          r"gclid|[gw]braid|utm_|[?&#]", raw, re.I)
-            and not any(value in raw for value in touch.values()), "queue-privacy")
+                          r"gclid|[gw]braid|utm_|[?&#]", raw, re.I), "queue-privacy")
+    verify_campaign(commands, touch)
     conversions = []
     for kind, name, params in commands[6:]:
         require(kind == "event" and params["send_to"] == target["measurement"], "event-destination")
@@ -284,6 +284,8 @@ def exercise(ctx, send, target, document, mobile, marker):
         require(states[-1]["replayRejected"] == granted, "server-replay")
         counts = states[-1]["counts"]
         require(counts["issued"] == counts["accepted"] == int(granted), "handoff-count")
+        require(page.evaluate("hflaMeasure.diagnostics()") == dict.fromkeys(
+            ["acceptance", "eligibility", "permit", "claim", "dispatch"], int(granted)), "handoff-diagnostics")
         require(len(loaders) == int(granted) and len(widgets) == 1, "script-count")
         require(page.url == LOCATION and not page.evaluate("!!window.__policyError"), "location-or-csp")
     finally:

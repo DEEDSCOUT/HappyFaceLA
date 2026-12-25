@@ -1,5 +1,5 @@
 // First-party adapter. Registration is inert. Only the final command sink differs in preview.
-const createGoogleAdapter = (allowedPage, onStop) => {
+const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   'use strict';
   // Snapshot the build-verified attributes once. The DOM dataset itself is mutable.
   const {measurement:id, cpfMode, script, queue:queueName} = document.currentScript?.dataset || {};
@@ -99,9 +99,22 @@ const createGoogleAdapter = (allowedPage, onStop) => {
     }
   }
   const command = (...args) => valid() && sink(...args) === true;
+  // Fixed destination fields only. No click identifiers, passthrough URLs,
+  // response fields or arbitrary query keys in the provider command stream.
+  function config(){
+    const fields = {...safety};
+    const labels = campaign?.() ?? {};
+    for (const [key,field] of Object.entries({
+      utm_source:'campaign_source', utm_medium:'campaign_medium', utm_campaign:'campaign_name',
+      utm_term:'campaign_term', utm_content:'campaign_content', utm_id:'campaign_id'
+    })) {
+      if (Object.hasOwn(labels,key)) fields[field] = labels[key];
+    }
+    return Object.freeze(fields);
+  }
   function start(){
     if (!command('consent','update',granted) || !command('js',new Date()) ||
-        !command('config',id,safety)) return false;
+        !command('config',id,config())) return false;
     for (const args of pending) if (!command(...args)) return false;
     pending.length = 0;
     ready = valid();
