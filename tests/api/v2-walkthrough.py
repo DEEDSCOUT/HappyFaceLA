@@ -14,7 +14,7 @@ def check_receipt(form):
  assert form.locator('[data-success]').evaluate("""el=>{
   const r=el.getBoundingClientRect();
   return document.activeElement===el && r.top>=0 && r.bottom<=innerHeight &&
-   [r.top+12,r.top+r.height/2,r.bottom-12].every(y=>
+   [r.top + 12, r.top + r.height / 2, r.bottom - 12].every(y=>
      el.contains(document.elementFromPoint(r.left+r.width/2,y)));
  }""")
 
