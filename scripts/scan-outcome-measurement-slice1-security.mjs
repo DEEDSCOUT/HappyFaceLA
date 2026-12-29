@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,48 +21,124 @@ function sha256(value) {
 }
 
 function git(root, args) {
-  return execFileSync('git', args, {
+  const output = execFileSync('git', ['--literal-pathspecs',...args], {
     cwd: root,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-  }).trim();
+  });
+  return args.includes('-z') ? output : output.trimEnd();
 }
 
 function candidateFiles(root) {
-  const changed = git(root, ['diff', '--name-only', SLICE1_BASELINE, '--'])
-    .split(/\r?\n/)
-    .filter(Boolean);
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard'])
-    .split(/\r?\n/)
-    .filter(Boolean);
-  return [...new Set([...changed, ...untracked])].sort();
+  // NUL-separated names avoid quoted Unicode and split filename errors.
+  const names = (args) => git(root, [...args, '-z', '--']).split('\0').filter(Boolean);
+  const diff = ['diff', '--no-renames', '--name-only', SLICE1_BASELINE];
+  const deleted = new Set(names([...diff, '--diff-filter=D']));
+  const changed = names(diff);
+  const untracked = names(['ls-files', '--others', '--exclude-standard']);
+  return { files: [...new Set([...changed,...untracked])].sort(), deleted };
 }
 
-function addedLinesFor(root, file) {
-  const tracked = git(root, ['ls-files', '--', file]);
-  if (!tracked) {
-    return readFileSync(resolve(root, file), 'utf8').split(/\r?\n/);
-  }
-  return git(root, ['diff', '--no-ext-diff', '--unified=0', SLICE1_BASELINE, '--', file])
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
-    .map((line) => line.slice(1));
+function addedLinesFor(root, file, deleted) {
+  // A confirmed deletion contributes no added lines. If a file exists at the
+  // same path (e.g. staged deletion + untracked replacement), still scan it.
+  if (deleted.has(file) && !existsSync(resolve(root,file))) return [];
+  const tracked = git(root, ['ls-files', '-z', '--', file]);
+  if (!tracked) return readFileSync(resolve(root, file), 'utf8').split(/\r?\n/);
+  const diff = git(root, ['diff','--no-renames','--no-ext-diff','--unified=0',SLICE1_BASELINE,'--',file]);
+  const lines = diff.split(/\r?\n/);
+  const start = lines.findIndex(line => line.startsWith('@@ '));
+  if (start === -1) return [];
+  return lines.slice(start).filter(line=>line.startsWith('+')).map(line=>line.slice(1));
 }
 
 function canonicalJson(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+// Reviewed local exceptions. Stamp binds path, complete file bytes and the
+// ordered pairs of rule and matching added line. Neither path nor rule alone
+// admits anything. Raw findings remain in the report without values.
+const reviewed = new Map(Object.entries({
+  "scripts/intake-assets.json": [
+    "asset checksum",
+    1,
+    "SyoZKxjDsPX/yzKhqcEXt1sIULkJfZbnxv8JB0kIr78="
+  ],
+  "scripts/retained-assets.json": [
+    "asset checksum",
+    12,
+    "zW0nMdg2AP/UCKcTaPmZjSxOEF8r2Ap8hZ0tyPqAhN4="
+  ],
+  "src/lib/quote-request/delivery.ts": [
+    "public SMS contact",
+    1,
+    "EyB8f4s+BXaFeY7yviE7kZQ3D1pd8P49Fm6Zq3ILnLU="
+  ],
+  "src/measurement/consent.js": [
+    "approved campaign ID",
+    1,
+    "x2LvdCrHxYOERlp8aE0kVXwsSpX1fa25lXjj8RJVCms="
+  ],
+  "tests/api/intake-v2.mjs": [
+    "literal redaction fixture",
+    1,
+    "IvI+Gv+UWeHOfqFqvoKpYWL5IQYxoGueCrKW1TucOgc="
+  ],
+  "tests/api/text-actions.mjs": [
+    "public SMS contact",
+    2,
+    "65tTkkEZxm3GfxqqL9Q7MsA5Dmac+3s1thrNoVpXqjw="
+  ],
+  "tests/api/turnstile-boundary.mjs": [
+    "CSP expectation test",
+    2,
+    "HnQ668Vgt1ipLuSPYAjmjS4JGeuRTT1UANXG2SdGwcI="
+  ],
+  "tests/api/v2-conversion.py": [
+    "public SMS contact",
+    1,
+    "DDcjcnRqLmk1rCQ5zMRlToWx0LLO/lgBXKm3vxAO1/o="
+  ],
+  "tests/api/v2-mobile-layout.py": [
+    "public SMS contact",
+    4,
+    "np1GTm4W0hQQdWaESbMvXadDCt+plCQrPMzxEl4R3Rw="
+  ],
+  "tests/c9-transport/consent.mjs": [
+    "approved campaign ID",
+    2,
+    "hOvxW3r57RB5NJzXaj/R24pCXyRKqK3jA9dFs1Tq878="
+  ],
+  "tests/private-attribution.mjs": [
+    "literal redaction fixture",
+    1,
+    "vahiOZJLV3Y/t2k5mLYe2RZ1qe67+F4NWWSpNEMc7qQ="
+  ]
+}));
+const reviewable = new Set(['non_fixture_phone_literal','non_synthetic_click_id_literal','unauthorized_analytics_addition']);
+
+function reviewedReason(root, file, lines, hits) {
+  if (!reviewed.has(file) || !hits.every(hit=>reviewable.has(hit.rule))) return null;
+  const [reason,count,stamp] = reviewed.get(file);
+  if (count!==hits.length) return null;
+  const bytes = sha256(readFileSync(resolve(root,file)));
+  const matches = hits.map(hit=>[hit.rule,lines[hit.line-1]]);
+  const current = createHash('sha256').update(JSON.stringify([file,bytes,matches])).digest('base64');
+  return current===stamp ? reason : null;
+}
+
 export function scanOutcomeMeasurementSecurity({
   root = ROOT,
   additionalSources = {},
 } = {}) {
-  const files = candidateFiles(root);
-  const findings = [];
+  const {files,deleted} = candidateFiles(root);
+  const raw = [];
+  const reviewedMatches = new Map();
   const scannedInputs = [];
 
   function finding(rule, file, lineNumber) {
-    findings.push({ rule, file, line: lineNumber });
+    raw.push({ rule, file, line: lineNumber });
   }
 
   function scanLines(file, lines) {
@@ -95,7 +171,16 @@ export function scanOutcomeMeasurementSecurity({
     });
   }
 
-  for (const file of files) scanLines(file, addedLinesFor(root, file));
+  for (const file of files) {
+    const lines = addedLinesFor(root,file,deleted);
+    const start = raw.length;
+    scanLines(file, lines);
+    if (start===raw.length) continue;
+    const hits = raw.slice(start);
+    const reason = reviewedReason(root,file,lines,hits);
+    if (reason) for (const hit of hits) reviewedMatches.set(hit,reason);
+  }
+  // Supplemental data, even if it uses a reviewed filename, is never trusted.
   for (const [file, content] of Object.entries(additionalSources)) {
     scanLines(file, String(content).split(/\r?\n/));
   }
@@ -122,6 +207,7 @@ export function scanOutcomeMeasurementSecurity({
     }
   }
 
+  const findings = raw.filter(hit=>!reviewedMatches.has(hit));
   const head = git(root, ['rev-parse', 'HEAD']);
   const tree = git(root, ['show', '-s', '--format=%T', 'HEAD']);
   const worktreeClean = !git(root, ['status', '--porcelain=v1']);
@@ -138,6 +224,9 @@ export function scanOutcomeMeasurementSecurity({
     scan_input_sha256: sha256(canonicalJson(sortedInputs)),
     files_scanned: files.length,
     self_scanned: files.includes('scripts/scan-outcome-measurement-slice1-security.mjs'),
+    deleted_inputs: [...deleted].sort(),
+    raw_findings: raw,
+    reviewed_findings: Array.from(reviewedMatches, ([hit, reason])=>({...hit, reason})),
     prohibited_findings: findings.length,
     findings,
     controls: {

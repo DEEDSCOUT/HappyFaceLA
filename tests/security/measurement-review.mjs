@@ -1,0 +1,51 @@
+// No external services or modifications to the checkout under review.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, appendFileSync, writeFileSync, rmSync, mkdirSync, realpathSync} from 'node:fs';
+import {resolve, dirname, basename} from 'node:path';
+import {scanOutcomeMeasurementSecurity} from '../../scripts/scan-outcome-measurement-slice1-security.mjs';
+
+const original = resolve(import.meta.dirname,'../..');
+const contact = 'tests/api/text-actions.mjs';
+const retired = 'src/pages/soccer-fan-face-painting-los-angeles.astro';
+const secret = ['sk','live','SYNTHETICCHECKONLY'].join('_');
+
+test('classified lines remain visible and extra sources cannot borrow trust',()=>{
+  const result=scanOutcomeMeasurementSecurity({additionalSources:{[contact]:readFileSync(resolve(original,contact),'utf8')}});
+  assert.equal(result.ok,false);
+  assert.ok(result.deleted_inputs.includes(retired));
+  assert.ok(result.reviewed_findings.some(hit=>hit.file===contact));
+  assert.ok(result.findings.some(hit=>hit.file===contact && hit.rule==='non_fixture_phone_literal'));
+  assert.equal(result.raw_findings.length,result.prohibited_findings+result.reviewed_findings.length);
+  assert.ok(result.reviewed_findings.every(hit=>hit.reason && hit.file && hit.line>0));
+});
+
+test('edited contents, reused paths, renamed copies and appended secrets fail closed',t=>{
+  const workspace=resolve(original,'.astro');
+  mkdirSync(workspace,{recursive:true});
+  assert.equal(realpathSync(workspace),workspace);
+  const root=mkdtempSync(resolve(workspace,'check-scan-'));
+  t.after(()=>{
+    assert.equal(dirname(realpathSync(root)),workspace);
+    assert.match(basename(root),/^check-scan-[a-z0-9]+$/i);
+    rmSync(root,{recursive:true,force:true});
+  });
+  execFileSync('git',['clone','--quiet','--local','--shared','--config','core.autocrlf=false',original,root]);
+  const copy='duplicate-public-fixture.txt';
+  const data=readFileSync(resolve(root,contact),'utf8');
+  writeFileSync(resolve(root,copy),data);
+  appendFileSync(resolve(root,contact),'\n// One extra line, previously reviewed values unchanged.\n');
+  writeFileSync(resolve(root,retired),secret);
+  const newSource='src/measurement/consent.js';
+  appendFileSync(resolve(root,newSource),'\n++'+secret+'\n');
+  const report=scanOutcomeMeasurementSecurity({root});
+  assert.equal(report.ok,false);
+  for(const file of [contact,copy]) {
+    assert.ok(report.findings.some(h=>h.file===file && h.rule==='non_fixture_phone_literal'));
+    assert.ok(!report.reviewed_findings.some(h=>h.file===file));
+  }
+  for (const file of [newSource,retired])
+    assert.ok(report.findings.some(h=>h.file===file && h.rule==='stripe_live_secret'));
+  assert.ok(!JSON.stringify(report).includes(secret));
+});
