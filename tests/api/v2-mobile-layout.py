@@ -50,16 +50,26 @@ async def inspect(page,path):
         else: await control.fill(v)
     if planner: await f.locator('[data-next]').click()
     await f.locator('[name=children]').fill('40')
-    await f.locator('[name=allServices][value=yes]').check()
-    labels=f.locator('[data-mix] label')
-    assert await labels.count()==5 and await f.locator('[data-mix] select').count()==0
-    for item in await labels.all():
-        assert await item.evaluate(bounds) and (await item.bounding_box())['height']>=44,(path,'radio')
-    for item in await f.locator('[data-mix] legend').all():
-        assert await item.evaluate(bounds),(path,'question')
-    await f.locator('[name=staffingModel][value=dedicated_stations]').check()
+    if planner:
+        assert await f.locator('[data-mix],[data-staffing]').count()==0
+        assert await f.locator('[name=allServices][type=hidden][value=yes]').count()==1
+        assert await f.locator('[name=staffingModel][type=hidden][value=multi_skill]').count()==1
+    else:
+        await f.locator('[name=allServices][value=yes]').check()
+        labels=f.locator('[data-mix] label')
+        assert await labels.count()==5 and await f.locator('[data-mix] select').count()==0
+        for item in await labels.all():
+            assert await item.evaluate(bounds) and (await item.bounding_box())['height']>=44,(path,'radio')
+        for item in await f.locator('[data-mix] legend').all():
+            assert await item.evaluate(bounds),(path,'question')
+        await f.locator('[name=staffingModel][value=dedicated_stations]').check()
     if planner: await f.locator('[data-next]').click()
-    assert '4 artists' in await f.locator('[data-options]').inner_text()
+    assert ('3 artists' if planner else '4 artists') in await f.locator('[data-options]').inner_text()
+    if planner:
+        cards=f.locator('[data-options] label')
+        assert await cards.count()==3
+        for item in await cards.all():
+            assert await item.evaluate(bounds) and (await item.bounding_box())['height']>=44,(path,'coverage')
     await f.locator('[name=coverageChoice][value=recommended]').check()
     if planner:await f.locator('[data-next]').click()
     gap=await f.evaluate("""el=>{

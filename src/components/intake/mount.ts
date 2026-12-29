@@ -2,7 +2,7 @@ import { correction, eventControl, type Control } from './correction.ts';
 import { validIntakeEmail, validIntakePhone } from '../../lib/forms/contact-syntax.ts';
 import { draft } from './draft.ts';
 import { attachEventDate, normalizeEventDate } from './event-date.ts';
-import { coverage, durationText, summary } from './view.ts';
+import { availableCoverage, coverage, durationText, summary } from './view.ts';
 import {
   parseEventV2, validateSelection, fullServiceCount, parseEventServices, parseEventLocation,
   parseEventAttendance, parseEventWindow, type EventV2,
@@ -19,6 +19,7 @@ export function mountIntake(form:HTMLFormElement) {
   const q=<T extends HTMLElement=HTMLElement>(selector:string)=>form.querySelector<T>(selector)!;
   const field=(name:string)=>q<HTMLInputElement>('[name="'+name+'"]');
   const planner=form.hasAttribute('data-planner');
+  const autoCoverage=form.hasAttribute('data-auto-coverage');
   const route=form.dataset.route as OutcomeMeasurementBrowserRouteId;
   const demo=form.hasAttribute('data-demo');
   const state=planner?draft(form):null;
@@ -39,7 +40,8 @@ export function mountIntake(form:HTMLFormElement) {
   const isQuestion=()=>val('inquiryType')==='general';
   function read():EventV2 {
     const services=Array.from(form.querySelectorAll<HTMLInputElement>('input[name=services]:checked'),input=>input.value);
-    const multi=fullServiceCount(services)>1;
+    // The two Plan My Party forms estimate the selected combination per child.
+    const multi=!autoCoverage && fullServiceCount(services)>1;
     const unsure=field('timeUnsure').checked;
     const full=val('locationMode')==='full_address';
     return {
@@ -105,21 +107,23 @@ export function mountIntake(form:HTMLFormElement) {
     field('street').disabled=field('state').disabled=general||!full;
     field('street').required=field('state').required=!general&&full;
     field('endTime').disabled=field('startTime').disabled=general||e.timeUnsure;
-    q('[data-duration]').textContent=durationText(e);
+    q('[data-duration]').textContent=durationText(e,!autoCoverage);
     const count=field('children');
     const unknown=e.countMode==='unsure';
     if(unknown)count.value='';
     count.disabled=general||unknown;
     count.required=!count.disabled;
     q('[data-count]').hidden=unknown;
-    const staffing=several && e.allServices==='yes';
-    q('[data-mix]').hidden=!several;
-    q('[data-staffing]').hidden=!staffing;
-    // Native posts need one canonical value per group even when that question is hidden.
-    if(!several)q<HTMLInputElement>('[name=allServices][value=yes]').checked=true;
-    if(!staffing||!val('staffingModel'))q<HTMLInputElement>('[name=staffingModel][value=multi_skill]').checked=true;
-    field('allServices').required=several;
-    field('staffingModel').required=staffing;
+    if(!autoCoverage) {
+      const staffing=several && e.allServices==='yes';
+      q('[data-mix]').hidden=!several;
+      q('[data-staffing]').hidden=!staffing;
+      // Native posts need one canonical value per group even when that question is hidden.
+      if(!several)q<HTMLInputElement>('[name=allServices][value=yes]').checked=true;
+      if(!staffing||!val('staffingModel'))q<HTMLInputElement>('[name=staffingModel][value=multi_skill]').checked=true;
+      field('allServices').required=several;
+      field('staffingModel').required=staffing;
+    }
     field('phone').required=phone;
     q('[data-phone]').textContent=phone?'Phone number':'Phone number (optional)';
     field('specialRequests').required=general;
@@ -136,7 +140,7 @@ export function mountIntake(form:HTMLFormElement) {
     }
   }
   function cards(e:EventV2) {
-    coverage(panels[3],e,choice,missingLocation);
+    coverage(panels[3],e,choice,missingLocation,autoCoverage);
     choice=val('coverageChoice');
   }
   function show(n:number,focus=true) {
@@ -282,7 +286,12 @@ export function mountIntake(form:HTMLFormElement) {
         if(read().eventDate<today())step=2;
       }
       if(step>3)parseEventAttendance(read());
-      if(step===5)validateSelection(read(),choice);
+      if(step===5) {
+        // An old draft can have an extension we no longer offer for a group that fits.
+        if(autoCoverage && !availableCoverage(read(),true).options.some(op=>op.id===choice)) {
+          step=4;choice='';
+        } else validateSelection(read(),choice);
+      }
     }catch{step=1;choice='';missingLocation=false}
     if(step<3)missingLocation=false;
     show(step,false);

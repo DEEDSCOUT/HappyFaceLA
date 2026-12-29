@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { availableCoverage } from '../../src/components/intake/view.ts';
 import { normalizeEventDate } from '../../src/components/intake/event-date.ts';
 import { CAPACITY_POLICY } from '../../src/lib/booking/capacity-policy.ts';
 import {
@@ -17,6 +18,59 @@ const base = {
 const parse = changes => parseEventV2({ ...base, ...changes });
 const project = changes => projectEventV2(parse(changes));
 const invalid = changes => assert.throws(() => parse(changes));
+
+test('Plan My Party fits the requested hour without offering extra time for eight', () => {
+  for (const group of [['face-painting'], ['face-painting', 'face-gems'], services.slice(0, 2)]) {
+    const e = parse({ services: group, children: 8, endTime: '13:00' });
+    const p = availableCoverage(e, true);
+    assert.equal(p.bookingMinutes, 90);
+    assert.deepEqual(p.options, [{ id: 'recommended', artists: 1, minutes: 60,
+      capacity: group.includes('balloon-twisting') ? 8 : 12, endTime: '13:00' }]);
+    assert.deepEqual(availableCoverage(e, false), projectEventV2(e));
+    assert.equal(availableCoverage(e, false).options[1].id, 'flexible');
+  }
+});
+
+test('thirty in one hour keeps the requested end for full and limited coverage', () => {
+  for (const [count, artists, seats, longerArtists] of [[1, 3, 12, 2], [2, 4, 8, 3], [3, 5, 6, 3]]) {
+    const e = parse({ services: services.slice(0, count), children: 30, endTime: '13:00' });
+    const options = availableCoverage(e, true).options;
+    assert.deepEqual(options, [
+      { id: 'recommended', artists, minutes: 60, capacity: seats * artists, endTime: '13:00' },
+      { id: 'limited', artists: 1, minutes: 60, capacity: seats, endTime: '13:00' },
+      { id: 'flexible', artists: longerArtists, minutes: 90, capacity: longerArtists * [0, 18, 12, 10][count], endTime: '13:30' },
+    ]);
+    for (const option of options) assert.equal(validateSelection(e, option.id), option.id);
+  }
+});
+
+test('planner estimates switch at actual capacity for every quarter hour and supported rate', () => {
+  for (const [count, rate] of [[1, 5], [2, 7], [3, 9]]) {
+    for (let minutes = 15; minutes <= 480; minutes += 15) {
+      const endTime = [12 + Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':');
+      const seats = Math.floor(minutes / rate);
+      for (const children of [seats, seats + 1]) {
+        const e = parse({ children, countMode: 'approximate', services: services.slice(0, count), endTime });
+        const p = availableCoverage(e, true);
+        assert.equal(p.options[0].artists, children === seats ? 1 : 2);
+        assert.equal(p.options[0].endTime, endTime);
+        if (children === seats) assert.deepEqual(p.options.map(o => o.id), ['recommended']);
+        else assert.deepEqual(p, projectEventV2(e));
+      }
+    }
+  }
+});
+
+test('manual estimates and late windows never invent coverage or an overnight extension', () => {
+  for (const changes of [{ countMode: 'unsure', children: null }, { timeUnsure: true, startTime: '', endTime: '' },
+    { services: ['not-sure'] }, { services }, { children: 201 }, { endTime: '20:15' }]) {
+    const p = availableCoverage(parse(changes), true);
+    assert.ok(p.reviewReason);
+    assert.deepEqual(p.options.map(o => o.id), ['manual']);
+  }
+  const e = parse({ startTime: '22:00', endTime: '23:30', children: 30 });
+  assert.deepEqual(availableCoverage(e, true).options.map(o => o.id), ['recommended', 'limited']);
+});
 
 test('native and manually typed event dates use the same ISO calendar day', () => {
   for (const raw of ['11/25/2027', ' 11/25/2027 ', '11252027', '2027-11-25']) {

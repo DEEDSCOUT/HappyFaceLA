@@ -5,6 +5,7 @@ import './intake-v2.css';
 interface Props { planner?: boolean; title?: string }
 const { planner = false, title = 'Request a custom quote' } = Astro.props;
 const path = Astro.url.pathname;
+const autoCoverage = path === '/plan-my-party/';
 const hire = path === '/hire-face-painter-los-angeles/';
 const contact = path === '/contact/';
 const packages = path === '/packages/';
@@ -37,6 +38,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
 ---
 <form method="post" action={planner || hire ? '/api/quote-request' : '/api/lead'}
   data-intake-v2 data-planner={planner || undefined} data-route={route} data-demo={preview || undefined}
+  data-auto-coverage={autoCoverage || undefined}
   data-clarity-mask="true" data-lookbook={planner ? JSON.stringify(lookups) : undefined}
   id={hire ? 'availability-form' : undefined} class="iv2" autocomplete="off">
   <input type="hidden" name="source_page" value={path} />
@@ -144,23 +146,28 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
           <label><input name="countMode" type="radio" value="unsure" />Not sure yet</label>
         </fieldset>
         <label data-count>Number of children<input name="children" type="number" min="1" step="1" inputmode="numeric" /></label>
-        <div data-mix hidden>
-          <fieldset>
-            <legend>Will each child receive all selected services?</legend>
-            <label class="iv-card"><input type="radio" name="allServices" value="yes" /><span>Yes, each child gets all services</span></label>
-            <label class="iv-card"><input type="radio" name="allServices" value="no" /><span>No, children choose different activities</span></label>
-            <label class="iv-card"><input type="radio" name="allServices" value="unsure" /><span>Not sure yet</span></label>
-          </fieldset>
-          <fieldset data-staffing hidden>
-            <legend>How would you like the activities arranged?</legend>
-            <label class="iv-card"><input type="radio" name="staffingModel" value="multi_skill" checked /><span>Artists who offer the full combination</span></label>
-            <label class="iv-card"><input type="radio" name="staffingModel" value="dedicated_stations" /><span>Separate stations for each activity</span></label>
-          </fieldset>
-        </div>
-        <p class="iv-help">Count only children who want to participate. If you’re unsure, we can plan the group size together.</p>
+        {autoCoverage ? <>
+          <input type="hidden" name="allServices" value="yes" />
+          <input type="hidden" name="staffingModel" value="multi_skill" />
+        </> : <>
+          <div data-mix hidden>
+            <fieldset>
+              <legend>Will each child receive all selected services?</legend>
+              <label class="iv-card"><input type="radio" name="allServices" value="yes" /><span>Yes, each child gets all services</span></label>
+              <label class="iv-card"><input type="radio" name="allServices" value="no" /><span>No, children choose different activities</span></label>
+              <label class="iv-card"><input type="radio" name="allServices" value="unsure" /><span>Not sure yet</span></label>
+            </fieldset>
+            <fieldset data-staffing hidden>
+              <legend>How would you like the activities arranged?</legend>
+              <label class="iv-card"><input type="radio" name="staffingModel" value="multi_skill" checked /><span>Artists who offer the full combination</span></label>
+              <label class="iv-card"><input type="radio" name="staffingModel" value="dedicated_stations" /><span>Separate stations for each activity</span></label>
+            </fieldset>
+          </div>
+          <p class="iv-help">Count only children who want to participate. If you’re unsure, we can plan the group size together.</p>
+        </>}
       </section>
       <section data-panel="4" hidden>
-        <h2 tabindex="-1">Choose your coverage</h2>
+        <h2 tabindex="-1" data-coverage-title>Choose your coverage</h2>
         <p data-request></p>
         <div data-options></div>
         <p class="iv-help">These are planning options. We’ll check availability and confirm staffing in your custom quote.</p>

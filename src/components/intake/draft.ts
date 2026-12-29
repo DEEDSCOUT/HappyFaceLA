@@ -36,9 +36,12 @@ export function draft(form:HTMLFormElement) {
     banner.hidden=false;
     banner.textContent=gallerySlugs.length?'Gallery inspiration · '+gallerySlugs.map(s=>catalog[s][1]).join(' • '):'From your gallery selection · You can change the services below.';
   }
+  // Revisit coverage when a pre-update draft was based on different participation or stations.
+  const changedPlan=saved && form.hasAttribute('data-auto-coverage') &&
+    (saved.allServices!=='yes'||saved.staffingModel!=='multi_skill');
   return {
     gallerySlugs,
-    step: saved?.step??1, choice: saved?.choice??'',
+    step: changedPlan?Math.min(saved.step,4):saved?.step??1, choice: changedPlan?'':saved?.choice??'',
     // Explicit non-contact field list. Never persist free text, city, ZIP, place,
     // street, challenges, contact information, questions or form serialization.
     save(step:number,e:EventV2,choice:string) {
