@@ -31,7 +31,7 @@ test('edited contents, reused paths, renamed copies and appended secrets fail cl
     assert.match(basename(root),/^check-scan-[a-z0-9]+$/i);
     rmSync(root,{recursive:true,force:true});
   });
-  execFileSync('git',['clone','--quiet','--local','--shared','--config','core.autocrlf=false',original,root]);
+  execFileSync('git',['clone','--quiet','--local','--shared','--config','core.autocrlf=false','--config','core.longpaths=true',original,root]);
   const copy='duplicate-public-fixture.txt';
   const data=readFileSync(resolve(root,contact),'utf8');
   writeFileSync(resolve(root,copy),data);
