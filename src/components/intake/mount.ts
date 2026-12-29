@@ -193,9 +193,20 @@ export function mountIntake(form:HTMLFormElement) {
       }
     });
   }
+  // Text fields can dispatch change on blur between pointer-down and click.
+  // Rebuilding the same cards then removes the very option the customer tapped.
+  const processedInput=new WeakMap<EventTarget,string>();
+  const capacityFields=new Set(['services','startTime','endTime','timeUnsure','countMode','children','inquiryType']);
   const changed=(event:Event)=>{
     const el=event.target as HTMLInputElement;
     if(!el.name||el.name==='cf-turnstile-response')return;
+    const value=el.type==='checkbox'||el.type==='radio'?String(el.checked):el.value;
+    if(event.type==='input')processedInput.set(el,value);
+    else {
+      const alreadyHandled=processedInput.get(el)===value;
+      processedInput.delete(el);
+      if(alreadyHandled)return;
+    }
     feedback.clear();
     if(el.name==='coverageChoice'){choice=el.value;state?.save(step,read(),choice);return}
     if(el.name==='services'&&el.checked){
@@ -203,7 +214,8 @@ export function mountIntake(form:HTMLFormElement) {
         if(el!==opt&&(el.value==='not-sure'||opt.value==='not-sure'))opt.checked=false;
       }
     }
-    if(el.closest('[data-panel="1"],[data-panel="2"],[data-panel="3"]')||el.name==='inquiryType'){
+    if(capacityFields.has(el.name) ||
+       (!autoCoverage && el.closest('[data-panel="1"],[data-panel="2"],[data-panel="3"]'))){
       choice='';q('[data-options]').replaceChildren();
     }
     if(el.name==='locationMode'&&el.value==='zip_only')field('street').value='';

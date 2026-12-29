@@ -82,8 +82,17 @@ export function attachEventDate(input: HTMLInputElement, today: () => string) {
     if (e.key === 'ArrowDown') { e.preventDefault(); open(true); }
   });
   toggle.addEventListener('click',()=>panel.hidden ? open(true) : close());
-  prev.addEventListener('click',()=>moveMonth(-1));
-  next.addEventListener('click',()=>moveMonth(1));
+  function stepMonth(button:HTMLButtonElement,delta:number) {
+    moveMonth(delta);
+    // WebKit need not focus a tapped button. Replacing the day grid can otherwise
+    // strand keyboard users on the document body, outside the Escape handler.
+    if(!wrap.contains(document.activeElement)) {
+      const target=button.disabled ? days.querySelector<HTMLButtonElement>('[tabindex="0"]') : button;
+      target?.focus({preventScroll:true});
+    }
+  }
+  prev.addEventListener('click',()=>stepMonth(prev,-1));
+  next.addEventListener('click',()=>stepMonth(next,1));
   days.addEventListener('keydown',e=>{
     const offset: Record<string,number> = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};
     if (e.key === 'PageUp' || e.key === 'PageDown') {

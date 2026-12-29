@@ -224,6 +224,17 @@ def quick(b):
     assert x('coverageChoice').count()==1 and x('coverageChoice').is_checked()
     x('children').fill('40')
     assert not f.locator('[name=coverageChoice]:checked').count()
+    # A single tap must reach the same card, even if the count blurs mid-tap.
+    for field,value,option in [('children','41','recommended'),('city','NewCity','limited')]:
+     x(field).fill(value)
+     target=f.locator('[name=coverageChoice][value='+option+']')
+     node=target.element_handle()
+     target.tap()
+     assert node.evaluate('el=>el.isConnected && el.checked')
+    x('venueName').fill('Updated Hall')
+    assert f.locator('[name=coverageChoice]:checked').input_value()=='limited'
+    x('children').fill('40')
+    assert not f.locator('[name=coverageChoice]:checked').count()
    else:
     assert '2 per station' in f.locator('[data-options]').inner_text()
     f.locator('[name=allServices][value=unsure]').check()
