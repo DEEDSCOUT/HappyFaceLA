@@ -33,7 +33,7 @@ function minutesSinceMidnight(time: string): number {
   return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 }
 
-export function eventDuration(event: EventWindow) {
+export function eventDuration(event: EventWindow, minimumBookingMinutes: 60 | 90 = CAPACITY_POLICY.minimumBookingMinutes) {
   if (event.timeUnsure) {
     return { requestedMinutes: null, bookingMinutes: null, reviewReason: 'time_unsure' };
   }
@@ -41,7 +41,7 @@ export function eventDuration(event: EventWindow) {
   if (requestedMinutes > CAPACITY_POLICY.maxMinutes) {
     return { requestedMinutes, bookingMinutes: null, reviewReason: 'over_eight_hours' };
   }
-  const { minimumBookingMinutes, bookingIncrementMinutes } = CAPACITY_POLICY;
+  const { bookingIncrementMinutes } = CAPACITY_POLICY;
   const bookingMinutes = Math.max(
     minimumBookingMinutes,
     Math.ceil(requestedMinutes / bookingIncrementMinutes) * bookingIncrementMinutes,

@@ -1,5 +1,6 @@
 import { correction, eventControl, type Control } from './correction.ts';
 import { validIntakeEmail, validIntakePhone } from '../../lib/forms/contact-syntax.ts';
+import { CAPACITY_POLICY } from '../../lib/booking/capacity-policy.ts';
 import { draft } from './draft.ts';
 import { attachEventDate, normalizeEventDate } from './event-date.ts';
 import { coverage, durationText, summary } from './view.ts';
@@ -259,6 +260,7 @@ export function mountIntake(form:HTMLFormElement) {
         intakeVersion:'2',inquiryType:general?'general':'quote',source_page:location.pathname,
         firstName:val('firstName'),lastName:val('lastName'),email:val('email'),phone:val('phone'),
         preferredContactMethod:val('preferredContactMethod'),specialRequests:val('specialRequests'),consent:true,honeypot:'',
+        ...(autoCoverage && !general ? {quotePolicy: CAPACITY_POLICY.version} : {}),
         ...(!general?{...parseEventV2(read()),
           ...(choices.length>1?{coverageChoices:choices}:{coverageChoice:choices[0]}),
           gallerySlugs:state?.gallerySlugs||[]}:{}),

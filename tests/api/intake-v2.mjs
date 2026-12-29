@@ -22,6 +22,7 @@ const email = ['synthetic', 'example.invalid'].join('@');
 const channels = [[lead, '/contact/'], [quote, '/plan-my-party/'], [quote, HIRE]];
 const base = source_page => ({
   intakeVersion: '2', inquiryType: 'quote', source_page,
+  ...(source_page==='/plan-my-party/' ? {quotePolicy:'capacity-v2.1'} : {}),
   firstName: 'Synthetic', lastName: 'Fixture', email, phone: '', preferredContactMethod: 'email',
   consent: true, specialRequests: 'Synthetic notes', honeypot: '', 'cf-turnstile-response': random(),
   quoteRequestIdempotencyKey: 'qrq_' + random(), gallerySlugs: ['festival-stars'],
@@ -560,6 +561,50 @@ test('callback evidence remains independent of transport acceptance and replays 
   assert.equal(deliveries.length, 1);
 });
 
+// The two clients use the same endpoints. Test legacy input with no policy stamp
+// and current stamped input on both sides of the temporary recovery release.
+for (const [flow, handler] of [['guided',quote],['single page',lead]]) {
+  test(flow+' keeps the actual legacy extension and never adds one to a current request',async t=>{
+    const {post,capacity,deliveries,count}=setup(t);
+    for(const endTime of ['12:30','13:00']) {
+      const legacy={...base('/plan-my-party/'),children:8,endTime,coverageChoice:'flexible'};
+      delete legacy.quotePolicy;
+      const result=await post(handler,legacy);
+      assert.ok(result.persisted && !result.duplicate);
+      const row=capacity(result.lead_id);
+      assert.equal(row.policy_version,'capacity-v2.0');
+      assert.equal(row.booking_minutes,90);
+      assert.equal(row.selected_minutes,90);
+      assert.equal(row.selected_end_time,'13:30');
+      const dup=await post(handler,{...legacy,'cf-turnstile-response':random()});
+      assert.ok(dup.duplicate && dup.lead_id===result.lead_id);
+      const fresh={...base('/plan-my-party/'),children:endTime==='12:30'?4:8,endTime};
+      const sent=await post(handler,fresh);
+      assert.ok(sent.persisted);
+      const saved=capacity(sent.lead_id);
+      assert.equal(saved.policy_version,'capacity-v2.1');
+      assert.equal(saved.booking_minutes,60);
+      assert.equal(saved.selected_end_time,endTime);
+      assert.equal((await post(handler,{...fresh,quoteRequestIdempotencyKey:'qrq_'+random(),coverageChoice:'flexible'})).status,400);
+    }
+    assert.equal(count('website_intake'),4);
+    assert.equal(deliveries.length,4);
+  });
+  test(flow+' rejects unknown policies, legacy multi selections, invalid slots and forged extensions',async t=>{
+    const {post,verified,count,deliveries}=setup(t);
+    const b={...base('/plan-my-party/'),endTime:'13:00',children:8};
+    const old={...b};delete old.quotePolicy;
+    const mixed={...old,children:30,coverageChoices:['recommended','limited']};delete mixed.coverageChoice;
+    for(const input of [{...b,quotePolicy:'capacity-v2.0'},{...b,quotePolicy:null},{...b,quotePolicy:'future'},
+        mixed,{...old,startTime:'12:15'},{...old,endTime:'13:15'},{...old,coverageChoice:'limited'},
+        {...old,coverageChoice:'flexible',startTime:'22:30',endTime:'23:30'}]){
+      assert.equal((await post(handler,input)).status,400);
+    }
+    assert.equal(count('website_intake'),0);
+    assert.equal(verified.size,0);
+    assert.equal(deliveries.length,0);
+  });
+}
 test('the quote upgrade preserves all existing capacity fields and receipt identity and accepts legacy and future records', async t => {
   const {sql, post, count, deliveries} = setup(t, {upgraded:false});
   sql.exec(capacityV20);

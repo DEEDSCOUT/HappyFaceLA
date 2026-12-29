@@ -1,5 +1,5 @@
 import { validIntakeEmail, validIntakePhone } from './contact-syntax.ts';
-import { offeredCoverage, parseEventV2, quoteChoices } from './event-v2.ts';
+import { offeredCoverage, parseEventV2, projectEventV2, quoteChoices } from './event-v2.ts';
 import { CAPACITY_POLICY } from '../booking/capacity-policy.ts';
 import { verifyV2Challenge } from './challenge-v2.ts';
 import { formChanged, V2_ONLY } from './form-version.ts';
@@ -80,8 +80,23 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
     }
   }
   const planner = sourcePage === '/plan-my-party/';
-  const projection = event ? offeredCoverage(event, planner) : null;
+  // Both published forms used intakeVersion 2. Preserve the offer shown in
+  // an open tab by selecting a server-defined menu, never client estimates.
   const multiple = input.coverageChoices !== undefined;
+  if (input.quotePolicy !== undefined &&
+      (!planner || !event || native || input.quotePolicy !== CAPACITY_POLICY.version)) {
+    throw new Error('Unknown planner version');
+  }
+  const legacy = planner && !native && input.quotePolicy === undefined;
+  if (legacy && event) {
+    // The previous planner used a half-hour list, with no multiple quotes.
+    const onGrid = (s: string, first: string, last: string) =>
+      (s === '' && event.timeUnsure) || (s >= first && s <= last && /:(00|30)$/.test(s));
+    if (multiple || !onGrid(event.startTime, '07:00', '23:00') || !onGrid(event.endTime, '07:30', '23:30')) {
+      throw new Error('Invalid previous planner menu');
+    }
+  }
+  const projection = !event ? null : legacy ? projectEventV2(event, 'capacity-v2.0') : offeredCoverage(event, planner);
   if (multiple && (!planner || !projection || native || input.coverageChoice !== undefined ||
       !Array.isArray(input.coverageChoices) || input.coverageChoices.length < 2)) {
     throw new Error('Invalid quote alternatives');
@@ -114,7 +129,7 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
       : count <= 25 ? '19-25' : count <= 40 ? '26-40' : '40-plus',
     childCountActual: event?.countMode === 'exact' ? count : null,
     designStyle: 'not-sure',
-    minimumBookingMinutes: CAPACITY_POLICY.minimumBookingMinutes,
+    minimumBookingMinutes: legacy ? 90 : CAPACITY_POLICY.minimumBookingMinutes,
     selectedDurationMinutes: minutes,
     recommendedDurationMinutes: null,
     serviceWindowMinutes: minutes,

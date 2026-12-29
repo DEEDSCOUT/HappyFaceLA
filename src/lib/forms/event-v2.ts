@@ -16,7 +16,7 @@ interface EventServices {
 export interface EventV2 extends EventServices, EventWindow, EventLocation, Participation {}
 
 export interface Projection {
-  policyVersion: typeof CAPACITY_POLICY.version;
+  policyVersion: typeof CAPACITY_POLICY.version | 'capacity-v2.0';
   requestedMinutes: number | null;
   bookingMinutes: number | null;
   minutesPerChild: number | null;
@@ -73,17 +73,18 @@ export function parseEventV2(raw: unknown): EventV2 {
   };
 }
 
-export function projectEventV2(event: EventV2): Projection {
-  const duration = eventDuration(event);
+export function projectEventV2(event: EventV2, policyVersion: Projection['policyVersion'] = CAPACITY_POLICY.version): Projection {
+  const minimum = policyVersion === 'capacity-v2.0' ? 90 : CAPACITY_POLICY.minimumBookingMinutes;
+  const duration = eventDuration(event, minimum);
   const plan = staffingPlan(event);
   const base = {
-    policyVersion: CAPACITY_POLICY.version,
+    policyVersion,
     requestedMinutes: duration.requestedMinutes,
     bookingMinutes: duration.bookingMinutes,
     travelReview: needsTravelReview(event),
   };
   if (duration.requestedMinutes !== null && duration.bookingMinutes !== null && typeof plan !== 'string') {
-    const coverage = coverageOptions(plan, event.startTime, event.endTime, duration.requestedMinutes, duration.bookingMinutes);
+    const coverage = coverageOptions(plan, event.startTime, event.endTime, duration.requestedMinutes, duration.bookingMinutes, minimum);
     if (coverage) return { ...base, reviewReason: null, minutesPerChild: plan.minutesPerChild, ...coverage };
   }
   return {

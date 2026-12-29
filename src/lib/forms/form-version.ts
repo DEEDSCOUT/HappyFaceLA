@@ -6,7 +6,7 @@ export const VERSION_CHANGED = 'version-changed';
 // These fields have never been part of a V1 submission. Test before the
 // URL-encoded adapter can strip unknown keys or the V1 parser can ignore them.
 export const V2_ONLY = [
-  'cf-turnstile-response', 'locationMode', 'countMode', 'coverageChoice', 'coverageChoices',
+  'cf-turnstile-response', 'locationMode', 'countMode', 'coverageChoice', 'coverageChoices', 'quotePolicy',
   'staffingModel', 'allServices', 'timeUnsure',
 ] as const;
 

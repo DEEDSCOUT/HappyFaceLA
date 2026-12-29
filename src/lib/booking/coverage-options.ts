@@ -16,6 +16,7 @@ export function coverageOptions(
   endTime: string,
   requestedMinutes: number,
   bookingMinutes: number,
+  minimumBookingMinutes: 60 | 90 = CAPACITY_POLICY.minimumBookingMinutes,
 ) {
   const options: CoverageOption[] = [];
   const current = capacityAt(plan, requestedMinutes);
@@ -33,7 +34,7 @@ export function coverageOptions(
 
   // Only the explicitly selected alternative may use a longer service window.
   // Show the minimum even when the original request already fits one artist.
-  const { minimumBookingMinutes, bookingIncrementMinutes, maxMinutes } = CAPACITY_POLICY;
+  const { bookingIncrementMinutes, maxMinutes } = CAPACITY_POLICY;
   const first = bookingMinutes > requestedMinutes ? bookingMinutes : bookingMinutes + bookingIncrementMinutes;
   for (let minutes = first; minutes <= maxMinutes; minutes += bookingIncrementMinutes) {
     const proposedEnd = addMinutesToTime(startTime, minutes);
