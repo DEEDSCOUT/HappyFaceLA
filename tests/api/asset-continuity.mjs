@@ -14,9 +14,14 @@ const origin = 'https://happyfacesla.com';
 const planner = '/plan-my-party/';
 const soccer = '/soccer-fan-face-painting-los-angeles/';
 const legacySource = '6872e8f4f0aca7067a4b6c05d30afb72dbb3a166';
-const pairedSource = 'd7e5cba0bb770045f045da69ad220ff6171b681a';
+const pairedSource = '21eb1258dc7e8c0edffa893f6975823d8ad63cf1';
 const revision = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
-const pins = JSON.parse(readFileSync(new URL('../../scripts/retained-assets.json', import.meta.url), 'utf8'));
+const frozen = JSON.parse(readFileSync(new URL('../../scripts/retained-assets.json', import.meta.url), 'utf8'));
+const update = JSON.parse(readFileSync(new URL('../../scripts/intake-assets.json', import.meta.url),'utf8'));
+const names = new Map(Object.entries(update.moves).map(([old, next]) => [next.path, old]));
+const current = set => set.map(path=>update.moves[path]?.path ?? path).sort();
+const pins = {...frozen, v1:current(frozen.v1), v2:current(frozen.v2),
+  union:{...frozen.union,...Object.fromEntries(Object.values(update.moves).map(x=>[x.path,x.sha256]))}};
 const intakeRoutes = new Set([
   planner, '/contact/', '/packages/', '/pricing/', '/hire-face-painter-los-angeles/',
   '/corporate-event-face-painting-los-angeles/', '/school-festival-face-painting-los-angeles/',
@@ -81,12 +86,19 @@ function checkInventory({ assets, manifest, stage, mode, buildManifest, html }) 
   for (const [path, bytes] of assets) assert.equal(digest(bytes), pins.union[path], 'wrong bytes ' + path);
 }
 
-test('all three releases share the exact 19-file inventory pinned by the asset audit', () => {
+test('all three releases retain the exact original 19 files plus six individually pinned assets', () => {
   assert.match(revision, /^[a-f0-9]{40}$/);
-  assert.equal(digest(JSON.stringify(pins.union, inventory)),
+  const oldNames = Object.keys(frozen.union).sort();
+  assert.equal(digest(JSON.stringify(frozen.union, oldNames)),
     'dff72eb7f2c2911f7b5735804f7c889129feb7ceeddd0012fc5ae1316b655281');
-  assert.deepEqual([pins.prior.length, pins.v1.length, pins.v2.length, inventory.length], [9, 9, 12, 19]);
-  assert.deepEqual(uniqueSorted([...graphs.v1, ...graphs.v2]), inventory);
+  assert.deepEqual([frozen.prior.length, frozen.v1.length, frozen.v2.length, oldNames.length], [9, 9, 12, 19]);
+  assert.deepEqual(uniqueSorted([...frozen.prior,...frozen.v1,...frozen.v2]), oldNames);
+  assert.equal(update.source,pairedSource);
+  assert.equal(digest(JSON.stringify(update)),'13fde2f75b390a7e67afbe386e13cd5e902e44b275aaacdc0c5482a48341e4f1');
+  assert.equal(names.size,6);
+  assert.equal(inventory.length,25);
+  for(const path of oldNames)assert.equal(pins.union[path],frozen.union[path]);
+  assert.deepEqual(uniqueSorted([...graphs.v1, ...graphs.v2, ...Object.keys(update.moves)]), inventory);
   assert.equal(graphs.v1.length, 15);
   assert.equal(graphs.v2.length, 12);
   for (const release of [pre, v1, v2]) checkInventory(release);
@@ -293,7 +305,10 @@ for (const [cached, host] of switches.flatMap(([a, b]) => [[a, b], [b, a]])) {
       intake += result.count;
       posts += result.posts;
       if (result.count) routes++;
-      dependencies.push([route === '/404.html' ? '/404' : route, [...result.paths].sort()]);
+      // Normalize only the six pinned filenames after trace has verified actual bytes.
+      const priorNames=[...result.paths].map(p=>names.get(p) ?? p).sort();
+      assert.equal(new Set(priorNames).size,result.paths.size);
+      dependencies.push([route === '/404.html' ? '/404' : route, priorNames]);
     }
     dependencies.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     assert.deepEqual([dependencies.length, posts, intake, routes],
@@ -334,7 +349,7 @@ test('the original nine files and the unbridged 13 files strand six dependencies
 
 test('losing the shared V2 plannerFunnel import is fatal on each of the eight intake routes', () => {
   const damaged = new Map(v1.assets);
-  const chunk = [...damaged.keys()].filter(path => /^\/_astro\/plannerFunnel\.[\w-]+\.js$/.test(path));
+  const chunk = pins.v2.filter(path => /^\/_astro\/plannerFunnel\.[\w-]+\.js$/.test(path));
   assert.equal(chunk.length, 1);
   damaged.delete(chunk[0]);
   for (const path of intakeRoutes) assert.throws(() => trace(path, v2, damaged), /missing asset/);

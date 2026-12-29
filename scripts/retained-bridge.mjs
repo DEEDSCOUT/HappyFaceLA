@@ -7,9 +7,26 @@ import {join, resolve} from 'node:path';
 import {strict as assert} from 'node:assert';
 
 export const prior = '6872e8f4f0aca7067a4b6c05d30afb72dbb3a166';
-export const current = 'd7e5cba0bb770045f045da69ad220ff6171b681a';
-export const pins = JSON.parse(readFileSync(new URL('./retained-assets.json',import.meta.url)));
+const previous = '6c5aac53556ba6b35e97ed3e165a29571f1f7e87';
+export const frozen = JSON.parse(readFileSync(new URL('./retained-assets.json',import.meta.url)));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// Keep the audited 19-file inventory immutable. A refresh can only add new
+// content-addressed files. Preserve the one-to-one mapping for continuity tests.
+const refresh = JSON.parse(readFileSync(new URL('./intake-assets.json',import.meta.url)));
+assert.equal(sha(JSON.stringify(frozen.union)),'dff72eb7f2c2911f7b5735804f7c889129feb7ceeddd0012fc5ae1316b655281');
+assert.equal(sha(JSON.stringify(refresh)),'13fde2f75b390a7e67afbe386e13cd5e902e44b275aaacdc0c5482a48341e4f1');
+export const current = refresh.source;
+const union = {...frozen.union};
+for (const [old, replacement] of Object.entries(refresh.moves)) {
+  const {path,sha256} = replacement;
+  assert((frozen.v1.includes(old)||frozen.v2.includes(old)) && !frozen.prior.includes(old));
+  assert(/^\/_astro\/[\w.-]+\.(js|css)$/.test(path) && !Object.hasOwn(union,path));
+  assert.equal(path.replace(/\.[\w-]+\.(js|css)$/,'.$1'),old.replace(/\.[\w-]+\.(js|css)$/,'.$1'));
+  assert(/^[a-f0-9]{64}$/.test(sha256));
+  union[path] = sha256;
+}
+function active(mode) { return frozen[mode].map(old=>refresh.moves[old]?.path ?? old).sort(); }
+export const pins = {...frozen, v1:active('v1'), v2:active('v2'),union};
 const root = process.cwd();
 const git = args => execFileSync('git', args, {encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 const files = dir => readdirSync(dir,{recursive:true,withFileTypes:true}).filter(f=>f.isFile());
@@ -34,8 +51,8 @@ export function stage(env) {
   return flag === 'true' ? 2 : 1;
 }
 
-export function legacyBuild(dest) {
-  // Do not rely on prior dist caches, an old Pages URL or an unpinned branch.
+function withSource(revision, visit) {
+  // Do not rely on revision dist caches, an old Pages URL or an unpinned branch.
   // A shallow Pages checkout may not contain the immutable original commit.
   const scratch = mkdtempSync(join(root,'.astro','baseline-'));
   // Keep the shallow checkout (objects, metadata and templates) and the tar
@@ -45,22 +62,34 @@ export function legacyBuild(dest) {
   const tar = join(scratch,'source.tar');
   try {
     let repository = root;
-    try { git(['cat-file','-e',prior+'^{commit}']); }
+    try { git(['cat-file','-e',revision+'^{commit}']); }
     catch {
       repository = join(scratch,'objects');
       git(['init','--bare','--quiet',repository]);
-      git(['-C',repository,'fetch','--quiet','--no-tags','--depth=1','https://github.com/DEEDSCOUT/HappyFaceLA.git',prior]);
+      git(['-C',repository,'fetch','--quiet','--no-tags','--depth=1','https://github.com/DEEDSCOUT/HappyFaceLA.git',revision]);
     }
-    assert.equal(git(['-C',repository,'rev-parse',prior+'^{commit}']),prior);
-    git(['-C',repository,'-c','core.autocrlf=false','archive','--format=tar','--output='+tar,prior]);
+    assert.equal(git(['-C',repository,'rev-parse',revision+'^{commit}']),revision);
+    git(['-C',repository,'-c','core.autocrlf=false','archive','--format=tar','--output='+tar,revision]);
     execFileSync('tar',['-xf',tar,'-C',project]);
     assert(readFileSync(join(project,'package-lock.json')).equals(readFileSync('package-lock.json')), 'Historical dependencies drifted');
     const pass = ['PATH','SystemRoot','SYSTEMROOT','TEMP','TMP','TMPDIR','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','CI','COMSPEC','PATHEXT','HFLA_CPF_PRODUCTION_GOOGLE'];
     const env = Object.fromEntries(pass.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
-    execFileSync(process.execPath, [resolve('node_modules/astro/bin/astro.mjs'),'build'],
-      {cwd:project, env:{...env,ASTRO_TELEMETRY_DISABLED:'1',HFLA_INTAKE_V2_ENABLED:'false'},stdio:'inherit'});
-    // Astro resolves image transforms relative to its own project on a cold build.
-    const output = join(project,'dist');
+    visit(project,env);
+  } finally {
+    rmSync(scratch,{recursive:true,force:true});
+  }
+}
+
+
+function compile(project,env,v2) {
+  execFileSync(process.execPath,[resolve('node_modules/astro/bin/astro.mjs'),'build','--silent'],
+    {cwd:project,env:{...env,ASTRO_TELEMETRY_DISABLED:'1',HFLA_INTAKE_V2_ENABLED:String(v2)},stdio:'inherit'});
+  return join(project,'dist');
+}
+
+export function legacyBuild(dest) {
+  withSource(prior,(project,env)=>{
+    const output=compile(project,env,false);
     assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),pins.prior);
     for (const name of pins.prior) assert.equal(sha(readFileSync(join(output,name))),pins.union[name],name);
     const expected = env.HFLA_CPF_PRODUCTION_GOOGLE ? pins.legacyHTMLProduction : pins.legacyHTML;
@@ -79,17 +108,30 @@ export function legacyBuild(dest) {
     } else {
       cpSync(join(output,'_astro'),join(dest,'_astro'),{recursive:true});
     }
-  } finally {
-    rmSync(scratch,{recursive:true,force:true});
-  }
+  });
+  // Restore bytes referenced by open tabs on the release being replaced.
+  // Rebuild them from its immutable Git tree, never from a cached dist.
+  withSource(previous,(project,env)=>{
+    for(const mode of ['v1','v2']){
+      const output=compile(project,env,mode==='v2');
+      assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),frozen[mode]);
+      for(const name of frozen[mode]){
+        const bytes=readFileSync(join(output,name));
+        assert.equal(sha(bytes),frozen.union[name],'Predecessor asset drift: '+name);
+        const target=join(dest,name);
+        if(!existsSync(target))writeFileSync(target,bytes,{flag:'wx'});
+        assert.equal(sha(readFileSync(target)),frozen.union[name]);
+      }
+    }
+  });
 }
 
-// Build all 19 files, including the six retired filenames still referenced by old tabs.
+// Retain all historical files and only the exact reviewed additions.
 // Only the active stage contributes HTML, redirects, sitemap and form behavior.
 export function retain(legacy, graphs, paired, activeStage) {
   assert.deepEqual(graphs.v1,pins.v1);
   assert.deepEqual(graphs.v2,pins.v2);
-  assert.equal(sha(JSON.stringify(pins.union)),'dff72eb7f2c2911f7b5735804f7c889129feb7ceeddd0012fc5ae1316b655281');
+  assert.deepEqual([...paired.keys()].sort(),[...new Set([...pins.v1,...pins.v2])].sort());
   const assets = {};
   for (const [path, digest] of Object.entries(pins.union)) {
     const bytes = paired.get(path) ?? readFileSync(join(legacy,path));
@@ -99,7 +141,7 @@ export function retain(legacy, graphs, paired, activeStage) {
     assert.equal(sha(readFileSync(output)),digest,'Asset collision: '+path);
     assets[path] = digest;
   }
-  assert.deepEqual(readdirSync('dist/_astro').map(p=>'/_astro/'+p).sort(),Object.keys(assets));
+  assert.deepEqual(readdirSync('dist/_astro').map(p=>'/_astro/'+p).sort(),Object.keys(assets).sort());
   return {stage:activeStage,sourceRevision:activeStage===0 ? prior : current, assets,
     graphs:{v1:[...new Set([...graphs.v1,...pins.prior])].sort(),v2:graphs.v2},legacy:pins.prior};
 }

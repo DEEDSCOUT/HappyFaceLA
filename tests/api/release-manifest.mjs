@@ -10,7 +10,11 @@ test('the hosted build keeps the catalog out of static assets and pins its revis
   assert.equal(existsSync('dist/asset-manifest.json'), false);
   const data = JSON.parse(catalog);
   assert.equal(data.revision, JSON.parse(readFileSync('dist/build-manifest.json')).gitCommit);
-  assert.deepEqual(data.assets, JSON.parse(readFileSync('scripts/retained-assets.json')).union);
+  const frozen = JSON.parse(readFileSync('scripts/retained-assets.json')).union;
+  const moved = Object.values(JSON.parse(readFileSync('scripts/intake-assets.json')).moves);
+  assert.deepEqual(Object.fromEntries(Object.keys(frozen).map(k=>[k,data.assets[k]])), frozen);
+  assert.equal(Object.keys(data.assets).length,25);
+  assert.deepEqual(data.assets,{...frozen,...Object.fromEntries(moved.map(m=>[m.path,m.sha256]))});
   if (process.env.CF_PAGES === '1') assert.equal(existsSync('dist/release-manifest.json'), false);
   else assert.equal(readFileSync('dist/release-manifest.json', 'utf8'), catalog);
 });
