@@ -36,10 +36,11 @@ function capacityFields(intake: Intake) {
     booking_minutes: choice?.id === 'flexible' ? choice.minutes : plan?.bookingMinutes ?? null,
     minutes_per_child: plan?.minutesPerChild ?? null,
     children_per_artist: plan?.childrenPerArtist ?? null,
-    coverage_choice: quote?.coverageChoice ?? null,
+    coverage_choice: quote?.coverageChoices?.join(', ') ?? quote?.coverageChoice ?? null,
     selected_capacity: choice?.capacity ?? null,
     travel_review: plan?.travelReview ?? null,
-    capacity_review_reason: plan?.reviewReason ?? (quote && !choice ? 'coverage_not_selected' : null),
+    capacity_review_reason: plan?.reviewReason ?? (quote?.coverageChoices ? 'quote_alternatives' :
+      quote && !choice ? 'coverage_not_selected' : null),
     recommended_artists: plan?.options.find(option => option.id === 'recommended')?.artists ?? null,
     selected_end_time: choice?.endTime ?? null,
   };
@@ -65,14 +66,16 @@ function overview(intake: Intake) {
       ' × ' + option.minutes + ' min, until ' + option.endTime + ' PT, capacity ' + option.capacity;
   };
   const window = event.timeUnsure ? 'Timing to be confirmed' :
-    event.startTime + ' – ' + event.endTime + ' PT (' + projection.requestedMinutes + ' min)';
+    event.startTime + ' to ' + event.endTime + ' PT (' + projection.requestedMinutes + ' min)';
   const labels: Record<string,string> = {recommended:'Serve everyone',limited:'One artist',flexible:'Flexible time',manual:'Custom staffing review'};
   return [
-    row('Customer selection', coverageChoice ? labels[coverageChoice] : 'Preference not selected'),
+    intake.coverageChoices
+      ? row('Quote each option separately', intake.coverageChoices.map(id => labels[id] + ' · ' + describe(id)).join(' | '))
+      : row('Customer selection', coverageChoice ? labels[coverageChoice] : 'Preference not selected'),
     row('Requested window',event.eventDate + ' · ' + window),
     row('Recommended staffing', describe('recommended')),
-    row('One-artist limited option',describe('limited')),
-    row('Flexible-time alternative',describe('flexible')),
+    row('One artist with limited coverage',describe('limited')),
+    row('Flexible time alternative',describe('flexible')),
     row('Location / ZIP',[event.venueName,event.street,event.city,event.state,event.zip].filter(Boolean).join(', ')),
   ].join('');
 }

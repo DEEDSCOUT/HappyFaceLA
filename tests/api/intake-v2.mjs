@@ -12,7 +12,9 @@ import { HIRE, LEAD_PAGES } from '../../src/lib/forms/payload.ts';
 import { gmailDraft, legacyColumns, legacyRow, positions, rawAppend } from '../fixtures/v2/receiver.mjs';
 
 const migration = name => readFileSync(new URL('../../migrations/d1/' + name + '.sql', import.meta.url), 'utf8');
-const upgrade = migration('0011_intake_capacity_v2');
+const capacityV20 = migration('0011_intake_capacity_v2');
+const quoteUpgrade = migration('0012_intake_quote_options');
+const upgrade = capacityV20 + '\n' + quoteUpgrade;
 const hostname = 'happyfacesla.com';
 const origin = 'https://' + hostname;
 const random = () => crypto.randomUUID();
@@ -149,7 +151,7 @@ for (const [handler, source, native] of [
         assert.ok(!JSON.stringify(result).includes(secret));
       }
     }
-    for (const marker of ['cf-turnstile-response', 'countMode', 'locationMode', 'coverageChoice']) {
+    for (const marker of ['cf-turnstile-response', 'countMode', 'locationMode', 'coverageChoice', 'coverageChoices']) {
       assert.equal((await submit({ ...legacy, [marker]: 'unexpected' })).status, 400);
     }
     env.HFLA_INTAKE_V2_ENABLED = 'invalid';
@@ -234,7 +236,7 @@ for (const [handler, source] of channels) {
     assert.ok(first?.persisted && responses.some(r => r.duplicate === true && r.lead_id === first.lead_id));
     const row = capacity(first.lead_id);
     assert.deepEqual([row.policy_version, row.selected_artists, row.selected_capacity, row.minutes_per_child,
-      row.children_per_artist, row.booking_minutes], ['capacity-v2.0', 2, 36, 5, 18, 90]);
+      row.children_per_artist, row.booking_minutes], ['capacity-v2.1', 2, 36, 5, 18, 90]);
     assert.equal(count('website_intake_effects'), 3);
     assert.equal(count('website_intake_capacity'), 1);
     assert.equal(count('quote_requests'), handler === quote ? 1 : 0);
@@ -404,7 +406,7 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   assert.deepEqual(append.values[0].slice(0, 42), prior);
   assert.deepEqual(append.values[0].slice(42), [
     '2', 'quote', 'full_address', 'One & Two', 'CA', '01234', '=1+1', '13:30', false,
-    'approximate', 19, 'yes', 'multi_skill', 'capacity-v2.0', 90, 90, 5, 18, 'recommended', 36,
+    'approximate', 19, 'yes', 'multi_skill', 'capacity-v2.1', 90, 90, 5, 18, 'recommended', 36,
     true, '', 2, '13:30',
   ]);
   assert.equal(candidate.exact_child_count, 'Not provided');
@@ -415,8 +417,8 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   assert.equal(draft.replyTo, email);
   assert.equal(draft.html, candidate.owner_summary_html);
   assert.deepEqual([...draft.html.matchAll(/<th scope="row">([^<]+)<\/th>/g)].slice(0, 6).map(match => match[1]),
-    ['Customer selection', 'Requested window', 'Recommended staffing', 'One-artist limited option',
-      'Flexible-time alternative', 'Location / ZIP']);
+    ['Customer selection', 'Requested window', 'Recommended staffing', 'One artist with limited coverage',
+      'Flexible time alternative', 'Location / ZIP']);
   assert.equal(gmailDraft({ ...candidate, email: email + '\r\nBcc: invalid' }, 'fallback').replyTo, 'fallback');
   assert.ok(draft.html.includes('One &amp; Two') && draft.html.includes('&lt;b&gt; &amp; &quot;quoted&quot; &#39;notes&#39;&lt;/b&gt;'));
   assert.ok(!draft.html.includes('<b>') && !draft.html.includes('$'));
@@ -557,3 +559,133 @@ test('callback evidence remains independent of transport acceptance and replays 
   assert.deepEqual(Object.values(sql.prepare('SELECT owner_notification_sent, sheet_written FROM quote_requests').get()), [1, 1]);
   assert.equal(deliveries.length, 1);
 });
+
+test('the quote upgrade preserves all existing capacity fields and receipt identity and accepts legacy and future records', async t => {
+  const {sql, post, count, deliveries} = setup(t, {upgraded:false});
+  sql.exec(capacityV20);
+  // Old schema fails closed on a new one hour request, with no downstream effects.
+  const body = {...base('/plan-my-party/'), endTime:'13:00'};
+  assert.equal((await post(quote, body)).status, 503);
+  assert.equal(count('website_intake'), 0);
+  assert.equal(deliveries.length, 0);
+  // Keep a real intake parent and a representative historical projection.
+  const stored = await post(lead, {...base('/contact/'), inquiryType:'general', specialRequests:'Example question'});
+  assert.ok(stored.persisted);
+  const insert = sql.prepare("INSERT INTO website_intake_capacity VALUES (?, 'capacity-v2.0','zip_only',0,0,'12:00','13:00','exact',10,'yes','multi_skill',60,90,5,12,1,'recommended',1,60,12,'13:00',NULL,'[]')");
+  insert.run(stored.lead_id);
+  const prior = sql.prepare('SELECT rowid, * FROM website_intake_capacity').all();
+  const receipts = sql.prepare('SELECT * FROM website_intake').all();
+  sql.exec('BEGIN;\n' + quoteUpgrade + '\nCOMMIT;');
+  assert.deepEqual(sql.prepare('SELECT * FROM website_intake').all(), receipts);
+  assert.deepEqual(sql.prepare('SELECT rowid, * FROM website_intake_capacity').all().map(r=>({...r})),
+    prior.map(r => ({ ...r,coverage_choices_json:null })));
+  assert.throws(()=>sql.exec('UPDATE website_intake_capacity SET booking_minutes=60'), /CHECK constraint/);
+  const upgraded = await post(quote,{...body,'cf-turnstile-response': random()});
+  assert.ok(upgraded.persisted);
+  assert.equal(count('website_intake_capacity'), 2);
+  assert.deepEqual(sql.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(sql.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  assert.throws(()=>sql.exec('BEGIN;\n'+quoteUpgrade+'\nCOMMIT;'), /CHECK constraint/);
+  sql.exec('ROLLBACK');
+  assert.equal(count('website_intake_capacity'), 2);
+});
+
+test('new capacity migration stops on an unknown dependency before removing any object', async t => {
+  const {sql} = setup(t,{upgraded:false});
+  sql.exec(capacityV20);
+  sql.exec('CREATE INDEX independent_lookup ON website_intake_capacity(requested_minutes)');
+  const schema = () => sql.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+  const before = schema();
+  assert.throws(()=>sql.exec('BEGIN;\n'+quoteUpgrade+'\nCOMMIT;'),/CHECK constraint/);
+  sql.exec('ROLLBACK');
+  assert.deepEqual(schema(),before);
+  sql.exec('DROP INDEX independent_lookup');
+  sql.exec('CREATE TABLE dependent_quote (id TEXT REFERENCES "website_intake_capacity"(website_lead_id))');
+  const withDependent = schema();
+  assert.throws(()=>sql.exec('BEGIN;\n'+quoteUpgrade+'\nCOMMIT;'),/CHECK constraint/);
+  sql.exec('ROLLBACK');
+  assert.deepEqual(schema(),withDependent);
+});
+
+for (const handler of [quote,lead]) {
+  const channel = handler===quote?'guided':'single page';
+  test(channel+' accepts each nonempty quote subset and dispatches one faithful receipt on retry', async t => {
+    const {post,deliveries,count,capacity,saved,sql} = setup(t);
+    const names=['recommended','limited','flexible'];
+    for(let mask=1;mask<8;mask++){
+      const wanted=names.filter((_,n)=>mask&(1<<n));
+      const body={...base('/plan-my-party/'), children:30, startTime:'08:15', endTime:'09:15',
+        specialRequests:'Keep_this-note intact', bookingMinutes:990, selectedCapacity:999 };
+      const multi=wanted.length>1;
+      if(multi){delete body.coverageChoice;body.coverageChoices=[...wanted].reverse();}
+      else body.coverageChoice=wanted[0];
+      const results=await Promise.all([body,{...body,'cf-turnstile-response':random()}].map(b=>post(handler,b)));
+      const first=results.find(r=>r.persisted && r.duplicate===false);
+      assert.ok(first && results.some(r=>r.duplicate && r.lead_id===first.lead_id));
+      const c=capacity(first.lead_id), receipt=saved(first.lead_id);
+      const {candidate,projected}=deliveries.at(-1);
+      assert.equal(count('website_intake'),mask);
+      assert.equal(count('website_intake_capacity'),mask);
+      assert.equal(deliveries.length,mask);
+      assert.equal(projected,true);
+      assert.equal(c.requested_end_time,'09:15');
+      assert.equal(c.requested_minutes,60);
+      assert.equal(c.booking_minutes,mask===4?90:60);
+      assert.equal(candidate.booking_minutes,c.booking_minutes);
+      assert.equal(receipt.manualReviewReasons.includes('duration_below_minimum'),false);
+      assert.equal(receipt.manualReviewReasons.includes('coverage_not_selected'),false);
+      assert.equal(receipt.manualReviewReasons.includes('quote_alternatives'),multi);
+      assert.equal(candidate.notes.includes('Keep_this-note intact'),true);
+      assert.equal(candidate.coverage_choice,wanted.join(', '));
+      const row=rawAppend(legacyRow(candidate),candidate).values[0];
+      assert.equal(row.length,66);
+      assert.equal(row[60],wanted.join(', '));
+      if(multi){
+        assert.deepEqual(receipt.intakeV2.coverageChoices,wanted);
+        assert.deepEqual(JSON.parse(c.coverage_choices_json),wanted);
+        assert.equal(c.review_reason,'quote_alternatives');
+        assert.equal(receipt.intakeV2.coverageChoice,null);
+        assert.equal(receipt.requiredArtistCount,null);
+        assert.equal(receipt.serviceWindowMinutes,60);
+        for(const key of ['coverage_choice','selected_artists','selected_minutes','selected_capacity','selected_end_time'])assert.equal(c[key],null);
+        const html=gmailDraft(candidate,'fallback').html;
+        const summary=html.split('Quote each option separately</th><td>')[1]?.split('</td>')[0];
+        assert.ok(summary);
+        for(const [idx,label] of ['Serve everyone · 3 artists × 60 min, until 09:15 PT, capacity 36',
+          'One artist · 1 artist × 60 min, until 09:15 PT, capacity 12',
+          'Flexible time · 2 artists × 90 min, until 09:45 PT, capacity 36'].entries()){
+          assert.equal(summary.includes(label),wanted.includes(names[idx]));
+        }
+      } else {
+        assert.equal(receipt.intakeV2.coverageChoice,wanted[0]);
+        assert.equal(c.coverage_choices_json,null);
+        assert.equal(c.selected_artists,({recommended:3,limited:1,flexible:2})[wanted[0]]);
+        assert.equal(c.selected_end_time,mask===4?'09:45':'09:15');
+      }
+    }
+    assert.deepEqual(sql.prepare('PRAGMA foreign_key_check').all(),[]);
+  });
+
+  test(channel+' rejects forged, missing, stale, duplicate, invalid and hidden coverage before dispatch', async t => {
+    const {post,count,deliveries,verified}=setup(t);
+    const body={...base('/plan-my-party/'),children:30,endTime:'13:00'};
+    delete body.coverageChoice;
+    for(const patch of [
+      {},{coverageChoices:null},{coverageChoices:'recommended'},{coverageChoices:[]},
+      {coverageChoices:['recommended']},{coverageChoices:['recommended','limited'],coverageChoice:'recommended'},
+      {coverageChoices:['recommended','recommended']},{coverageChoices:['limited','manual']},
+      {coverageChoices:['recommended',{}]},{coverageChoices:['flexible','other']},
+      {coverageChoices:['recommended','limited'], children:8},
+      {coverageChoices:['recommended','flexible'],children:3,endTime:'12:45'},
+      {coverageChoice:'flexible', children:3, endTime:'12:45'},
+      {coverageChoices:['limited','flexible'],timeUnsure:true},
+      {coverageChoices:['limited','flexible'],source_page:handler===quote?HIRE:'/contact/'},
+    ]){
+      assert.equal((await post(handler,{...body,...patch})).status,400);
+    }
+    assert.equal(verified.size,0);
+    assert.equal(count('website_intake'),0);
+    assert.equal(count('website_intake_capacity'),0);
+    assert.equal(deliveries.length,0);
+  });
+}

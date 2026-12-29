@@ -100,3 +100,23 @@ export function validateSelection(event: EventV2, selection: unknown): string {
   if (!option) throw new Error('Please select one of the available coverage options.');
   return option.id;
 }
+
+// Keep the menu and server on the same set of plans. A short request that
+// fits one artist must not secretly accept an extension hidden by the planner.
+export function offeredCoverage(event: EventV2, planner: boolean): Projection {
+  const p = projectEventV2(event);
+  const fits = planner && event.children !== null && p.childrenPerArtist !== null &&
+    event.children <= p.childrenPerArtist && p.options.some(op => op.id === 'recommended' && op.artists === 1);
+  return fits ? { ...p, options: p.options.filter(op => op.id === 'recommended') } : p;
+}
+
+// Deterministic menu order keeps a retry identical after toggling a choice.
+// Never accept a partly valid set by silently dropping the other choices.
+export function quoteChoices(plan: Projection, raw: unknown): string[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > plan.options.length) {
+    throw new Error('Please select at least one option for your quote.');
+  }
+  const choices = plan.options.filter(option => raw.includes(option.id)).map(option => option.id);
+  if (choices.length !== raw.length) throw new Error('Please review your quote options.');
+  return choices;
+}

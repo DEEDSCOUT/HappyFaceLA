@@ -1,8 +1,8 @@
 // Standard service rates already include selection and chair changes. Artists
 // set up before the requested window and break down after it.
 export const CAPACITY_POLICY = {
-  version: 'capacity-v2.0',
-  minimumBookingMinutes: 90,
+  version: 'capacity-v2.1',
+  minimumBookingMinutes: 60,
   bookingIncrementMinutes: 30,
   additionalBufferMinutes: 0,
   participationPercent: 100,

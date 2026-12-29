@@ -11,10 +11,10 @@ const contact = path === '/contact/';
 const packages = path === '/packages/';
 const options = [
   ['face-painting','Face painting','Painted designs'],
-  ['balloon-twisting','Balloon twisting','Take-home creations'],
+  ['balloon-twisting','Balloon twisting','Creations to take home'],
   ['glitter-tattoos','Glitter tattoos','Sparkly stencils'],
-  ['face-gems','Face gems','Add-on with painting'],
-  ['henna','Henna','Hand-drawn designs'],
+  ['face-gems','Face gems','Add to face painting'],
+  ['henna','Henna','Designs drawn by hand'],
   ['not-sure','Help me choose','Get a custom plan'],
 ];
 const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
@@ -131,7 +131,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
             <div class="iv-grid">
               <label>City<input name="city" maxlength="100" required /></label>
               <label data-state>State<input name="state" maxlength="50" value="CA" /></label>
-              <label>5-digit ZIP<input name="zip" type="text" inputmode="numeric" maxlength="5" pattern="[0-9]{5}" required /></label>
+              <label>5 digit ZIP<input name="zip" type="text" inputmode="numeric" maxlength="5" pattern="[0-9]{5}" required /></label>
             </div>
             <label>Venue name (optional)<input name="venueName" maxlength="200" /></label>
           </fieldset>
@@ -169,7 +169,8 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
       <section data-panel="4" hidden>
         <h2 tabindex="-1" data-coverage-title>Choose your coverage</h2>
         <p data-request></p>
-        <div data-options></div>
+        <p data-compare hidden>Select one or more options. We’ll quote each one separately.</p>
+        <div data-options role="group" aria-label="Coverage options"></div>
         <p class="iv-help">These are planning options. We’ll check availability and confirm staffing in your custom quote.</p>
       </section>
     </div>

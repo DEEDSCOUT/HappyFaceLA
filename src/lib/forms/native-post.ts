@@ -21,6 +21,7 @@ const nativeRequests = new WeakSet<Request>();
 export const isNativeRequest = (request: Request) => nativeRequests.has(request);
 
 function nativeV2(data: URLSearchParams): Record<string, unknown> | null {
+  if (data.has('coverageChoices')) return null; // Multiple estimates require the enhanced planner.
   const allowed = [
     'source_page', 'intakeVersion', 'inquiryType', 'firstName', 'lastName', 'phone', 'email',
     'preferredContactMethod', 'specialRequests', 'selectedPackage', 'honeypot', 'cf-turnstile-response',

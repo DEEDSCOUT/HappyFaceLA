@@ -27,7 +27,7 @@ export function parseEventLocation(raw: unknown): EventLocation {
     throw new Error('Choose a full address or city and ZIP code.');
   }
   if (typeof zip !== 'string' || !/^\d{5}$/.test(zip) || zip === '00000') {
-    throw new Error('Enter a five-digit ZIP code.');
+    throw new Error('Enter a ZIP code with five digits.');
   }
   const full = locationMode === 'full_address';
   return {

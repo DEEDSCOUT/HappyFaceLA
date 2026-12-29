@@ -91,6 +91,7 @@ export interface CanonicalLeadInput {
   childCountBucket: string;
   childCountActual: number | null;
   // design + duration
+  minimumBookingMinutes?: number;
   designStyle: string;
   selectedDurationMinutes: number | null;
   recommendedDurationMinutes: number | null;
@@ -147,7 +148,7 @@ export interface CanonicalPlanMyPartyLead {
   travelBand?: string;
   intakeV2?: { version: '2'; gallerySlugs: string[] } & (
     | { inquiryType: 'general' }
-    | { inquiryType: 'quote'; event: EventV2; projection: Projection; coverageChoice: string | null }
+    | { inquiryType: 'quote'; event: EventV2; projection: Projection; coverageChoice: string | null; coverageChoices?: string[] }
   );
   wave4?: SubmissionAttribution;
   leadId: string;
@@ -466,7 +467,7 @@ export function buildCanonicalLead(input: CanonicalLeadInput): CanonicalPlanMyPa
   if (child.manualReviewReason) manualReviewReasons.push(child.manualReviewReason);
   if (duration.durationSource === 'manual_review') {
     manualReviewReasons.push(input.overEightHours ? 'duration_over_eight_hours' : 'duration_unknown');
-  } else if (input.selectedDurationMinutes === 60) {
+  } else if (input.selectedDurationMinutes != null && input.selectedDurationMinutes < (input.minimumBookingMinutes ?? 90)) {
     manualReviewReasons.push('duration_below_minimum');
   }
   if (travel.zone === 'manual_review') manualReviewReasons.push('travel_exceeds_standard_zone');

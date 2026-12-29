@@ -2,9 +2,9 @@ import { correction, eventControl, type Control } from './correction.ts';
 import { validIntakeEmail, validIntakePhone } from '../../lib/forms/contact-syntax.ts';
 import { draft } from './draft.ts';
 import { attachEventDate, normalizeEventDate } from './event-date.ts';
-import { availableCoverage, coverage, durationText, summary } from './view.ts';
+import { coverage, durationText, summary } from './view.ts';
 import {
-  parseEventV2, validateSelection, fullServiceCount, parseEventServices, parseEventLocation,
+  parseEventV2, offeredCoverage, quoteChoices, fullServiceCount, parseEventServices, parseEventLocation,
   parseEventAttendance, parseEventWindow, type EventV2,
 } from '../../lib/forms/event-v2.ts';
 import { requestAttempt, submitWithTimeout } from '../../lib/forms/client.ts';
@@ -34,7 +34,7 @@ export function mountIntake(form:HTMLFormElement) {
   const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles'}).format(new Date());
   date.min=today();
   attachEventDate(date,today);
-  let step:number=state?.step??1, choice:string=state?.choice??'', busy=false, finished=false;
+  let step:number=state?.step??1, choices:string[]=state?.choices??[], busy=false, finished=false;
   let missingLocation=planner && step>=3;
   const val=(name:string)=>String((form.elements.namedItem(name) as HTMLInputElement|RadioNodeList|null)?.value??'').trim();
   const isQuestion=()=>val('inquiryType')==='general';
@@ -76,7 +76,7 @@ export function mountIntake(form:HTMLFormElement) {
         parseEventLocation(e);
       }
       if(n===3)parseEventAttendance(e);
-      if(n===4)validateSelection(e,choice);
+      if(n===4)quoteChoices(offeredCoverage(e,autoCoverage),choices);
     } catch (err) {
       return fail('validation',err instanceof Error && !err.message.includes(' at ')?err.message:'Please check the details on this step.',eventControl(n,e));
     }
@@ -139,9 +139,12 @@ export function mountIntake(form:HTMLFormElement) {
       if(complete)cards(e);
     }
   }
+  function checkedChoices() {
+    return Array.from(form.querySelectorAll<HTMLInputElement>('[name=coverageChoice]:checked'),control=>control.value);
+  }
   function cards(e:EventV2) {
-    coverage(panels[3],e,choice,missingLocation,autoCoverage);
-    choice=val('coverageChoice');
+    coverage(panels[3],e,choices,missingLocation,autoCoverage);
+    choices=checkedChoices();
   }
   function show(n:number,focus=true) {
     step=n;feedback.clear();
@@ -160,7 +163,7 @@ export function mountIntake(form:HTMLFormElement) {
     if(n===4)cards(e);
     if(n===5) {
       const label=q<HTMLSelectElement>('[name=eventType]').selectedOptions[0]?.textContent||'Event';
-      summary(q('[data-summary]'),e,choice,label,missingLocation);
+      summary(q('[data-summary]'),e,choices,label,missingLocation);
       if(missingLocation)q('[data-reentry]').append(place);
       if(!demo)widget.show();
     }
@@ -169,7 +172,7 @@ export function mountIntake(form:HTMLFormElement) {
       panels[n-1].querySelector('h2')?.focus({preventScroll:true});
       form.scrollIntoView({block:'start',behavior:'instant'});
     }
-    state?.save(step,e,choice);
+    state?.save(step,e,choices);
     funnel?.step(n);
   }
   function forward() {
@@ -208,7 +211,7 @@ export function mountIntake(form:HTMLFormElement) {
       if(alreadyHandled)return;
     }
     feedback.clear();
-    if(el.name==='coverageChoice'){choice=el.value;state?.save(step,read(),choice);return}
+    if(el.name==='coverageChoice'){choices=checkedChoices();state?.save(step,read(),choices);return}
     if(el.name==='services'&&el.checked){
       for(const opt of form.querySelectorAll<HTMLInputElement>('input[name=services]')){
         if(el!==opt&&(el.value==='not-sure'||opt.value==='not-sure'))opt.checked=false;
@@ -216,14 +219,14 @@ export function mountIntake(form:HTMLFormElement) {
     }
     if(capacityFields.has(el.name) ||
        (!autoCoverage && el.closest('[data-panel="1"],[data-panel="2"],[data-panel="3"]'))){
-      choice='';q('[data-options]').replaceChildren();
+      choices=[];q('[data-options]').replaceChildren();
     }
     if(el.name==='locationMode'&&el.value==='zip_only')field('street').value='';
     if(el.name==='services'){
       for(const radio of form.querySelectorAll<HTMLInputElement>('[data-mix] input'))radio.checked=radio.defaultChecked;
     }
     if(!el.closest('[data-panel="5"]') || ['preferredContactMethod','locationMode'].includes(el.name))present();
-    state?.save(step,read(),choice);
+    state?.save(step,read(),choices);
   };
   form.addEventListener('input',changed);
   form.addEventListener('change',changed);
@@ -256,7 +259,9 @@ export function mountIntake(form:HTMLFormElement) {
         intakeVersion:'2',inquiryType:general?'general':'quote',source_page:location.pathname,
         firstName:val('firstName'),lastName:val('lastName'),email:val('email'),phone:val('phone'),
         preferredContactMethod:val('preferredContactMethod'),specialRequests:val('specialRequests'),consent:true,honeypot:'',
-        ...(!general?{...parseEventV2(read()),coverageChoice:choice,gallerySlugs:state?.gallerySlugs||[]}:{}),
+        ...(!general?{...parseEventV2(read()),
+          ...(choices.length>1?{coverageChoices:choices}:{coverageChoice:choices[0]}),
+          gallerySlugs:state?.gallerySlugs||[]}:{}),
       };
       payload.quoteRequestIdempotencyKey=await attempt.key(payload);
       payload['cf-turnstile-response']=token;
@@ -299,12 +304,11 @@ export function mountIntake(form:HTMLFormElement) {
       }
       if(step>3)parseEventAttendance(read());
       if(step===5) {
-        // An old draft can have an extension we no longer offer for a group that fits.
-        if(autoCoverage && !availableCoverage(read(),true).options.some(op=>op.id===choice)) {
-          step=4;choice='';
-        } else validateSelection(read(),choice);
+        // Revisit the menu instead of silently discarding stale alternatives.
+        try {choices=quoteChoices(offeredCoverage(read(),autoCoverage),choices)}
+        catch {step=4;choices=[]}
       }
-    }catch{step=1;choice='';missingLocation=false}
+    }catch{step=1;choices=[];missingLocation=false}
     if(step<3)missingLocation=false;
     show(step,false);
     // Preserve the initial footprint through hydration. Clear on explicit step navigation.

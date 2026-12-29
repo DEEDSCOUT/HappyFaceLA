@@ -1,5 +1,6 @@
 import { validIntakeEmail, validIntakePhone } from './contact-syntax.ts';
-import { parseEventV2, projectEventV2, validateSelection } from './event-v2.ts';
+import { offeredCoverage, parseEventV2, quoteChoices } from './event-v2.ts';
+import { CAPACITY_POLICY } from '../booking/capacity-policy.ts';
 import { verifyV2Challenge } from './challenge-v2.ts';
 import { formChanged, V2_ONLY } from './form-version.ts';
 import { isNativeRequest } from './native-post.ts';
@@ -78,11 +79,17 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
       event[field] = redactSensitiveTokens(event[field]);
     }
   }
-  // A no-script form cannot compute options. Preserve the missing preference
-  // as missing. JSON clients must explicitly select a server-derived option.
-  const coverageChoice = !event || (native && input.coverageChoice === undefined)
-    ? null : validateSelection(event, input.coverageChoice);
-  const projection = event ? projectEventV2(event) : null;
+  const planner = sourcePage === '/plan-my-party/';
+  const projection = event ? offeredCoverage(event, planner) : null;
+  const multiple = input.coverageChoices !== undefined;
+  if (multiple && (!planner || !projection || native || input.coverageChoice !== undefined ||
+      !Array.isArray(input.coverageChoices) || input.coverageChoices.length < 2)) {
+    throw new Error('Invalid quote alternatives');
+  }
+  // A native form cannot calculate coverage. Only that path can omit a choice.
+  const selections = !projection || (native && input.coverageChoice === undefined) ? []
+    : quoteChoices(projection, multiple ? input.coverageChoices : [input.coverageChoice]);
+  const coverageChoice = selections.length === 1 ? selections[0] : null;
   const chosen = projection?.options.find(option => option.id === coverageChoice);
   const minutes = chosen?.minutes ?? projection?.requestedMinutes ?? null;
   const count = event?.children ?? null;
@@ -107,6 +114,7 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
       : count <= 25 ? '19-25' : count <= 40 ? '26-40' : '40-plus',
     childCountActual: event?.countMode === 'exact' ? count : null,
     designStyle: 'not-sure',
+    minimumBookingMinutes: CAPACITY_POLICY.minimumBookingMinutes,
     selectedDurationMinutes: minutes,
     recommendedDurationMinutes: null,
     serviceWindowMinutes: minutes,
@@ -121,10 +129,12 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
     customerBudgetRaw: null,
   });
   if (event && projection) {
-    canonical.intakeV2 = { version: '2', inquiryType: 'quote', event, projection, coverageChoice, gallerySlugs };
+    canonical.intakeV2 = { version: '2', inquiryType: 'quote', event, projection, coverageChoice, gallerySlugs,
+      ...(multiple ? { coverageChoices: selections } : {}) };
     if (projection.reviewReason) canonical.manualReviewReasons.push(projection.reviewReason);
     if (projection.travelReview) canonical.manualReviewReasons.push('travel_review');
-    if (!coverageChoice) canonical.manualReviewReasons.push('coverage_not_selected');
+    if (multiple) canonical.manualReviewReasons.push('quote_alternatives');
+    else if (!coverageChoice) canonical.manualReviewReasons.push('coverage_not_selected');
   } else {
     canonical.intakeV2 = { version: '2', inquiryType: 'general', gallerySlugs };
     canonical.manualReviewReasons = [];

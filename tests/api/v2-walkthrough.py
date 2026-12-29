@@ -133,7 +133,7 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
   if expected is None:assert ctrl('coverageChoice').count()==1 and ctrl('coverageChoice').input_value()=='manual'
   else:
    assert str(expected)+' artist' in txt,txt[:130]
-   assert ('One artist —' in txt)==(expected>1)
+   assert ('One artist ·' in txt)==(expected>1)
    assert 'per station' not in txt
    if expected==1:
     assert ctrl('coverageChoice').count()==1 and ctrl('coverageChoice').is_checked()
@@ -143,7 +143,8 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
     assert 'Recommended' in txt
     assert not f.locator('[name=coverageChoice]:checked').count()
    if time=='16:00':
-    assert '90-minute' in f.locator('[data-request]').inner_text()
+    assert '1 hr requested.' in f.locator('[data-request]').inner_text()
+    assert 'minimum' not in f.locator('[data-request]').inner_text()
     assert ('4:30 PM' in txt)==(expected>1)
    if expected==3 and n==40:assert '5:30 PM' in txt
  expect()
@@ -232,6 +233,8 @@ def quick(b):
      target.tap()
      assert node.evaluate('el=>el.isConnected && el.checked')
     x('venueName').fill('Updated Hall')
+    assert f.locator('[name=coverageChoice]:checked').evaluate_all('els=>els.map(e=>e.value)')==['recommended','limited']
+    x('coverageChoice').first.uncheck()
     assert f.locator('[name=coverageChoice]:checked').input_value()=='limited'
     x('children').fill('40')
     assert not f.locator('[name=coverageChoice]:checked').count()

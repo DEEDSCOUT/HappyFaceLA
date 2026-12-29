@@ -147,6 +147,7 @@ async function run() {
       intake: '../migrations/d1/0007_phase2a_intake.sql', projection: '../migrations/d1/0008_quote_projection_key.sql' });
     await migrate(db, '../migrations/d1/0009_web_conversion_handoffs.sql');
     await migrate(db, '../migrations/d1/0011_intake_capacity_v2.sql');
+    await migrate(db, '../migrations/d1/0012_intake_quote_options.sql');
     const ledger = () => db.prepare(`SELECT immutable_lead_id, conversion_stage, issued_at, permit_sha256, accepted_at
       FROM web_conversion_handoffs_v1`).first();
     let receipt, replayRejected = false;

@@ -23,11 +23,14 @@ test('Plan My Party fits the requested hour without offering extra time for eigh
   for (const group of [['face-painting'], ['face-painting', 'face-gems'], services.slice(0, 2)]) {
     const e = parse({ services: group, children: 8, endTime: '13:00' });
     const p = availableCoverage(e, true);
-    assert.equal(p.bookingMinutes, 90);
+    assert.equal(p.bookingMinutes, 60);
     assert.deepEqual(p.options, [{ id: 'recommended', artists: 1, minutes: 60,
       capacity: group.includes('balloon-twisting') ? 8 : 12, endTime: '13:00' }]);
     assert.deepEqual(availableCoverage(e, false), projectEventV2(e));
-    assert.equal(availableCoverage(e, false).options[1].id, 'flexible');
+    assert.deepEqual(availableCoverage(e, false).options.map(op => op.id), ['recommended']);
+    const shorter = { ...e, children: 3, endTime: '12:45' };
+    assert.deepEqual(availableCoverage(shorter, true).options.map(op => op.id), ['recommended']);
+    assert.equal(availableCoverage(shorter, false).options[1].id, 'flexible');
   }
 });
 
@@ -125,7 +128,7 @@ test('step validators and the complete event parser produce the same allowlisted
 
 test('versioned capacity policy preserves all service minutes and full participation', () => {
   assert.deepEqual(CAPACITY_POLICY, {
-    version: 'capacity-v2.0', minimumBookingMinutes: 90, bookingIncrementMinutes: 30,
+    version: 'capacity-v2.1', minimumBookingMinutes: 60, bookingIncrementMinutes: 30,
     additionalBufferMinutes: 0, participationPercent: 100,
     setupInsideServiceWindow: false, breakdownInsideServiceWindow: false,
     maxMinutes: 480, maxChildren: 200, minutesPerChild: { 1: 5, 2: 7, 3: 9 },
@@ -148,7 +151,7 @@ test('40 children over two hours need 2, 3 or 4 artists after whole-child roundi
     [1, 5, 24, 2, 210], [2, 7, 17, 3, 150], [3, 9, 13, 4, 150],
   ]) {
     const p = project({ services: services.slice(0, count) });
-    assert.equal(p.policyVersion, 'capacity-v2.0');
+    assert.equal(p.policyVersion, 'capacity-v2.1');
     assert.equal(p.minutesPerChild, rate);
     assert.equal(p.childrenPerArtist, perArtist);
     assert.equal(p.reviewReason, null);
@@ -164,15 +167,14 @@ test('40 children over two hours need 2, 3 or 4 artists after whole-child roundi
   }
 });
 
-test('10 paintings with gems fit an hour but the minimum is offered separately', () => {
+test('10 paintings with gems fit one bookable hour without an unnecessary alternative', () => {
   const p = project({ services: ['face-painting', 'face-gems'], children: 10, endTime: '13:00' });
   assert.equal(p.requestedMinutes, 60);
-  assert.equal(p.bookingMinutes, 90);
+  assert.equal(p.bookingMinutes, 60);
   assert.equal(p.minutesPerChild, 5);
   assert.equal(p.childrenPerArtist, 12);
   assert.deepEqual(p.options, [
     { id: 'recommended', artists: 1, minutes: 60, capacity: 12, endTime: '13:00' },
-    { id: 'flexible', artists: 1, minutes: 90, capacity: 18, endTime: '13:30' },
   ]);
 });
 
@@ -328,7 +330,7 @@ test('staffing and proposed extensions are minimal across all 576,000 supported 
         for (let children = 1; children <= 200; children++) {
           const p = projectEventV2({ ...event, endTime, children });
           assert.equal(p.requestedMinutes, m);
-          assert.equal(p.bookingMinutes, Math.max(90, 30 * Math.ceil(m / 30)));
+          assert.equal(p.bookingMinutes, Math.max(60, 30 * Math.ceil(m / 30)));
           if (m < speed) {
             assert.equal(p.reviewReason, 'short_window');
             continue;
@@ -347,7 +349,7 @@ test('staffing and proposed extensions are minimal across all 576,000 supported 
           // station. The production code searches available increments instead.
           const fewer = recommendation.artists / stations - 1;
           const required = fewer > 0 ? Math.ceil(children / fewer) * speed : Infinity;
-          const earliest = m < 90 ? 90 : 30 * Math.ceil(required / 30);
+          const earliest = m < 60 ? 60 : 30 * Math.ceil(required / 30);
           const flexible = p.options.find(o => o.id === 'flexible');
           if (earliest <= 480) {
             assert.equal(flexible.minutes, earliest);

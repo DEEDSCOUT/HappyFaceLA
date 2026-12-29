@@ -39,12 +39,17 @@ export function draft(form:HTMLFormElement) {
   // Revisit coverage when a pre-update draft was based on different participation or stations.
   const changedPlan=saved && form.hasAttribute('data-auto-coverage') &&
     (saved.allServices!=='yes'||saved.staffingModel!=='multi_skill');
+  // Old drafts contain a scalar. Keep only menu IDs and never echo arbitrary storage.
+  const raw:unknown[]=Array.isArray(saved?.choice)?saved.choice:[saved?.choice];
+  const choices=['recommended','limited','flexible','manual'].filter(id=>raw.includes(id));
+  const stale=changedPlan || choices.length!==raw.length;
   return {
     gallerySlugs,
-    step: changedPlan?Math.min(saved.step,4):saved?.step??1, choice: changedPlan?'':saved?.choice??'',
+    step: saved && stale?Math.min(saved.step,4):saved?.step??1, choices: stale?[]:choices,
     // Explicit non-contact field list. Never persist free text, city, ZIP, place,
     // street, challenges, contact information, questions or form serialization.
-    save(step:number,e:EventV2,choice:string) {
+    save(step:number,e:EventV2,choices:string[]) {
+      const choice=choices.length===1?choices[0]:choices;
       const {eventType,eventDate,startTime,endTime,timeUnsure,locationMode,countMode,children,allServices,staffingModel,services}=e;
       try {sessionStorage.setItem(slot,JSON.stringify({at:Date.now(),step,eventType,eventDate,startTime,endTime,timeUnsure,
         locationMode,countMode,children,allServices,staffingModel,services,gallerySlugs,choice}))}catch { /* form stays in memory */ }
