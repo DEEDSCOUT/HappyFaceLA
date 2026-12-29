@@ -8,7 +8,7 @@ import {scanOutcomeMeasurementSecurity} from '../../scripts/scan-outcome-measure
 
 const original = resolve(import.meta.dirname,'../..');
 const contact = 'tests/api/text-actions.mjs';
-const assetCounts = new Map([['scripts/intake-assets.json',1],['tests/api/asset-continuity.mjs',0]]);
+const assetCounts = new Map([['scripts/intake-assets.json',1],['tests/api/asset-continuity.mjs',1]]);
 const bridge = 'scripts/retained-bridge.mjs';
 const mobile = 'tests/api/v2-mobile-layout.py';
 const receiptTest='tests/api/intake-v2.mjs';
@@ -26,8 +26,14 @@ test('classified lines remain visible and extra sources cannot borrow trust',()=
     assert.equal(result.reviewed_findings.filter(hit=>hit.file===file && hit.reason.includes('checksum')).length,count);
   }
   assert.equal(result.reviewed_findings.filter(hit=>hit.file===mobile && hit.reason==='public SMS contact').length,4);
-  // The current bundle digest contains no phone-like sequence. It must have no exemption.
-  assert.equal(result.raw_findings.filter(hit=>hit.file===bridge).length,0);
+  // The same newly pinned inventory contains one numeric run on each verifier line.
+  assert.equal(result.raw_findings.filter(hit=>hit.file===bridge).length,1);
+  assert.equal(result.reviewed_findings.filter(hit=>hit.file===bridge && hit.reason==='verified release inventory checksum').length,1);
+  for(const file of [bridge,'tests/api/asset-continuity.mjs']){
+    const raw=result.raw_findings.filter(hit=>hit.file===file);
+    assert.equal(raw.length,1);
+    assert.equal(raw[0].rule,'non_fixture_phone_literal');
+  }
   assert.ok(result.findings.some(hit=>hit.file===contact && hit.rule==='non_fixture_phone_literal'));
   assert.equal(result.reviewed_findings.filter(hit=>hit.file===widgetTest && hit.reason==='CSP expectation test').length,2);
   assert.equal(result.reviewed_findings.filter(hit=>hit.file===receiptTest && hit.reason==='literal redaction fixture').length,1);

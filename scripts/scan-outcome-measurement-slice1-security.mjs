@@ -60,10 +60,20 @@ function canonicalJson(value) {
 // ordered pairs of rule and matching added line. Neither path nor rule alone
 // admits anything. Raw findings remain in the report without values.
 const reviewed = new Map(Object.entries({
+  "scripts/retained-bridge.mjs": [
+    "verified release inventory checksum",
+    1,
+    "6E1ysOwsd35qVkYhjPcnbmAoonGo9gpoqS2tdd9KKAA="
+  ],
+  "tests/api/asset-continuity.mjs": [
+    "verified release inventory checksum",
+    1,
+    "jR4ieTPQQIeO/SGswCo3gPICqEegcfnfL7vcHieB7uU="
+  ],
   "scripts/intake-assets.json": [
     "verified static asset checksum",
     1,
-    "NSQW1TW0WMtNJLKadFwE+QOppWjz6svFJ9Hx5ND3jsY="
+    "8jcYoDdyCQgTeahSYBrteiPgAEuAD5lHFcySTe3SjcY="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",
@@ -83,7 +93,7 @@ const reviewed = new Map(Object.entries({
   "tests/api/intake-v2.mjs": [
     "literal redaction fixture",
     1,
-    "xx2Ln/5IAO4ytcjlOVeqgsqCL5e/kiARKVyN5B+/5oY="
+    "fyc+LrpotuNrWrdCJbe3x8BOSyelWs5KQsSkdEnJDSE="
   ],
   "tests/api/text-actions.mjs": [
     "public SMS contact",
