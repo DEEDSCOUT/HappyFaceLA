@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { normalizeEventDate } from '../../src/components/intake/event-date.ts';
 import { CAPACITY_POLICY } from '../../src/lib/booking/capacity-policy.ts';
 import {
   fullServiceCount, parseEventAttendance, parseEventLocation, parseEventServices, parseEventV2,
@@ -16,6 +17,30 @@ const base = {
 const parse = changes => parseEventV2({ ...base, ...changes });
 const project = changes => projectEventV2(parse(changes));
 const invalid = changes => assert.throws(() => parse(changes));
+
+test('native and manually typed event dates use the same ISO calendar day', () => {
+  for (const raw of ['11/25/2027', ' 11/25/2027 ', '11252027', '2027-11-25']) {
+    assert.equal(normalizeEventDate(raw), '2027-11-25');
+    assert.equal(parse({ eventDate: normalizeEventDate(raw) }).eventDate, '2027-11-25');
+  }
+  assert.equal(normalizeEventDate('2/9/2028'), '2028-02-09');
+  assert.equal(normalizeEventDate('02/29/2028'), '2028-02-29');
+  for (const raw of ['', '11/25/27', '02/29/2027', '04/31/2028', '2027-02-29', '25/11/2027', '11/25/2027x']) {
+    assert.equal(normalizeEventDate(raw), '');
+  }
+  invalid({ eventDate: '11/25/2027' });
+});
+
+test('quarter hours retain the requested times across noon, short and non-rounded windows', () => {
+  for (const [startTime, endTime, minutes] of [
+    ['08:15','09:45',90], ['11:45','13:15',90], ['22:45','23:30',45], ['07:15','09:00',105],
+  ]) {
+    const event = parse({ startTime, endTime });
+    assert.deepEqual([event.startTime, event.endTime], [startTime, endTime]);
+    assert.equal(projectEventV2(event).requestedMinutes, minutes);
+  }
+  invalid({startTime:'09:45',endTime:'09:15'});
+});
 
 test('half-hour selections preserve the exact requested window across noon and at both limits', () => {
   for (const [startTime, endTime, minutes] of [

@@ -18,9 +18,9 @@ const options = [
 ];
 const tabs = ['Services', 'When & where', 'Guests', 'Coverage', 'Review'];
 // Pacific wall-clock values are independent of the visitor's clock and time zone.
-const times = Array.from({length: 34}, (_, i) => {
-  const hour = 7 + Math.floor(i / 2);
-  const minutes = i % 2 ? '30' : '00';
+const times = Array.from({length: (23 * 60 + 30 - 7 * 60) / 15 + 1}, (_, i) => {
+  const hour = 7 + Math.floor(i / 4);
+  const minutes = String((i % 4) * 15).padStart(2, '0');
   return {
     value: String(hour).padStart(2, '0') + ':' + minutes,
     label: (hour % 12 || 12) + ':' + minutes + (hour < 12 ? ' AM' : ' PM'),
@@ -84,18 +84,36 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
       </section>
       <section data-panel="2" hidden={planner}>
         <h2 tabindex="-1">When and where?</h2>
-        <label>Event date<input type="date" name="eventDate" required /></label>
+        <div class="iv-date">
+          <div class="iv-date-row">
+            <label>Event date<input type="date" name="eventDate" required /></label>
+            <button type="button" data-calendar-toggle hidden aria-expanded="false" aria-label="Choose event date">
+              <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2"/>
+              </svg>
+            </button>
+          </div>
+          <div data-calendar hidden role="group" aria-label="Event date calendar">
+            <div class="iv-month">
+              <button type="button" data-prev-month aria-label="Previous month">‹</button>
+              <strong data-month aria-live="polite"></strong>
+              <button type="button" data-next-month aria-label="Next month">›</button>
+            </div>
+            <div class="iv-days" aria-hidden="true">{['Su','Mo','Tu','We','Th','Fr','Sa'].map(day => <span>{day}</span>)}</div>
+            <div class="iv-days" data-days></div>
+          </div>
+        </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <label>Service start
             <select name="startTime">
               <option value="">Select start time</option>
-              {times.slice(0, -1).map(({value, label}) => <option value={value}>{label}</option>)}
+              {times.slice(0, -2).map(({value, label}) => <option value={value}>{label}</option>)}
             </select>
           </label>
           <label>Service end
             <select name="endTime">
               <option value="">Select end time</option>
-              {times.slice(1).map(({value, label}) => <option value={value}>{label}</option>)}
+              {times.slice(2).map(({value, label}) => <option value={value}>{label}</option>)}
             </select>
           </label>
         </div>

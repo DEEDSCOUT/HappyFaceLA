@@ -36,8 +36,8 @@ function checkTimeSelects(form, route) {
     assert.equal(select.parentNode.tagName, 'label', route);
     const start = name === 'startTime';
     const expected = [['', start ? 'Select start time' : 'Select end time']];
-    for (let m = start ? 420 : 450; m <= (start ? 1380 : 1410); m += 30) {
-      const h = Math.floor(m / 60), mm = m % 60 === 0 ? '00' : '30';
+    for (let m = start ? 420 : 450; m <= (start ? 1380 : 1410); m += 15) {
+      const h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0');
       expected.push([String(h).padStart(2, '0') + ':' + mm,
         (h % 12 || 12) + ':' + mm + (h >= 12 ? ' PM' : ' AM')]);
     }

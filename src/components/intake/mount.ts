@@ -1,6 +1,7 @@
 import { correction, eventControl, type Control } from './correction.ts';
 import { validIntakeEmail, validIntakePhone } from '../../lib/forms/contact-syntax.ts';
 import { draft } from './draft.ts';
+import { attachEventDate, normalizeEventDate } from './event-date.ts';
 import { coverage, durationText, summary } from './view.ts';
 import {
   parseEventV2, validateSelection, fullServiceCount, parseEventServices, parseEventLocation,
@@ -31,6 +32,7 @@ export function mountIntake(form:HTMLFormElement) {
   const date=field('eventDate');
   const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles'}).format(new Date());
   date.min=today();
+  attachEventDate(date,today);
   let step:number=state?.step??1, choice:string=state?.choice??'', busy=false, finished=false;
   let missingLocation=planner && step>=3;
   const val=(name:string)=>String((form.elements.namedItem(name) as HTMLInputElement|RadioNodeList|null)?.value??'').trim();
@@ -41,7 +43,7 @@ export function mountIntake(form:HTMLFormElement) {
     const unsure=field('timeUnsure').checked;
     const full=val('locationMode')==='full_address';
     return {
-      eventType:val('eventType'),services,eventDate:val('eventDate'),timeUnsure:unsure,
+      eventType:val('eventType'),services,eventDate:normalizeEventDate(val('eventDate')),timeUnsure:unsure,
       startTime:unsure?'':val('startTime'),endTime:unsure?'':val('endTime'),
       locationMode:full?'full_address':'zip_only',city:val('city'),zip:val('zip'),venueName:val('venueName'),
       street:full?val('street'):'',state:full?val('state'):'',
@@ -66,6 +68,7 @@ export function mountIntake(form:HTMLFormElement) {
     try {
       if(n===1)parseEventServices(e);
       if(n===2) {
+        if(!e.eventDate && date.type==='text')return fail('validation','Use MM/DD/YYYY or choose a valid date from the calendar.','eventDate');
         parseEventWindow(e);
         if(e.eventDate<today())return fail('past_date','Please choose today or a future date.','eventDate');
         parseEventLocation(e);
@@ -276,7 +279,7 @@ export function mountIntake(form:HTMLFormElement) {
       parseEventServices(read());
       if(step>2) {
         parseEventWindow(read());
-        if(date.value<today())step=2;
+        if(read().eventDate<today())step=2;
       }
       if(step>3)parseEventAttendance(read());
       if(step===5)validateSelection(read(),choice);

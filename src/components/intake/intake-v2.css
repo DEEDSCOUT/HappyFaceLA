@@ -7,6 +7,18 @@
 .v2-quick summary{cursor:pointer;text-align:center;font-weight:600;text-decoration:underline;color:var(--accent);margin:1em 0}
 .iv2{border:1px solid var(--rule);padding:clamp(1rem,4vw,2rem);background:white;border-radius:1.3rem;box-shadow:0 8px 32px #1028430a;min-width:0;scroll-margin-top:6.8rem;overflow-wrap:anywhere;container-type:inline-size}
 .iv2 [hidden]{display:none!important}
+.iv-date-row{display:flex;gap:.4rem;align-items:flex-end}
+.iv-date-row label{flex:1}
+.iv2 button[data-calendar-toggle]{display:grid;place-items:center;width:46px;padding:0;border:1px solid #a9b9cb;background:#f6f9fd}
+.iv2 [data-calendar]{background:#fff;border:1px solid var(--rule);border-radius:1rem;margin-top:.45rem;max-width:24rem;padding:.45rem;box-shadow:0 3px 12px #1529420c}
+.iv-month{display:flex;align-items:center;justify-content:space-between}
+.iv-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center;font-size:.82rem;color:var(--quiet)}
+.iv2 .iv-month button{padding:0;width:44px;font-size:1.5rem}
+.iv2 .iv-days button{padding:0;min-height:40px;color:var(--ink);font-size:.95rem;border-radius:.6rem}
+.iv2 [data-calendar] button:disabled{cursor:default;opacity:.43}
+.iv2 [data-calendar] button:enabled:hover{background:#fff0e6}
+.iv2 .iv-days button[aria-current]{border:1px solid var(--accent)}
+.iv2 .iv-days button[aria-pressed=true]:enabled{background:var(--accent);color:#fff}
 .iv-preview{font-size:.8rem;background:#fff5df;padding:.6rem .9rem;color:#7a4005;border-radius:.65rem;margin-bottom:1rem;text-align:center;font-weight:700}
 .iv-guide>div:first-child,.iv-actions,.iv2 dl>div{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
 .iv-guide>div:first-child span{color:var(--quiet);font-weight:600;font-size:.9rem}
