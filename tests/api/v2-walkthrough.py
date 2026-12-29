@@ -9,6 +9,15 @@ offline=Path(sys.argv[1]).resolve().as_uri() if len(sys.argv)>1 else None
 date_str=(date.today()+timedelta(days=65)).isoformat()
 clock="""window.cls=0;window.csp=0;addEventListener('securitypolicyviolation',()=>window.csp++);
 if(PerformanceObserver.supportedEntryTypes?.includes("layout-shift"))new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput)window.cls+=e.value}).observe({type:'layout-shift',buffered:true})"""
+def check_receipt(form):
+ # Visibility alone permits off-screen text or text behind a sticky header.
+ assert form.locator('[data-success]').evaluate("""el=>{
+  const r=el.getBoundingClientRect();
+  return document.activeElement===el && r.top>=0 && r.bottom<=innerHeight &&
+   [r.top+12,r.top+r.height/2,r.bottom-12].every(y=>
+     el.contains(document.elementFromPoint(r.left+r.width/2,y)));
+ }""")
+
 def check_mix(form,answer,staffing='multi_skill'):
  # The native fallback must submit a single answer for each question.
  assert form.evaluate("""form => {
@@ -156,6 +165,7 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
  f.locator('[data-send]').click()
  f.locator('[data-success]').wait_for()
  assert 'No request was sent' in f.locator('[data-success]').inner_text()
+ check_receipt(f)
  safe()
  c.close()
  print('PASS',run,'CLS',scores,flush=True)
@@ -208,6 +218,7 @@ def quick(b):
   x('firstName').fill('Synthetic');x('lastName').fill('Fixture');x('email').fill('local@example.test')
   x('consent').check()
   f.locator('[data-send]').click();f.locator('[data-success]').wait_for()
+  check_receipt(f)
   assert not errors and not p.evaluate('window.csp') and not urlsplit(p.url).query
  print('PASS 8 quick forms, general without event fields and 7 quotes, zero egress')
  c.close()

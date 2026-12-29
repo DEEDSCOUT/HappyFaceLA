@@ -224,7 +224,11 @@ export function mountIntake(form:HTMLFormElement) {
     const done=(message:string)=>{
       finished=true;state?.clear();attempt.complete();
       form.reset();q('[data-inner]').hidden=true;
-      const ok=q('[data-success]');ok.hidden=false;ok.textContent=message;ok.focus();
+      const ok=q('[data-success]');ok.hidden=false;ok.textContent=message;
+      // Collapsing the form can leave focus on a receipt above the viewport,
+      // especially on WebKit. Reveal it once, without a resize/scroll handler.
+      ok.focus({preventScroll:true});
+      ok.scrollIntoView({block:'center',behavior:'instant'});
     };
     if(demo){done('Preview complete. Your selections passed local validation. No request was sent.');return}
     busy=true;submit.disabled=true;
