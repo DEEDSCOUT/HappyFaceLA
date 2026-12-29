@@ -114,7 +114,7 @@ export function offeredCoverage(event: EventV2, planner: boolean): Projection {
 // Never accept a partly valid set by silently dropping the other choices.
 export function quoteChoices(plan: Projection, raw: unknown): string[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > plan.options.length) {
-    throw new Error('Please select at least one option for your quote.');
+    throw new Error('Please select one or more options for your quote.');
   }
   const choices = plan.options.filter(option => raw.includes(option.id)).map(option => option.id);
   if (choices.length !== raw.length) throw new Error('Please review your quote options.');

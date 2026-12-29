@@ -150,7 +150,8 @@ def test(browser,mobile,run,services,n,expected,blocked=False,full=False,time='1
  expect()
  if run=='two':
   go();phase(4)
-  assert 'select' in f.locator('[data-error]').inner_text().lower()
+  assert f.locator('[data-error]').inner_text().strip()=='Please select one or more options for your quote.'
+  assert ctrl('coverageChoice').first.evaluate('(c)=>c===document.activeElement')
  if reload:
   p.reload();f.wait_for();phase(4);expect();scores.append(safe())
   assert not f.locator('[value=balloon-twisting]').is_checked()
