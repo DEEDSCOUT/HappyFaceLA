@@ -129,7 +129,18 @@ function element() {
     append() {}, toggleAttribute() {}, replaceChildren(...nodes) { this.children = nodes; },
   };
 }
-function fixture({ planner }, index) {
+function fixture({ planner }, index, dateType) {
+  const toggle = { ...element(), hidden: true };
+  const wrap = {
+    ...element(),
+    querySelector(selector) {
+      if (selector === '[data-calendar-toggle]') return toggle;
+      assert.ok(['[data-calendar]', '[data-days]', '[data-prev-month]', '[data-next-month]', '[data-month]'].includes(selector));
+      return element();
+    },
+  };
+  const eventDate = { ...element(), type: dateType, name: 'eventDate', value: '',
+    closest(selector) { assert.equal(selector, '.iv-date'); return wrap; } };
   const host = { ...element(), dataset: { sitekey: 'fixture-' + index }, clientWidth: index ? 360 : 280,
     getClientRects: () => [{}] };
   const form = {
@@ -139,6 +150,7 @@ function fixture({ planner }, index) {
     closest: () => null,
     querySelector(selector) {
       if (selector === 'div[data-challenge]') return host;
+      if (selector === '[name="eventDate"]') return eventDate;
       return { ...element(), checked: selector === '[name="timeUnsure"]', selectedOptions: [] };
     },
     querySelectorAll(selector) {
@@ -147,12 +159,13 @@ function fixture({ planner }, index) {
       return [];
     },
   };
-  return { host, form };
+  eventDate.form = form;
+  return { host, form, toggle };
 }
 
-async function mount(route, read) {
+async function mount(route, read, dateType = 'date') {
   const { forms, entry } = inspect(route, v2.pages.get(route), 'v2');
-  const fixtures = forms.map(fixture);
+  const fixtures = forms.map((item, index) => fixture(item, index, dateType));
   const created = [], scripts = [], renders = [];
   const document = {
     ...element(), head: { append: node => scripts.push(node) },
@@ -197,7 +210,8 @@ async function mount(route, read) {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(created.filter(tag => tag === 'style').length, 0, 'first-party style injection');
   assert.equal(renders.length, forms.length);
-  for (const { host } of fixtures) {
+  for (const { host, toggle } of fixtures) {
+    assert.equal(toggle.hidden, dateType === 'date');
     const render = renders.find(r => r.slot === host.children[0]);
     assert.ok(render);
     assert.equal(render.options.sitekey, host.dataset.sitekey);
@@ -209,6 +223,7 @@ async function mount(route, read) {
 
 for (const route of routes) {
   test(route + ' mounts each widget once without injecting a style element', () => mount(route, v2.read));
+  test(route + ' also mounts safely with the text date fallback', () => mount(route, v2.read, 'text'));
 }
 
 test('reject a style element injected by the first-party module', async () => {
