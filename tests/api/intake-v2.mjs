@@ -8,6 +8,8 @@ import { onRequest as quote } from '../../functions/api/quote-request.ts';
 import { onRequest as confirm } from '../../functions/api/intake/confirm-effect.ts';
 import { receiveConversion } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { CAPACITY_COLUMNS } from '../../src/lib/quote-request/notification-v2.ts';
+import { deriveTravel } from '../../src/lib/quote-request/canonical-lead.ts';
+import { makeCandidate } from '../../src/lib/quote-request/intake-effects.ts';
 import { HIRE, LEAD_PAGES } from '../../src/lib/forms/payload.ts';
 import { gmailDraft, legacyColumns, legacyRow, positions, rawAppend } from '../fixtures/v2/receiver.mjs';
 
@@ -33,6 +35,8 @@ const base = source_page => ({
   coverageChoice: 'recommended',
 });
 const granted = { consent: { analytics_storage: 'granted', ad_storage: 'granted', ad_user_data: 'granted' } };
+const summaryRows = html => [...html.matchAll(/<th scope="row">([^<]+)<\/th><td>([^<]+)<\/td>/g)]
+  .map(([, label, value]) => [label, value]);
 
 function setup(t, { legacy = false, upgraded = true } = {}) {
   const db = createDb();
@@ -339,7 +343,9 @@ test('all form sources require V2 and only Contact accepts a general question', 
   assert.deepEqual(row.slice(42), ['2', 'general', ...Array(22).fill('')]);
   const { html } = gmailDraft(candidate, 'fallback');
   assert.ok(html.startsWith('<h2>General question</h2>') && html.includes('A question?'));
-  assert.ok(!html.includes('Recommended staffing') && !html.includes('Location / ZIP'));
+  assert.deepEqual(summaryRows(html).map(([label]) => label),
+    ['Question', 'Reference', 'Source', 'Name', 'Email', 'Contact preference']);
+  assert.equal(candidate.travel_note, null);
   assert.throws(() => rawAppend(row.slice(0, 42), { ...candidate, participating_children: 20 }));
 });
 
@@ -417,9 +423,25 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   const draft = gmailDraft(candidate, 'fallback');
   assert.equal(draft.replyTo, email);
   assert.equal(draft.html, candidate.owner_summary_html);
-  assert.deepEqual([...draft.html.matchAll(/<th scope="row">([^<]+)<\/th>/g)].slice(0, 6).map(match => match[1]),
-    ['Customer selection', 'Requested window', 'Recommended staffing', 'One artist with limited coverage',
-      'Flexible time alternative', 'Location / ZIP']);
+  const rows = summaryRows(draft.html);
+  assert.deepEqual(rows.slice(0, 7), [
+    ['Customer request', 'birthday party · 2099-03-16'],
+    ['Requested window', '12:00 to 13:30 PT (90 min)'],
+    ['Participating children', 'About 19'],
+    ['Services', 'face painting, face gems'],
+    ['Package interest', 'Family &amp; friends'],
+    ['Gallery choices', 'festival-stars'],
+    ['Event location', '=1+1, One &amp; Two, Fixture, CA, 01234'],
+  ]);
+  assert.deepEqual(rows.slice(8, 15), [
+    ['Option to quote', 'Serve everyone · 2 artists × 90 min · ends 13:30 PT · capacity 36'],
+    ['Unselected alternative', 'Limited coverage · 1 artist × 90 min · ends 13:30 PT · capacity 18'],
+    ['Unselected alternative', 'Flexible end · 1 artist × 120 min · ends 14:00 PT · capacity 24'],
+    ['Travel fee', 'ZIP 01234 alone is enough to calculate any travel fee.'],
+    ['Regional review', 'Check the service area and availability.'],
+    ['Planner assumptions', 'Estimates only. Confirm staffing and availability.'],
+    ['Estimated pace', '5 min per child'],
+  ]);
   assert.equal(gmailDraft({ ...candidate, email: email + '\r\nBcc: invalid' }, 'fallback').replyTo, 'fallback');
   assert.ok(draft.html.includes('One &amp; Two') && draft.html.includes('&lt;b&gt; &amp; &quot;quoted&quot; &#39;notes&#39;&lt;/b&gt;'));
   assert.ok(!draft.html.includes('<b>') && !draft.html.includes('$'));
@@ -431,6 +453,105 @@ test('escaped owner summary and complete RAW AQ–BN extension preserve the orig
   }
   assert.throws(() => rawAppend(prior.slice(1), candidate));
   assert.throws(() => rawAppend(prior, { ...candidate, website_lead_id: random() }));
+});
+
+test('travel needs only a five-digit ZIP, with no inferred price, distance or territory change', () => {
+  for (const zip of ['90001', '01234']) {
+    const alone = deriveTravel(null, false, false, zip);
+    assert.deepEqual(alone, {
+      source: 'event_zip', note: 'ZIP ' + zip + ' alone is enough to calculate any travel fee.',
+      feeCents: null, zone: 'unknown',
+    });
+    assert.deepEqual(deriveTravel(null, false, true, zip), alone);
+    assert.deepEqual(deriveTravel(null, true, true, zip), alone);
+    for (const miles of [0, 20, 21, 40, 41, 60, 61]) {
+      const withZip = deriveTravel(miles, false, false, zip);
+      const legacy = deriveTravel(miles, true, true);
+      assert.deepEqual([withZip.feeCents, withZip.zone], [legacy.feeCents, legacy.zone]);
+    }
+  }
+  for (const zip of [null, undefined, '00000', '1234', '123456', '1234a', 90001]) {
+    const travel = deriveTravel(null, false, false, zip);
+    assert.equal(travel.source, 'not_enough_data');
+    assert.doesNotMatch(travel.note, /address|street|city/i);
+  }
+});
+
+test('travel instructions agree across saved quotes, owner summaries and RAW columns, including older V2 receipts', async t => {
+  const { post, deliveries, saved } = setup(t);
+  for (const [zip, state, review] of [['90001', '', false], ['90001', 'CA', false],
+    ['90001', 'NV', true], ['01234', '', true]]) {
+    const body = { ...base('/plan-my-party/'), zip,
+      ...(state ? { locationMode: 'full_address', street: '1 Example', state } : {}) };
+    const result = await post(quote, body);
+    assert.ok(result.persisted);
+    const receipt = saved(result.lead_id);
+    const { candidate } = deliveries.at(-1);
+    const row = rawAppend(legacyRow(candidate), candidate).values[0];
+    const note = 'ZIP ' + zip + ' alone is enough to calculate any travel fee.';
+    assert.deepEqual([receipt.travelSource, receipt.travelNote], ['event_zip', note]);
+    assert.deepEqual([row[30], row[32], row[47], row[62]], ['event_zip', note, zip, review]);
+    assert.equal(candidate.travel_review, review);
+    assert.equal(candidate.manual_review_reasons.includes('travel_review'), review);
+    assert.equal(candidate.travel_fee_estimate_cents, null);
+    assert.equal(candidate.travel_miles, null);
+    const { html } = gmailDraft(candidate, 'fallback');
+    assert.ok(html.includes(note));
+    assert.equal(html.includes('Regional review'), review);
+    assert.equal(html.includes('1 Example'), Boolean(state));
+    assert.doesNotMatch(html, /Stale value|Stale state|address needed/i);
+    const old = { ...receipt, travelSource: 'city_estimate', travelNote: 'Obsolete instructions' };
+    const repaired = makeCandidate(old);
+    assert.equal(repaired.travel_note, note);
+    assert.equal(gmailDraft(repaired, 'fallback').html, html);
+    assert.equal(old.travelNote, 'Obsolete instructions');
+  }
+});
+
+test('manual review and unknown counts never invent staffing, end times or participant totals', async t => {
+  const { post, deliveries } = setup(t);
+  for (const [patch, reason] of [
+    [{ countMode: 'unsure', children: 99 }, 'Confirm the number of participating children.'],
+    [{ timeUnsure: true, startTime: '', endTime: '' }, 'Confirm the service times.'],
+    [{ services: ['not-sure'] }, 'Confirm the requested services.'],
+    [{ services: ['face-painting', 'balloon-twisting'], allServices: 'no' }, 'Confirm which activities each child will try.'],
+  ]) {
+    const result = await post(lead, { ...base('/contact/'), ...patch, coverageChoice: 'manual' });
+    assert.ok(result.persisted);
+    const { candidate } = deliveries.at(-1);
+    const { html } = gmailDraft(candidate, 'fallback');
+    const rows = Object.fromEntries(summaryRows(html));
+    assert.equal(rows['Manual review'], reason);
+    assert.equal(rows['Option to quote'], 'Custom staffing review');
+    assert.equal(rows['Participating children'], patch.countMode ? 'Unknown' : '19');
+    if (patch.timeUnsure) assert.equal(rows['Requested window'], 'Timing to be confirmed');
+    assert.doesNotMatch(html, /99 children|Selected minutes|Selected artists|Unselected alternative|Estimated pace|capacity |null/);
+    assert.equal(candidate.required_artist_count, null);
+    assert.equal(candidate.selected_capacity, null);
+    assert.equal(candidate.selected_end_time, null);
+  }
+});
+
+test('planner assumptions are distinct from requests, including minimum bookings and stations', async t => {
+  const { post, deliveries } = setup(t);
+  const services = ['face-painting', 'balloon-twisting'];
+  for (const [handler, page, staffingModel, model, pace] of [
+    [quote, '/plan-my-party/', 'multi_skill', 'Same artist for all services', '7 min per child'],
+    [lead, '/contact/', 'dedicated_stations', 'Separate stations', '5 min per child per station'],
+  ]) {
+    const result = await post(handler, { ...base(page), services, staffingModel, endTime: '12:45', children: 4 });
+    assert.ok(result.persisted);
+    const { html } = gmailDraft(deliveries.at(-1).candidate, 'fallback');
+    const rows = Object.fromEntries(summaryRows(html));
+    assert.ok(html.indexOf('Planner assumptions') > html.indexOf('Option to quote'));
+    assert.ok(html.indexOf('Service mix') > html.indexOf('Planner assumptions'));
+    assert.equal(rows['Service mix'], 'All services per child');
+    assert.equal(rows['Staffing model'], model);
+    assert.equal(rows['Estimated pace'], pace);
+    assert.equal(rows['Requested window'], '12:00 to 12:45 PT (45 min)');
+    assert.match(rows['Option to quote'], /45 min · ends 12:45 PT · capacity \d+ · book 60 min per artist/);
+    if (handler === quote) assert.doesNotMatch(html, /Unselected alternative|Flexible end/);
+  }
 });
 
 test('receiver rejects ambiguous versions, malformed rows, invalid summaries and unsafe Reply-To values', async t => {
@@ -505,6 +626,9 @@ test('native form uses the same checks, no invented coverage choice, no leaked f
   assert.equal(row.selected_artists, null);
   assert.equal(row.review_reason, 'coverage_not_selected');
   assert.equal(candidate.coverage_choice, null);
+  const html = gmailDraft(candidate, 'fallback').html;
+  assert.match(html, /No option selected. Confirm coverage/);
+  assert.doesNotMatch(html, /Option to quote|Selected option/);
   data.set('cf-turnstile-response', random());
   assert.equal((await post(lead, data)).status, 200);
   assert.equal(count('website_intake'), 1);
@@ -576,6 +700,9 @@ for (const [flow, handler] of [['guided',quote],['single page',lead]]) {
       assert.equal(row.booking_minutes,90);
       assert.equal(row.selected_minutes,90);
       assert.equal(row.selected_end_time,'13:30');
+      const legacySummary = Object.fromEntries(summaryRows(gmailDraft(deliveries.at(-1).candidate, 'fallback').html));
+      assert.match(legacySummary['Option to quote'], /Flexible end · 1 artist × 90 min · ends 13:30 PT · capacity 18/);
+      assert.ok(legacySummary['Requested window'].includes('12:00 to ' + endTime));
       const dup=await post(handler,{...legacy,'cf-turnstile-response':random()});
       assert.ok(dup.duplicate && dup.lead_id===result.lead_id);
       const fresh={...base('/plan-my-party/'),children:endTime==='12:30'?4:8,endTime};
@@ -685,6 +812,23 @@ for (const handler of [quote,lead]) {
       const row=rawAppend(legacyRow(candidate),candidate).values[0];
       assert.equal(row.length,66);
       assert.equal(row[60],wanted.join(', '));
+      const draft = gmailDraft(candidate, 'fallback');
+      assert.equal(draft.replyTo, email);
+      const rows = summaryRows(draft.html);
+      const options = {
+        recommended: 'Serve everyone · 3 artists × 60 min · ends 09:15 PT · capacity 36',
+        limited: 'Limited coverage · 1 artist × 60 min · ends 09:15 PT · capacity 12',
+        flexible: 'Flexible end · 2 artists × 90 min · ends 09:45 PT · capacity 36',
+      };
+      assert.deepEqual(rows[1], ['Requested window', '08:15 to 09:15 PT (60 min)']);
+      const requested = rows.filter(([label]) => /^Selected option|^Option to quote/.test(label));
+      assert.deepEqual(requested, wanted.map((id, n) => [
+        multi ? 'Selected option ' + (n + 1) : 'Option to quote', options[id],
+      ]));
+      assert.deepEqual(rows.filter(([label]) => label === 'Unselected alternative'),
+        names.filter(id => !wanted.includes(id)).map(id => ['Unselected alternative', options[id]]));
+      assert.equal(draft.html.includes('Quote each option separately'), multi);
+      assert.doesNotMatch(draft.html, /Selected artists|Selected minutes|Selected end|Booking minutes|Recommended artists/);
       if(multi){
         assert.deepEqual(receipt.intakeV2.coverageChoices,wanted);
         assert.deepEqual(JSON.parse(c.coverage_choices_json),wanted);
@@ -693,14 +837,7 @@ for (const handler of [quote,lead]) {
         assert.equal(receipt.requiredArtistCount,null);
         assert.equal(receipt.serviceWindowMinutes,60);
         for(const key of ['coverage_choice','selected_artists','selected_minutes','selected_capacity','selected_end_time'])assert.equal(c[key],null);
-        const html=gmailDraft(candidate,'fallback').html;
-        const summary=html.split('Quote each option separately</th><td>')[1]?.split('</td>')[0];
-        assert.ok(summary);
-        for(const [idx,label] of ['Serve everyone · 3 artists × 60 min, until 09:15 PT, capacity 36',
-          'One artist · 1 artist × 60 min, until 09:15 PT, capacity 12',
-          'Flexible time · 2 artists × 90 min, until 09:45 PT, capacity 36'].entries()){
-          assert.equal(summary.includes(label),wanted.includes(names[idx]));
-        }
+        for (const key of ['required_artist_count','selected_capacity','selected_end_time']) assert.equal(candidate[key],null);
       } else {
         assert.equal(receipt.intakeV2.coverageChoice,wanted[0]);
         assert.equal(c.coverage_choices_json,null);

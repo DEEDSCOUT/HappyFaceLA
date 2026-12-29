@@ -28,7 +28,7 @@ export type ChildCountConfidence = 'exact' | 'estimated_bucket' | 'needs_confirm
 
 export type DurationSource = 'customer_selected' | 'system_recommended' | 'manual_review';
 
-export type TravelSource = 'exact_address' | 'city_estimate' | 'not_enough_data';
+export type TravelSource = 'event_zip' | 'exact_address' | 'city_estimate' | 'not_enough_data';
 
 export type TravelZone = 'local' | 'extended' | 'manual_review' | 'unknown';
 
@@ -100,6 +100,7 @@ export interface CanonicalLeadInput {
   requiredArtistCount: number | null;
   // travel
   travelMiles: number | null;
+  eventZip?: string;
   hasExactAddress: boolean;
   // outcome + system pricing (system-calculated, NOT customer budget)
   quoteClassification: string | null;
@@ -352,19 +353,31 @@ export function computeServiceEndTime(startTime: string | null, durationMinutes:
   return addMinutesToTime(startTime, durationMinutes);
 }
 
+function zipTravel(zip?: string) {
+  if (typeof zip !== 'string' || !/^\d{5}$/.test(zip) || zip === '00000') return null;
+  return {
+    travelSource: 'event_zip' as const,
+    travelNote: `ZIP ${zip} alone is enough to calculate any travel fee.`,
+  };
+}
+
 export function deriveTravel(
   travelMiles: number | null,
   hasExactAddress: boolean,
   hasCity: boolean,
+  eventZip?: string,
 ): { source: TravelSource; zone: TravelZone; feeCents: number | null; note: string | null } {
-  const source: TravelSource = hasExactAddress ? 'exact_address' : hasCity ? 'city_estimate' : 'not_enough_data';
+  // A ZIP alone is enough for the owner to calculate travel on a custom quote.
+  // Regional review and the mileage-based price bands are separate decisions.
+  const zip = zipTravel(eventZip);
+  const source = zip?.travelSource ?? (hasExactAddress ? 'exact_address' : hasCity ? 'city_estimate' : 'not_enough_data');
   let zone: TravelZone = 'unknown';
   let feeCents: number | null = null;
   if (typeof travelMiles === 'number' && travelMiles >= 0) {
     feeCents = getTravelFee(travelMiles).feeCents;
     zone = travelMiles <= 20 ? 'local' : travelMiles <= 40 ? 'extended' : travelMiles <= 60 ? 'manual_review' : 'manual_review';
   }
-  const note = source === 'exact_address' ? null : 'Exact venue address needed to confirm travel.';
+  const note = zip?.travelNote ?? (hasExactAddress ? null : 'A five-digit event ZIP is enough to calculate any travel fee.');
   return { source, zone, feeCents, note };
 }
 
@@ -453,7 +466,7 @@ export function buildCanonicalLead(input: CanonicalLeadInput): CanonicalPlanMyPa
   const child = deriveChildCount(input.childCountBucket, input.childCountActual);
   const duration = deriveDuration(input.selectedDurationMinutes, input.recommendedDurationMinutes);
   const computedEndTime = computeServiceEndTime(input.startTime, duration.durationMinutes);
-  const travel = deriveTravel(input.travelMiles, input.hasExactAddress, Boolean(input.eventCity));
+  const travel = deriveTravel(input.travelMiles, input.hasExactAddress, Boolean(input.eventCity), input.eventZip);
   const budget = parseCustomerBudget(input.customerBudgetRaw);
   const sourceConfidence = deriveSourceConfidence(input);
   const attributionSummary = buildAttributionSummary(input, sourceConfidence);
@@ -613,7 +626,12 @@ const CONTACT_METHOD_LABEL: Record<PreferredContactMethod, string> = {
 // Every customer-entered field and every system-recommended value is present and
 // truthfully labeled. Child count is never blank; customer budget is never
 // conflated with system pricing.
-export function buildCanonicalNotificationPayload(lead: CanonicalPlanMyPartyLead): Record<string, unknown> {
+export function buildCanonicalNotificationPayload(receipt: CanonicalPlanMyPartyLead): Record<string, unknown> {
+  // An older persisted V2 receipt may still contain the retired street-address
+  // instruction. Use its validated event ZIP on both destinations without
+  // changing the stored request, price or regional review decision.
+  const zip = receipt.intakeV2?.inquiryType === 'quote' && zipTravel(receipt.intakeV2.event.zip);
+  const lead = zip ? { ...receipt, ...zip } : receipt;
   return {
     lead_id: lead.leadId,
     leadId: lead.leadId,
