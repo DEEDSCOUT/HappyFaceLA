@@ -6,6 +6,14 @@ import { lstatSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileS
 import { join } from 'node:path';
 
 const selected = stage(process.env);
+const ui = process.env.HFLA_QUOTE_UI;
+if (ui !== undefined && ui !== 'previous') throw Error('Unknown quote UI selection');
+if (ui === 'previous' && (selected !== 2 || process.env.HFLA_INTAKE_V2_ENABLED !== 'true' ||
+    !process.env.PUBLIC_TURNSTILE_SITE_KEY?.trim() || process.env.HFLA_LOCAL_DEMO ||
+    process.env.HFLA_VISUAL_PREVIEW || process.env.HFLA_CPF_PREVIEW_ORIGIN ||
+    process.env.HFLA_CPF_PRODUCTION_GOOGLE !== 'approved')) {
+  throw Error('Previous quote UI requires the same verified V2 release configuration');
+}
 const active = selected === 2 ? 'v2' : 'v1';
 const visual = selected === 2 && process.env.CF_PAGES === '1' &&
   process.env.CF_PAGES_BRANCH === 'event-platform/phase2c-retained-assets';
@@ -48,9 +56,13 @@ try {
       paired.set(path,bytes);
     }
   }
-  legacyBuild(legacy);
+  const previousUI = legacyBuild(legacy, ui === 'previous');
   copyFileSync('public/_headers', 'dist/_headers');
   const retained = retain(legacy,graphs,paired,selected);
+  if (previousUI) {
+    retained.sourceRevision = previousUI.sourceRevision;
+    retained.graphs.v2 = previousUI.graph;
+  }
   execFileSync(process.execPath,['scripts/build-manifest.mjs'],{stdio:'inherit'});
   const {gitCommit:revision} = JSON.parse(readFileSync('dist/build-manifest.json','utf8'));
   const catalog = JSON.stringify({version:1,revision,mode:active,...retained})+'\n';

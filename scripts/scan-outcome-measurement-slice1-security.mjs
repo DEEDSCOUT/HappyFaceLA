@@ -63,7 +63,7 @@ const reviewed = new Map(Object.entries({
   "scripts/retained-bridge.mjs": [
     "verified release inventory checksum",
     1,
-    "6E1ysOwsd35qVkYhjPcnbmAoonGo9gpoqS2tdd9KKAA="
+    "RrAx3LGLEs2lZlATMt8vJES+DdUAEGQ1uSRvpfNNugo="
   ],
   "tests/api/asset-continuity.mjs": [
     "verified release inventory checksum",

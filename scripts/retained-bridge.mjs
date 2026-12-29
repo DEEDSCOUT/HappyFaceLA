@@ -87,7 +87,7 @@ function compile(project,env,v2) {
   return join(project,'dist');
 }
 
-export function legacyBuild(dest) {
+export function legacyBuild(dest, previousUI = false) {
   withSource(prior,(project,env)=>{
     const output=compile(project,env,false);
     assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),pins.prior);
@@ -113,6 +113,7 @@ export function legacyBuild(dest) {
   // Rebuild them from its immutable Git tree, never from a cached dist.
   withSource(previous,(project,env)=>{
     for(const mode of ['v1','v2']){
+      if(previousUI && mode==='v2') env.PUBLIC_TURNSTILE_SITE_KEY=process.env.PUBLIC_TURNSTILE_SITE_KEY;
       const output=compile(project,env,mode==='v2');
       assert.deepEqual(readdirSync(join(output,'_astro')).map(x=>'/_astro/'+x).sort(),frozen[mode]);
       for(const name of frozen[mode]){
@@ -122,8 +123,27 @@ export function legacyBuild(dest) {
         if(!existsSync(target))writeFileSync(target,bytes,{flag:'wx'});
         assert.equal(sha(readFileSync(target)),frozen.union[name]);
       }
+      // Rollback restores only the earlier pages. The dual reader and both
+      // immutable asset sets stay active. Never swap in an old Worker or D1.
+      if(previousUI && mode==='v2'){
+        const documents=dir=>files(dir).filter(f=>f.name.endsWith('.html'))
+          .map(f=>resolve(f.parentPath,f.name).slice(resolve(dir).length+1)).sort();
+        const names=documents(output);
+        assert.equal(names.length,32);
+        assert.deepEqual(names,documents('dist'));
+        for(const name of names){
+          const html=readFileSync(join(output,name));
+          if(name.replaceAll('\\','/')==='plan-my-party/index.html'){
+            const text=html.toString('utf8');
+            assert.equal(text.split('data-sitekey="'+env.PUBLIC_TURNSTILE_SITE_KEY+'"').length,3);
+            assert(text.includes('data-intake-v2') && !text.includes('data-auto-coverage'));
+          }
+          writeFileSync(join('dist',name),html);
+        }
+      }
     }
   });
+  return previousUI ? {sourceRevision:previous,graph:[...frozen.v2]} : null;
 }
 
 // Retain all historical files and only the exact reviewed additions.
