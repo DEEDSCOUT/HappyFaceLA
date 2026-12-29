@@ -163,7 +163,7 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
       <div data-challenge data-sitekey={key}></div>
       <p class="iv-help" data-disclaimer>We’ll review your request and send a custom quote. Your date is not reserved yet.</p>
     </section>
-    <div class="iv-alert" role="alert" data-error></div>
+    <span class="iv-alert" role="alert" data-error></span>
     <div class="iv-actions">
       {planner && <><button type="button" data-back hidden>Back</button><button type="button" data-next>Next <span aria-hidden="true">→</span></button></>}
       <button type="submit" data-send hidden={planner} disabled={reviewOnly}>{preview ? 'Test request locally' : 'Request my custom quote'}</button>

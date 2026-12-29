@@ -55,6 +55,7 @@ export function createWidget(form: HTMLFormElement) {
           ? 'Local preview only. The security check is off and no request will be sent.'
           : 'The security check is unavailable. Please try again later.';
       },
+      state: ():HflaVerification => 'unavailable',
       token: () => '',
       reset() {},
     };
@@ -74,7 +75,9 @@ export function createWidget(form: HTMLFormElement) {
   let pending = false;
   let response = '';
 
-  function failed(message = 'We couldn’t verify your request.') {
+  let state: HflaVerification = 'idle';
+  function failed(message = 'We couldn’t verify your request.', reason: HflaVerification = 'failed') {
+    state = reason;
     response = '';
     slot.hidden = true;
     status.replaceChildren(message + ' ', retry);
@@ -84,6 +87,7 @@ export function createWidget(form: HTMLFormElement) {
   function show() {
     if (!host?.getClientRects().length || pending || widgetId || !sitekey) return;
     pending = true;
+    state = 'loading';
     status.textContent = 'Loading security check…';
     loadTurnstile().then(provider => {
       if (!host.getClientRects().length) return;
@@ -95,14 +99,14 @@ export function createWidget(form: HTMLFormElement) {
         size: host.clientWidth < 300 ? 'compact' : 'flexible',
         retry: 'never', 'refresh-expired': 'never', 'refresh-timeout': 'never',
         'feedback-enabled': false,
-        callback(token) { if (!slot.hidden) response = token; },
+        callback(token) { if (!slot.hidden) { response = token; state = token ? 'ready' : 'failed'; } },
         'error-callback': () => failed(),
-        'expired-callback': () => failed('The security check expired.'),
-        'timeout-callback': () => failed('The security check timed out.'),
-        'unsupported-callback': () => failed('Please try a different browser.'),
+        'expired-callback': () => failed('The security check expired.', 'expired'),
+        'timeout-callback': () => failed('The security check timed out.', 'timed_out'),
+        'unsupported-callback': () => failed('Please try a different browser.', 'unsupported'),
       });
       if (!widgetId) failed();
-    }).catch(() => failed('The security check couldn’t load.')).finally(() => { pending = false; });
+    }).catch(() => failed('The security check couldn’t load.', 'unavailable')).finally(() => { pending = false; });
   }
 
   function reset() {
@@ -110,6 +114,7 @@ export function createWidget(form: HTMLFormElement) {
     if (!api || !widgetId) return show();
     status.textContent = '';
     slot.hidden = false;
+    state = 'loading';
     try {
       api.reset(widgetId);
     } catch {
@@ -117,5 +122,5 @@ export function createWidget(form: HTMLFormElement) {
     }
   }
 
-  return { show, token: () => response, reset };
+  return { show, state: () => state, token: () => response, reset };
 }

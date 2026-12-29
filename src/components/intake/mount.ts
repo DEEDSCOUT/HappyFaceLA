@@ -1,3 +1,5 @@
+import { correction, eventControl, type Control } from './correction.ts';
+import { validIntakeEmail, validIntakePhone } from '../../lib/forms/contact-syntax.ts';
 import { draft } from './draft.ts';
 import { coverage, durationText, summary } from './view.ts';
 import {
@@ -23,7 +25,8 @@ export function mountIntake(form:HTMLFormElement) {
   const attempt=requestAttempt();
   const widget=createWidget(form);
   const panels=[...form.querySelectorAll<HTMLElement>('[data-panel]')];
-  const submit=q<HTMLButtonElement>('[data-send]'), alert=q('[data-error]');
+  const submit=q<HTMLButtonElement>('[data-send]');
+  const feedback=correction(form);
   const place=q('[data-location]');
   const date=field('eventDate');
   const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles'}).format(new Date());
@@ -48,10 +51,15 @@ export function mountIntake(form:HTMLFormElement) {
       staffingModel:multi&&val('allServices')==='yes'&&val('staffingModel')==='dedicated_stations'?'dedicated_stations':'multi_skill',
     };
   }
-  function fail(reason:HflaPlannerError,message:string) {
-    alert.textContent=message;
-    alert.scrollIntoView({block:'nearest'});
-    funnel?.error(step,reason);
+  function fail(reason:HflaPlannerError,message:string,key?:Control,rejected=false) {
+    const control=key && form.querySelector<HTMLElement>('[name="'+key+'"]');
+    const panel=Number(control?.closest<HTMLElement>('[data-panel]')?.dataset.panel);
+    // A deadline can expire while reviewing, or a draft may require reentry.
+    if(planner && panel && panel!==step)show(panel,false);
+    const category=feedback.display(message,key);
+    funnel?.error(step,reason,key?category:reason==='turnstile'?'security':'request',
+      rejected?'rejected':widget.state());
+    return false;
   }
   function validate(n:number) {
     const e=read();
@@ -59,35 +67,31 @@ export function mountIntake(form:HTMLFormElement) {
       if(n===1)parseEventServices(e);
       if(n===2) {
         parseEventWindow(e);
-        if(e.eventDate<today()){fail('past_date','Please choose today or a future date.');return false}
+        if(e.eventDate<today())return fail('past_date','Please choose today or a future date.','eventDate');
         parseEventLocation(e);
       }
       if(n===3)parseEventAttendance(e);
       if(n===4)validateSelection(e,choice);
-      if(n===5) {
-        if(!isQuestion()) {
-          if(e.eventDate<today()){fail('past_date','Please choose today or a future date.');return false}
-          parseEventV2(e);validateSelection(e,choice);
-        }
-        if(!field('consent').checked){fail('consent','Please agree to be contacted so we can respond.');return false}
-        if (!val('firstName')||!val('lastName')||!val('email')||isQuestion()&&!val('specialRequests'))
-          throw new Error('Add your name, email and any required message.');
-        const method=val('preferredContactMethod');
-        if(method!=='text' && method!=='email')throw new Error('Choose Text or Email so we can reach you.');
-        const phone=val('phone');
-        if(method==='text' && !phone){
-          field('phone').focus();
-          throw new Error('Enter a phone number so we can text you.');
-        }
-        if(!form.reportValidity())throw new Error('Please review the highlighted field.');
-        if(phone && (!/^\+?[\d(). -]+$/.test(phone)||!/^\d{7,15}$/.test(phone.replace(/\D/g,''))))
-          throw new Error('Please check the phone number, including the area code.');
-      }
-      return true;
     } catch (err) {
-      fail('validation',err instanceof Error && !err.message.includes(' at ')?err.message:'Please check the details on this step.');
-      return false;
+      return fail('validation',err instanceof Error && !err.message.includes(' at ')?err.message:'Please check the details on this step.',eventControl(n,e));
     }
+    if(n!==5)return true;
+    if(!val('firstName'))return fail('validation','Enter your first name.','firstName');
+    if(!val('lastName'))return fail('validation','Enter your last name.','lastName');
+    if(!validIntakeEmail(val('email')) || !field('email').validity.valid)
+      return fail('validation','Enter your full email address, including the domain.','email');
+    const method=val('preferredContactMethod');
+    if(method!=='text' && method!=='email')
+      return fail('validation','Choose Text or Email so we can reach you.','preferredContactMethod');
+    const phone=val('phone');
+    if(method==='text' && !phone)return fail('validation','Enter a phone number so we can text you.','phone');
+    if(phone && !validIntakePhone(phone))
+      return fail('validation','Please check the phone number, including the area code.','phone');
+    if(isQuestion()&&!val('specialRequests'))return fail('validation','Enter your question.','specialRequests');
+    if(!field('consent').checked)return fail('consent','Please agree to be contacted so we can respond.','consent');
+    const invalid=form.querySelector<HTMLInputElement>('input:invalid, select:invalid, textarea:invalid');
+    if(invalid)return fail('validation','Please review the highlighted field.',invalid.name as Control);
+    return true;
   }
   function present() {
     const e=read(),full=e.locationMode==='full_address', several=fullServiceCount(e.services)>1;
@@ -95,10 +99,16 @@ export function mountIntake(form:HTMLFormElement) {
     q('[data-quote]').hidden=general;
     for(const f of form.querySelectorAll<HTMLInputElement>('[data-quote] input,[data-quote] select')) f.disabled=general;
     q('[data-street]').hidden=q('[data-state]').hidden=!full;
-    field('street').required=field('state').required=full;
+    field('street').disabled=field('state').disabled=general||!full;
+    field('street').required=field('state').required=!general&&full;
     field('endTime').disabled=field('startTime').disabled=general||e.timeUnsure;
     q('[data-duration]').textContent=durationText(e);
-    q('[data-count]').hidden=e.countMode==='unsure';
+    const count=field('children');
+    const unknown=e.countMode==='unsure';
+    if(unknown)count.value='';
+    count.disabled=general||unknown;
+    count.required=!count.disabled;
+    q('[data-count]').hidden=unknown;
     const staffing=several && e.allServices==='yes';
     q('[data-mix]').hidden=!several;
     q('[data-staffing]').hidden=!staffing;
@@ -127,7 +137,7 @@ export function mountIntake(form:HTMLFormElement) {
     choice=val('coverageChoice');
   }
   function show(n:number,focus=true) {
-    step=n;alert.textContent='';
+    step=n;feedback.clear();
     q('[data-stage]').textContent='Step '+n+' of 5';
     const tabs=form.querySelectorAll<HTMLElement>('ol li');
     tabs.forEach((tab,i)=>{
@@ -179,7 +189,7 @@ export function mountIntake(form:HTMLFormElement) {
   const changed=(event:Event)=>{
     const el=event.target as HTMLInputElement;
     if(!el.name||el.name==='cf-turnstile-response')return;
-    alert.textContent='';
+    feedback.clear();
     if(el.name==='coverageChoice'){choice=el.value;state?.save(step,read(),choice);return}
     if(el.name==='services'&&el.checked){
       for(const opt of form.querySelectorAll<HTMLInputElement>('input[name=services]')){
@@ -202,10 +212,8 @@ export function mountIntake(form:HTMLFormElement) {
     ev.preventDefault();
     if(busy||finished||val('honeypot'))return;
     if(planner&&step<5){forward();return}
-    if (planner && step===5 && !isQuestion() && read().eventDate<today()) {
-      show(2);fail('past_date','Please choose today or a future date.');return;
-    }
-    if(!planner&&!isQuestion())for(let i=1;i<5;i++){if(!validate(i))return}
+    // Recheck prior stages after Back, restored drafts and midnight rollover.
+    if(!isQuestion())for(let i=1;i<5;i++){if(!validate(i))return}
     if(!validate(5))return;
     const general=isQuestion();
     const token=widget.token();
@@ -247,7 +255,8 @@ export function mountIntake(form:HTMLFormElement) {
         response.status===429?'rate_limit':(result?.error==='verification_required'||result?.error==='verification_unavailable')?'turnstile':
         response.status===400||response.status===422?'validation':response.ok?'invalid_receipt':'server';
       fail(reason,reason==='turnstile'?'Please repeat the security check and try again.':
-        reason==='validation'?'Check the event details and contact fields, then try again.':'We couldn’t confirm receipt. Please retry or contact us.');
+        reason==='validation'?'Check the event details and contact fields, then try again.':'We couldn’t confirm receipt. Please retry or contact us.',
+        undefined,reason==='turnstile'||reason==='edge_challenge');
     }catch(err){
       if(!finished)fail(err instanceof DOMException&&['TimeoutError','AbortError'].includes(err.name)?'timeout':'network',
         'Connection interrupted. Your answers are still here. Please try again.');

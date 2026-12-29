@@ -49,7 +49,9 @@
 .iv2 button:is([data-next],[data-send]){margin-left:auto;color:white;background:#c4450c;padding:.78rem 1.6rem}
 .iv2 [data-next] span{margin-left:.5rem}
 .iv2 button:is([data-next],[data-send]):hover{background:#9a3407}
-.iv2 .iv-alert:not(:empty){color:#a21628;font-weight:700;margin-top:1rem}
+.iv2 .iv-alert:not(:empty){display:block;color:#a21628;font-weight:700;margin:.45rem 0;line-height:1.4}
+.iv2 :is(input,select,textarea){scroll-margin-block:7rem 6rem}
+.iv2 [aria-invalid=true]{outline:2px solid #a21628;outline-offset:2px}
 .iv2 dl{padding:0 1rem;background:#f4f8fc;border-radius:.8rem}
 .iv2 dl>div{border-bottom:1px solid var(--rule);padding:.48rem 0}
 .iv2 dl>div:last-child{border:none}

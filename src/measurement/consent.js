@@ -110,6 +110,16 @@
     return analytics() && typeof path === "string" && path.length<=180 && !restricted(path)
       && /^\/(?:[a-z0-9-]+\/)*$/.test(path) && !/\d{10}/.test(path) ? path : undefined;
   }
+  // Session scope for the aggregate campaign label. No click ID is copied here.
+  const autoEntry = "hfla_auto_entry_v1";
+  const sessionAge = 30*60*1000;
+  /** @param {Record<string,string>} p */
+  function recognizedVisit(p) {
+    const ids=Object.keys(p).filter(key=>click.test(key));
+    return p.gad_campaignid==="23901051766" && p.gad_source==="1" &&
+      ids.length===1 && /^[A-Za-z0-9_-]{8,256}$/.test(p[ids[0]]) &&
+      !Object.keys(p).some(k=>utm.test(k));
+  }
   const documentPath = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.pagePath;
   /** @type {TouchPair|null} */
   let memory=null;
@@ -125,6 +135,11 @@
   function campaign(){
     if(!analytics() || !ads() || gpc() || !allowedPage())return {};
     const {first,latest}=readTouches();
+    if(!latest||!usable(latest.at,sessionAge))return {};
+    // This is a campaign label, never an individual click match or an Ads
+    // receipt. Never invent UTMs in the first-party lead or copy click values.
+    if (recognizedVisit(latest.params) && read(autoEntry,"sessionStorage")===latest.at)
+      return {utm_source:"google",utm_medium:"cpc",utm_campaign:"hfla_search_birthday_party_la"};
     const ids=[first,latest].flatMap(t=>Object.entries(t?.params??{}))
       .filter(([k])=>click.test(k)||gad.test(k));
     // Only short campaign labels reach the destination. Exclude private numbers,
@@ -156,6 +171,15 @@
       }
     }
     const next=cleanTouch({at:Date.now(),params:values});
+    if (!captured && allowedPage() && analytics() && ads() && !gpc()) {
+      const keys=[...initial.searchParams.keys()].filter(k=>/^(?:utm_|gad_|gclid$|[gw]braid$|fbclid$|msclkid$)/i.test(k));
+      if (keys.length) {
+        remove(autoEntry,"sessionStorage");
+        // A duplicate, competing source or filtered label makes inference unsafe.
+        if(next && recognizedVisit(next.params) && keys.length===3 && new Set(keys).size===3 &&
+            keys.every(k=>Object.hasOwn(next.params,k)))write(autoEntry,next.at,"sessionStorage");
+      }
+    }
     captured=true;
     const path=publicPath(documentPath);
     persist(next?{first:previous.first||next,latest:next,
@@ -175,6 +199,7 @@
   }
   function erase(){
     memory=null;
+    remove(autoEntry,"sessionStorage");
     for(const area of areas){
       for(const k of [touches,"hfla_attribution","hfla_google_click_touch_v1","hflaWizardQuoteStartedV1","hfla_emitted_v4"])remove(k,area);
     }
@@ -192,6 +217,13 @@
   const observed=new Set();
   const emptyCounts=()=>({acceptance:0,eligibility:0,permit:0,claim:0,dispatch:0});
   let counts=emptyCounts();
+  // Ephemeral diagnostic log. Keep only sanitized categories in this document.
+  /** @type {Readonly<HflaStep>[]} */
+  const recentErrors=[];
+  function plannerDiagnostics(){
+    checkChoice();
+    return Object.freeze(analytics() && allowedPage() && !gpc() ? recentErrors.slice() : []);
+  }
   function diagnostics(){
     checkChoice();
     return Object.freeze(analytics()&&ads()&&allowedPage()&&!gpc()?{...counts}:emptyCounts());
@@ -267,6 +299,7 @@
       emitted.clear();
       observed.clear();
       counts=emptyCounts();
+      recentErrors.length=0;
     }
     if(choice)capture();
     else captured=true;
@@ -284,9 +317,11 @@
       // No durable choice means no tracking. Don't cover the planner indefinitely.
       const panel=d.getElementById("hfla-choice");
       if(panel)panel.hidden=true;
+      d.getElementById("hfla-manage")?.setAttribute?.("aria-expanded","false");
       return;
     }
     applyChoice(choice);
+    d.getElementById("hfla-manage")?.focus?.({preventScroll:true});
   }
   function snapshot(){
     checkChoice();
@@ -402,6 +437,7 @@
       if(input)input.checked=consent[key]==="granted";
     }
     panel.hidden=!!selected;
+    d.getElementById("hfla-manage")?.setAttribute?.("aria-expanded",String(!panel.hidden));
   }
   function controls(){
     const panel=d.getElementById("hfla-choice");
@@ -413,7 +449,12 @@
     }
     syncControls();
     const open=d.querySelector("#hfla-manage");
-    open?.addEventListener("click",()=>{syncControls();panel.hidden=false;panel.querySelector("button")?.focus();});
+    open?.addEventListener("click",()=>{
+      syncControls();
+      panel.hidden=false;
+      open.setAttribute("aria-expanded","true");
+      d.getElementById("hfla-title")?.focus();
+    });
     panel.querySelector("[data-reject]")?.addEventListener("click",()=>update(denied));
     panel.querySelector("[data-accept]")?.addEventListener("click",()=>update(Object.fromEntries(options.map(k=>[k,"granted"]))));
     panel.querySelector("[data-save]")?.addEventListener("click",()=>update(Object.fromEntries(options.map(k=>[k,checkbox(panel,k)?.checked?"granted":"denied"]))));
@@ -432,6 +473,10 @@
   for(const area of areas)for(const k of ["hfla_attribution","hfla_google_click_touch_v1","hflaWizardQuoteStartedV1"])remove(k,area);
   const reasons = new Set(["validation","consent","past_date","turnstile","edge_challenge","rate_limit",
     "network","timeout","server","invalid_receipt","eligibility"]);
+  const errorFields=new Set(["event","service","date","start","end","address","city","region","postal",
+    "venue","count","participation","staffing","coverage","given","family","mail","method","mobile",
+    "notes","permission","security","request","other"]);
+  const verificationStates=new Set(["idle","loading","ready","expired","timed_out","failed","unsupported","unavailable","rejected"]);
   /** @param {HflaDiagnostic} name @param {HflaStep} detail */
   function planner(name,detail) {
     const step=detail?.planner_step, steps=detail?.planner_steps, viewport=detail?.viewport_group;
@@ -441,11 +486,19 @@
     checkChoice();
     if(!analytics()||!transport||sensitive)return false;
     const error_reason = detail.error_reason && reasons.has(detail.error_reason) ? detail.error_reason : 'validation';
-    return emit({name,planner_step:step,planner_steps:steps,viewport_group:viewport,
-      ...(name==='hfla_planner_error' ? {step,error_reason} : {}),
-      click_evidence:clickEvidence()});
+    const safe=Object.freeze({planner_step:step,planner_steps:steps,viewport_group:viewport,
+      ...(name==='hfla_planner_error' ? {step,error_reason,
+        ...(detail.error_field && errorFields.has(detail.error_field) ? {error_field:detail.error_field} : {}),
+        ...(detail.verification_state && verificationStates.has(detail.verification_state) ?
+          {verification_state:detail.verification_state} : {})} : {}),
+    });
+    if(name==='hfla_planner_error'){
+      if(recentErrors.length===16)recentErrors.shift();
+      recentErrors.push(safe);
+    }
+    return emit({name,...safe,click_evidence:clickEvidence()});
   }
-  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner,diagnostics});
+  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner,diagnostics,plannerDiagnostics});
   const saved=savedChoice();
   if(saved)applyChoice(saved);else {erase();remove(pref);}
   d.addEventListener("DOMContentLoaded",()=>{

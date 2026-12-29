@@ -1,3 +1,4 @@
+import { validIntakeEmail, validIntakePhone } from './contact-syntax.ts';
 import { parseEventV2, projectEventV2, validateSelection } from './event-v2.ts';
 import { verifyV2Challenge } from './challenge-v2.ts';
 import { formChanged, V2_ONLY } from './form-version.ts';
@@ -64,8 +65,8 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
   const method = input.preferredContactMethod;
   if ((method !== 'email' && method !== 'text' && method !== 'phone' && method !== 'any') ||
       ((method === 'text' || method === 'phone') && !phone) ||
-      (phone && (!/^\+?[\d(). -]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, '')))) ||
-      !/^[^\s@<>,;:"\\[\]]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email) ||
+      (phone && !validIntakePhone(phone)) ||
+      !validIntakeEmail(email) ||
       /[\r\n]/.test(String(input.email))) throw new Error('Invalid contact');
 
   const gallerySlugs = general ? [] : publicSlugs(input);

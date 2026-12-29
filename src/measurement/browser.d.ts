@@ -9,9 +9,15 @@ type HflaConversion = 'hfla_quote_submit' | 'generate_lead' | 'hire_face_painter
 type HflaDiagnostic = 'hfla_planner_step' | 'hfla_planner_error' | 'hfla_planner_exit' | 'hfla_planner_accepted';
 type HflaPlannerError = 'validation' | 'consent' | 'past_date' | 'turnstile' | 'edge_challenge' | 'rate_limit' |
   'network' | 'timeout' | 'server' | 'invalid_receipt' | 'eligibility';
+type HflaErrorField = 'event' | 'service' | 'date' | 'start' | 'end' | 'address' | 'city' | 'region' | 'postal' |
+  'venue' | 'count' | 'participation' | 'staffing' | 'coverage' | 'given' | 'family' | 'mail' | 'method' |
+  'mobile' | 'notes' | 'permission' | 'security' | 'request' | 'other';
+type HflaVerification = 'idle' | 'loading' | 'ready' | 'expired' | 'timed_out' | 'failed' | 'unsupported' | 'unavailable' | 'rejected';
 type HflaStep = Readonly<{
   planner_step: number;
   error_reason?: HflaPlannerError;
+  error_field?: HflaErrorField;
+  verification_state?: HflaVerification;
   step?: number;
   planner_steps: 4 | 5 | 8;
   viewport_group: 'mobile' | 'desktop';
@@ -50,6 +56,7 @@ interface Window {
     snapshot: () => HflaAttribution;
     diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number>>;
     landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };
+    plannerDiagnostics: () => readonly HflaStep[];
     planner: (name: HflaDiagnostic, detail: HflaStep) => boolean;
   }>;
 }

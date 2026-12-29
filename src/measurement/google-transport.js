@@ -198,6 +198,8 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
       Object.assign(params,{planner_step,planner_steps,viewport_group,click_evidence});
       if (name === 'hfla_planner_error') {
         Object.assign(params,{step:planner_step,error_reason:signal.error_reason});
+        if (signal.error_field) params.error_field=signal.error_field;
+        if (signal.verification_state) params.verification_state=signal.verification_state;
       }
     }
     const args = ['event',name,Object.freeze(params)];
