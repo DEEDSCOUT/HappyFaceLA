@@ -532,6 +532,40 @@ test('manual review and unknown counts never invent staffing, end times or parti
   }
 });
 
+test('legacy and native uncertain times stay tentative without inventing missing times or duration', async t => {
+  const { post, deliveries } = setup(t);
+  for (const native of [false, true]) {
+    for (const [startTime, endTime] of [['12:00', '13:30'], ['12:00', ''], ['', '13:30'], ['', '']]) {
+      const body = { ...base(native ? '/contact/' : '/plan-my-party/'), timeUnsure: true, startTime, endTime };
+      delete body.quotePolicy;
+      if (native) {
+        delete body.coverageChoice;
+        delete body.quoteRequestIdempotencyKey;
+      } else body.coverageChoice = 'manual';
+      const result = native ? await post(lead, nativeFields(body)) : await post(quote, body);
+      assert.equal(result.status, 200);
+      const { candidate } = deliveries.at(-1);
+      const { html } = gmailDraft(candidate, 'fallback');
+      const rows = summaryRows(html);
+      assert.deepEqual(rows[1], ['Requested window', 'Timing to be confirmed']);
+      assert.deepEqual(rows.filter(([label]) => label.startsWith('Tentative')), [
+        ...(startTime ? [['Tentative start', '12:00 PT']] : []),
+        ...(endTime ? [['Tentative end', '13:30 PT']] : []),
+      ]);
+      assert.deepEqual(html.match(/\d\d:\d\d/g) ?? [], [startTime, endTime].filter(Boolean));
+      assert.doesNotMatch(html, /\d+ min|Selected minutes|Selected end|Booking minutes/);
+      for (const key of ['requested_minutes', 'booking_minutes', 'selected_duration_minutes', 'selected_end_time']) {
+        assert.equal(candidate[key], null);
+      }
+    }
+  }
+  assert.equal(deliveries.length, 8);
+  assert.ok((await post(quote, base('/plan-my-party/'))).persisted);
+  const { html } = gmailDraft(deliveries.at(-1).candidate, 'fallback');
+  assert.doesNotMatch(html, /Tentative|Timing to be confirmed/);
+  assert.deepEqual(summaryRows(html)[1], ['Requested window', '12:00 to 13:30 PT (90 min)']);
+});
+
 test('planner assumptions are distinct from requests, including minimum bookings and stations', async t => {
   const { post, deliveries } = setup(t);
   const services = ['face-painting', 'balloon-twisting'];

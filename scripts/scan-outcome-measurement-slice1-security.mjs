@@ -93,7 +93,7 @@ const reviewed = new Map(Object.entries({
   "tests/api/intake-v2.mjs": [
     "literal redaction fixture",
     1,
-    "OHllFKQt13fsgz00fwCqMDYJ1gsxs5pS8WdjPPB8R8Q="
+    "hzEO0dPXBjpysj7LTCPJMrbxSfq88VOMsWuON7D0CIs="
   ],
   "tests/api/text-actions.mjs": [
     "public SMS contact",

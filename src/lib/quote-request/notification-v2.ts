@@ -122,6 +122,8 @@ function quoteRows(lead: CanonicalPlanMyPartyLead, quote: Quote) {
   return [
     row('Customer request', event.eventType.replaceAll('-', ' ') + ' · ' + event.eventDate),
     row('Requested window', window),
+    event.timeUnsure && event.startTime ? row('Tentative start', event.startTime + ' PT') : '',
+    event.timeUnsure && event.endTime ? row('Tentative end', event.endTime + ' PT') : '',
     row('Participating children', children),
     row('Services', event.services.map(id => id === 'not-sure' ? 'Help me choose' : id.replaceAll('-', ' ')).join(', ')),
     row('Package interest', lead.selectedPackage),
