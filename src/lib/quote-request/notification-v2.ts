@@ -1,6 +1,9 @@
 import type { CanonicalPlanMyPartyLead } from './canonical-lead.ts';
+import type { CoverageOption } from '../booking/coverage-options.ts';
+import { fullServiceCount } from '../booking/capacity-policy.ts';
 
 type Intake = NonNullable<CanonicalPlanMyPartyLead['intakeV2']>;
+type Quote = Extract<Intake, { inquiryType: 'quote' }>;
 
 // Additive receiver mapping. Columns A–AP and the stable key in B stay in
 // their current order. Render null as a blank cell and preserve ZIP as text.
@@ -56,27 +59,81 @@ function row(label: string, value: unknown) {
   return '<tr><th scope="row">' + label + '</th><td>' + escaped + '</td></tr>';
 }
 
-function overview(intake: Intake) {
-  if (intake.inquiryType !== 'quote') return '';
-  const {event, projection, coverageChoice} = intake;
-  const describe = (id: string) => {
-    const option = projection.options.find(o => o.id === id);
-    if (!option?.artists) return id === 'recommended' ? 'Custom staffing review' : 'Not applicable';
-    return option.artists + (option.artists === 1 ? ' artist' : ' artists') +
-      ' × ' + option.minutes + ' min, until ' + option.endTime + ' PT, capacity ' + option.capacity;
-  };
+const reviewReasons: Record<string, string> = {
+  time_unsure: 'Confirm the service times.',
+  unknown_count: 'Confirm the number of participating children.',
+  large_event: 'Plan staffing for a large group.',
+  unknown_services: 'Confirm the requested services.',
+  too_many_services: 'Plan staffing for four or more services.',
+  mixed_services: 'Confirm which activities each child will try.',
+  short_window: 'Check whether the requested service window is long enough.',
+  over_eight_hours: 'Review the service window over eight hours.',
+  next_day: 'Check the booking length across midnight.',
+};
+
+function optionDetail(option: CoverageOption, plan: Quote['projection']) {
+  if (option.id === 'manual') return 'Custom staffing review';
+  const label = { recommended: 'Serve everyone', limited: 'Limited coverage', flexible: 'Flexible end' }[option.id];
+  const booking = plan.bookingMinutes && option.minutes && plan.bookingMinutes > option.minutes
+    ? ' · book ' + plan.bookingMinutes + ' min per artist' : '';
+  return label + ' · ' + option.artists + (option.artists === 1 ? ' artist' : ' artists') +
+    ' × ' + option.minutes + ' min · ends ' + option.endTime + ' PT · capacity ' + option.capacity + booking;
+}
+
+function coverageRows(quote: Quote) {
+  const { projection, coverageChoice, coverageChoices } = quote;
+  const ids = coverageChoices ?? (coverageChoice ? [coverageChoice] : []);
+  // Only use the options the server offered. A request window shared by
+  // multiple choices is never their selected duration or their booking length.
+  const selected = projection.options.filter(option => ids.includes(option.id));
+  const alternatives = projection.options.filter(option => !ids.includes(option.id));
+  const review = projection.reviewReason;
+  const separate = selected.length > 1;
+  return [
+    separate ? row('Quote each option separately', selected.length + ' options requested') : '',
+    !selected.length ? row('Quote preference', 'No option selected. Confirm coverage.') : '',
+    ...selected.map((option, index) => row(separate ? 'Selected option ' + (index + 1) : 'Option to quote',
+      optionDetail(option, projection))),
+    review ? row('Manual review', reviewReasons[review] ?? 'Confirm staffing and timing.') : '',
+    ...alternatives.map(option => row('Unselected alternative', optionDetail(option, projection))),
+  ].join('');
+}
+
+function planningRows({ event, projection }: Quote) {
+  const multiple = fullServiceCount(event.services) > 1;
+  const stations = multiple && event.staffingModel === 'dedicated_stations';
+  const mix = { yes: 'All services per child', no: 'Children choose different activities', unsure: 'Service mix to confirm' };
+  const staffing = stations ? 'Separate stations' : 'Same artist for all services';
+  const pace = projection.minutesPerChild;
+  return [
+    multiple ? row('Service mix', mix[event.allServices]) : '',
+    multiple && event.allServices === 'yes' ? row('Staffing model', staffing) : '',
+    pace ? row('Estimated pace', pace + ' min per child' + (stations ? ' per station' : '')) : '',
+  ].join('');
+}
+
+function quoteRows(lead: CanonicalPlanMyPartyLead, quote: Quote) {
+  const { event, projection } = quote;
   const window = event.timeUnsure ? 'Timing to be confirmed' :
     event.startTime + ' to ' + event.endTime + ' PT (' + projection.requestedMinutes + ' min)';
-  const labels: Record<string,string> = {recommended:'Serve everyone',limited:'One artist',flexible:'Flexible time',manual:'Custom staffing review'};
+  const children = event.children === null ? 'Unknown' :
+    (event.countMode === 'approximate' ? 'About ' : '') + event.children;
+  const assumptions = planningRows(quote);
   return [
-    intake.coverageChoices
-      ? row('Quote each option separately', intake.coverageChoices.map(id => labels[id] + ' · ' + describe(id)).join(' | '))
-      : row('Customer selection', coverageChoice ? labels[coverageChoice] : 'Preference not selected'),
-    row('Requested window',event.eventDate + ' · ' + window),
-    row('Recommended staffing', describe('recommended')),
-    row('One artist with limited coverage',describe('limited')),
-    row('Flexible time alternative',describe('flexible')),
-    row('Location / ZIP',[event.venueName,event.street,event.city,event.state,event.zip].filter(Boolean).join(', ')),
+    row('Customer request', event.eventType.replaceAll('-', ' ') + ' · ' + event.eventDate),
+    row('Requested window', window),
+    event.timeUnsure && event.startTime ? row('Tentative start', event.startTime + ' PT') : '',
+    event.timeUnsure && event.endTime ? row('Tentative end', event.endTime + ' PT') : '',
+    row('Participating children', children),
+    row('Services', event.services.map(id => id === 'not-sure' ? 'Help me choose' : id.replaceAll('-', ' ')).join(', ')),
+    row('Package interest', lead.selectedPackage),
+    row('Gallery choices', quote.gallerySlugs.join(', ')),
+    row('Event location', [event.venueName, event.street, event.city, event.state, event.zip].filter(Boolean).join(', ')),
+    row('Notes', lead.notes),
+    coverageRows(quote),
+    row('Travel fee', lead.travelNote),
+    projection.travelReview ? row('Regional review', 'Check the service area and availability.') : '',
+    assumptions ? row('Planner assumptions', 'Estimates only. Confirm staffing and availability.') + assumptions : '',
   ].join('');
 }
 
@@ -87,28 +144,11 @@ export function notificationV2(lead: CanonicalPlanMyPartyLead, intake: Intake) {
   const title = general ? 'General question' : 'Custom quote request';
   const html = [
     '<h2>' + title + '</h2><table>',
-    overview(intake),
+    intake.inquiryType === 'quote' ? quoteRows(lead, intake) : row('Question', lead.notes),
     row('Reference', lead.leadId), row('Source', lead.sourcePage),
     row('Name', lead.firstName + ' ' + lead.lastName), row('Email', lead.email),
     row('Phone', lead.phone), row('Contact preference', lead.preferredContactMethod),
-    ...general ? [] : [
-      row('Event', lead.eventType), row('Date', lead.eventDate),
-      row('Start', lead.startTime), row('Requested end', fields.requested_end_time),
-      row('Time uncertain', fields.time_unsure ? 'Yes' : 'No'),
-      row('Venue', fields.venue_name), row('Street', fields.event_street),
-      row('City', lead.eventCity), row('State', fields.event_state), row('ZIP', fields.event_zip),
-      row('Travel review', fields.travel_review ? 'Yes' : 'No'),
-      row('Services', lead.services.join(', ')), row('Package interest', lead.selectedPackage),
-      row('Gallery choices', intake.gallerySlugs.join(', ')),
-      row('Children', fields.participating_children ?? 'Unknown'), row('Count type', fields.count_mode),
-      row('All services for each child', fields.all_services), row('Staffing', fields.staffing_model),
-      row('Requested minutes', fields.requested_minutes), row('Booking minutes', fields.booking_minutes),
-      row('Recommended artists', fields.recommended_artists), row('Coverage preference', fields.coverage_choice),
-      row('Selected artists', lead.requiredArtistCount), row('Selected minutes', lead.serviceWindowMinutes),
-      row('Selected end', fields.selected_end_time), row('Selected capacity', fields.selected_capacity),
-      row('Review reason', fields.capacity_review_reason),
-    ],
-    row(general ? 'Question' : 'Notes', lead.notes), '</table>',
+    '</table>',
   ].join('');
   return {
     ...fields, owner_summary_html: html,
