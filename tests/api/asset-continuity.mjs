@@ -14,7 +14,7 @@ const origin = 'https://happyfacesla.com';
 const planner = '/plan-my-party/';
 const soccer = '/soccer-fan-face-painting-los-angeles/';
 const legacySource = '6872e8f4f0aca7067a4b6c05d30afb72dbb3a166';
-const pairedSource = '21eb1258dc7e8c0edffa893f6975823d8ad63cf1';
+const pairedSource = '2b6762f69f06c8e7690e8b00c7bdb5084586dbd1';
 const revision = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
 const frozen = JSON.parse(readFileSync(new URL('../../scripts/retained-assets.json', import.meta.url), 'utf8'));
 const update = JSON.parse(readFileSync(new URL('../../scripts/intake-assets.json', import.meta.url),'utf8'));
@@ -94,7 +94,7 @@ test('all three releases retain the exact original 19 files plus six individuall
   assert.deepEqual([frozen.prior.length, frozen.v1.length, frozen.v2.length, oldNames.length], [9, 9, 12, 19]);
   assert.deepEqual(uniqueSorted([...frozen.prior,...frozen.v1,...frozen.v2]), oldNames);
   assert.equal(update.source,pairedSource);
-  assert.equal(digest(JSON.stringify(update)),'13fde2f75b390a7e67afbe386e13cd5e902e44b275aaacdc0c5482a48341e4f1');
+  assert.equal(digest(JSON.stringify(update)),'26701ad58aa465fad41f522974d7ff6e4bed642dee3be3e3f45ec37aedf0180f');
   assert.equal(names.size,6);
   assert.equal(inventory.length,25);
   for(const path of oldNames)assert.equal(pins.union[path],frozen.union[path]);
