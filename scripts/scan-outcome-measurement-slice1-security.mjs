@@ -103,7 +103,7 @@ const reviewed = new Map(Object.entries({
   "tests/api/turnstile-boundary.mjs": [
     "CSP expectation test",
     2,
-    "HnQ668Vgt1ipLuSPYAjmjS4JGeuRTT1UANXG2SdGwcI="
+    "zVn6k4moUHTdBngyAO3JcQ9S2NT28fFnw4Cy1wPa4Ac="
   ],
   "tests/api/v2-conversion.py": [
     "public SMS contact",
