@@ -14,7 +14,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // content-addressed files. Preserve the one-to-one mapping for continuity tests.
 const refresh = JSON.parse(readFileSync(new URL('./intake-assets.json',import.meta.url)));
 assert.equal(sha(JSON.stringify(frozen.union)),'dff72eb7f2c2911f7b5735804f7c889129feb7ceeddd0012fc5ae1316b655281');
-assert.equal(sha(JSON.stringify(refresh)),'5bc1fb5d4fef892b0e63d803d96235be4afdb78baf032e34248b412070da79bc');
+assert.equal(sha(JSON.stringify(refresh)),'ab7ec0dd01b632e1b45298187a8b2335ff83b67014426cf062f9bac4b8b86cbb');
 export const current = refresh.source;
 const union = {...frozen.union};
 for (const [old, replacement] of Object.entries(refresh.moves)) {

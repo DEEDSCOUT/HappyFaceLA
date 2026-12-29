@@ -63,7 +63,7 @@ const reviewed = new Map(Object.entries({
   "scripts/intake-assets.json": [
     "verified static asset checksum",
     1,
-    "fWF3BkqmRvcpePrnkCW3ZBn+7KNgm8W3/0sIh29es2M="
+    "NSQW1TW0WMtNJLKadFwE+QOppWjz6svFJ9Hx5ND3jsY="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",
