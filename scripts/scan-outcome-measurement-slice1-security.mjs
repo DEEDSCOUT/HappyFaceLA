@@ -63,12 +63,12 @@ const reviewed = new Map(Object.entries({
   "scripts/intake-assets.json": [
     "verified source revision and asset checksum",
     2,
-    "qyQtPJLlt228Ngk3hxYppEYeGIgtDqYGnCu4KuQBKNY="
+    "HuDSZQtB+777sNNDFn5cJbFYRiNPAdjZytUwofAIr/E="
   ],
   "tests/api/asset-continuity.mjs": [
     "verified source revision checksum",
     1,
-    "rETAQeODO9pX9uDz3VZEIKVJ7mVUNaaDJmuxiEr7pjI="
+    "F0gaSG4eqLFQDZ/lLXbEg7Uv3MOwBZZDJJYueNMoJ9A="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",
