@@ -61,19 +61,14 @@ function canonicalJson(value) {
 // admits anything. Raw findings remain in the report without values.
 const reviewed = new Map(Object.entries({
   "scripts/intake-assets.json": [
-    "asset checksum",
-    1,
-    "Z4q2QXlDOu8QTjhP+KWJAHoYqQ07iXF4b/kCmVAKiGk="
-  ],
-  "scripts/retained-bridge.mjs": [
-    "asset inventory checksum",
-    1,
-    "3EJN7fIco6y2shY0aJgJakl/0sqn9Umd8UbudbNKMC8="
+    "verified source revision and asset checksum",
+    2,
+    "qyQtPJLlt228Ngk3hxYppEYeGIgtDqYGnCu4KuQBKNY="
   ],
   "tests/api/asset-continuity.mjs": [
-    "asset inventory checksum",
+    "verified source revision checksum",
     1,
-    "ngomx1DF3Hvk6Hr5wzbYokgJik56xE2yLa6qSr3F1nk="
+    "rETAQeODO9pX9uDz3VZEIKVJ7mVUNaaDJmuxiEr7pjI="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",
@@ -113,7 +108,7 @@ const reviewed = new Map(Object.entries({
   "tests/api/v2-mobile-layout.py": [
     "public SMS contact",
     4,
-    "np1GTm4W0hQQdWaESbMvXadDCt+plCQrPMzxEl4R3Rw="
+    "fLvc7qNh6o9Qx/7KgsB9ZbwFyS+4alD4J7wRdtGd47g="
   ],
   "tests/c9-transport/consent.mjs": [
     "approved campaign ID",

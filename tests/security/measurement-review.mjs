@@ -8,7 +8,9 @@ import {scanOutcomeMeasurementSecurity} from '../../scripts/scan-outcome-measure
 
 const original = resolve(import.meta.dirname,'../..');
 const contact = 'tests/api/text-actions.mjs';
-const checkedAssets = ['scripts/intake-assets.json','scripts/retained-bridge.mjs','tests/api/asset-continuity.mjs'];
+const assetCounts = new Map([['scripts/intake-assets.json',2],['tests/api/asset-continuity.mjs',1]]);
+const bridge = 'scripts/retained-bridge.mjs';
+const mobile = 'tests/api/v2-mobile-layout.py';
 const widgetTest='tests/api/turnstile-boundary.mjs';
 const retired = 'src/pages/soccer-fan-face-painting-los-angeles.astro';
 const secret = ['sk','live','SYNTHETICCHECKONLY'].join('_');
@@ -18,9 +20,12 @@ test('classified lines remain visible and extra sources cannot borrow trust',()=
   assert.equal(result.ok,false);
   assert.ok(result.deleted_inputs.includes(retired));
   assert.ok(result.reviewed_findings.some(hit=>hit.file===contact));
-  for (const file of checkedAssets) {
-    assert.equal(result.reviewed_findings.filter(hit=>hit.file===file && hit.reason.includes('checksum')).length,1);
+  for (const [file, count] of assetCounts) {
+    assert.equal(result.reviewed_findings.filter(hit=>hit.file===file && hit.reason.includes('checksum')).length,count);
   }
+  assert.equal(result.reviewed_findings.filter(hit=>hit.file===mobile && hit.reason==='public SMS contact').length,4);
+  // The current bundle digest contains no phone-like sequence. It must have no exemption.
+  assert.equal(result.raw_findings.filter(hit=>hit.file===bridge).length,0);
   assert.ok(result.findings.some(hit=>hit.file===contact && hit.rule==='non_fixture_phone_literal'));
   assert.equal(result.reviewed_findings.filter(hit=>hit.file===widgetTest && hit.reason==='CSP expectation test').length,2);
   assert.equal(result.raw_findings.length,result.prohibited_findings+result.reviewed_findings.length);
@@ -45,13 +50,16 @@ test('edited contents, reused paths, renamed copies and appended secrets fail cl
   writeFileSync(resolve(root,retired),secret);
   const newSource='src/measurement/consent.js';
   appendFileSync(resolve(root,newSource),'\n++'+secret+'\n');
-  for(const file of checkedAssets) appendFileSync(resolve(root,file),'\n');
+  for(const file of [...assetCounts.keys(),mobile]) appendFileSync(resolve(root,file),'\n');
+  // Check that even the exact reviewed source hash fails in a different file.
+  const reviewedRevision=JSON.parse(readFileSync(resolve(root,'scripts/intake-assets.json'),'utf8')).source;
+  appendFileSync(resolve(root,bridge),'\n// '+reviewedRevision+'\n');
   appendFileSync(resolve(root,widgetTest),'\n');
   const report=scanOutcomeMeasurementSecurity({root});
   assert.equal(report.findings.filter(h=>h.file===widgetTest && h.rule==='unauthorized_analytics_addition').length,2);
   assert.ok(!report.reviewed_findings.some(h=>h.file===widgetTest));
   assert.equal(report.ok,false);
-  for(const file of [contact,copy,...checkedAssets]) {
+  for(const file of [contact,copy,bridge,mobile,...assetCounts.keys()]) {
     assert.ok(report.findings.some(h=>h.file===file && h.rule==='non_fixture_phone_literal'));
     assert.ok(!report.reviewed_findings.some(h=>h.file===file));
   }
