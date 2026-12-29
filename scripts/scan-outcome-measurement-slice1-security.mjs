@@ -61,14 +61,9 @@ function canonicalJson(value) {
 // admits anything. Raw findings remain in the report without values.
 const reviewed = new Map(Object.entries({
   "scripts/intake-assets.json": [
-    "verified source revision and asset checksum",
-    2,
-    "HuDSZQtB+777sNNDFn5cJbFYRiNPAdjZytUwofAIr/E="
-  ],
-  "tests/api/asset-continuity.mjs": [
-    "verified source revision checksum",
+    "verified static asset checksum",
     1,
-    "F0gaSG4eqLFQDZ/lLXbEg7Uv3MOwBZZDJJYueNMoJ9A="
+    "fWF3BkqmRvcpePrnkCW3ZBn+7KNgm8W3/0sIh29es2M="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",
@@ -88,7 +83,7 @@ const reviewed = new Map(Object.entries({
   "tests/api/intake-v2.mjs": [
     "literal redaction fixture",
     1,
-    "IvI+Gv+UWeHOfqFqvoKpYWL5IQYxoGueCrKW1TucOgc="
+    "xx2Ln/5IAO4ytcjlOVeqgsqCL5e/kiARKVyN5B+/5oY="
   ],
   "tests/api/text-actions.mjs": [
     "public SMS contact",
