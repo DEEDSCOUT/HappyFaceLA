@@ -16,7 +16,7 @@ const id='lead_'+'a'.repeat(28);
 const receipt={ok:true,persisted:true,received:true,duplicate:false,conversion_eligible:true,
   lead_id:id,leadId:id,website_lead_id:id,conversion_permit:crypto.randomUUID()};
 
-function browser(build=live, path='/plan-my-party/', rows=new Map()){
+function browser(build=live, path='/plan-my-party/', rows=new Map(), session=new Map()){
   const scripts=[], captured=[], posts=[], handlers={};
   const location=new URL(path,build===live ? origin : 'https://abcdfabc.hfla-staging-preview.pages.dev');
   const dataset={...build,cpfMode:build.mode,pagePath:location.pathname};
@@ -29,7 +29,9 @@ function browser(build=live, path='/plan-my-party/', rows=new Map()){
     querySelector:()=>null,addEventListener:(type,fn)=>{if(type==='DOMContentLoaded')handlers.dom=fn;},
     createElement:()=>({remove(){this.isConnected=false;}}),
     head:{appendChild(node){scripts.push(node);node.isConnected=true;}}};
-  const window={location,navigator,localStorage,addEventListener(){},setTimeout:()=>1,clearTimeout(){},
+  const sessionStorage={getItem:key=>session.get(key)??null,setItem:(key,value)=>session.set(key,value),
+    removeItem:key=>session.delete(key)};
+  const window={location,navigator,localStorage,sessionStorage,addEventListener(){},setTimeout:()=>1,clearTimeout(){},
     async fetch(path,init){
       assert.equal(path,'/api/conversion-handoff');
       assert.equal(init.method,'POST');
@@ -62,6 +64,39 @@ const commands=queue=>Array.from(queue,row=>row[0]==='js'?'js':row[0]+' '+row[1]
 const labels=b=>Object.fromEntries(Object.entries(b.queue()[5][2]).filter(([k])=>k.startsWith('campaign_')));
 const diagnostics=b=>({...b.window.hflaMeasure.diagnostics()});
 const empty={acceptance:0,eligibility:0,permit:0,claim:0,dispatch:0};
+
+const auto='/?gad_campaignid=23901051766&gad_source=1&gbraid=ExampleBraid&gclid=ExampleClick';
+test('one same-touch GCLID + GBRAID carries only a session campaign label',()=>{
+  const rows=new Map(),session=new Map();
+  const b=browser(live,auto,rows,session);
+  assert.equal(b.scripts.length,0);
+  b.accept();b.load();
+  const expected={campaign_source:'google',campaign_medium:'cpc',campaign_name:'hfla_search_birthday_party_la'};
+  assert.deepEqual(labels(b),expected);
+  assert.doesNotMatch(JSON.stringify(b.queue()),/ExampleClick|ExampleBraid|23901051766/);
+  assert.equal(b.window.hflaMeasure.snapshot().latest.params.utm_source,undefined);
+  const later=browser(live,'/pricing/',rows,session);
+  later.load();assert.deepEqual(labels(later),expected);
+  const otherTab=browser(live,'/pricing/',rows);
+  otherTab.load();assert.deepEqual(labels(otherTab),{});
+  later.reject();
+  assert.equal(session.has('hfla_auto_entry_v1'),false);
+  assert.equal(rows.has('hfla_evidence_v4'),false);
+});
+test('no inferred campaign for expired, duplicate or conflicting touches',()=>{
+  for(const add of ['&wbraid=AnotherOne','&gclid=AnotherOne','&gad_extra=extra','&fbclid=SomeoneElse']){
+    const b=browser(live,auto+add);b.accept();b.load();assert.deepEqual(labels(b),{});
+  }
+  const rows=new Map(),session=new Map();
+  const b=browser(live,auto,rows,session);
+  b.accept();b.load();
+  const stored=JSON.parse(rows.get('hfla_evidence_v4'));
+  stored.first.at=stored.latest.at=Date.now()-31*60*1000;
+  rows.set('hfla_evidence_v4',JSON.stringify(stored));
+  session.set('hfla_auto_entry_v1',JSON.stringify(stored.latest.at));
+  const later=browser(live,'/pricing/',rows,session);
+  later.load();assert.deepEqual(labels(later),{});
+});
 
 for(const click of ['gclid','gbraid','wbraid']){
   test(click+' stays private while the tagged visit survives untagged internal navigation',async()=>{

@@ -116,9 +116,13 @@
   /** @param {Record<string,string>} p */
   function recognizedVisit(p) {
     const ids=Object.keys(p).filter(key=>click.test(key));
-    return p.gad_campaignid==="23901051766" && p.gad_source==="1" &&
-      ids.length===1 && /^[A-Za-z0-9_-]{8,256}$/.test(p[ids[0]]) &&
-      !Object.keys(p).some(k=>utm.test(k));
+    // A GCLID and GBRAID may arrive together on the same Google visit.
+    // Never splice two visits, accept another braid combination or infer UTMs.
+    const supported=ids.length===1 ||
+      (ids.length===2 && ids.includes("gclid") && ids.includes("gbraid"));
+    return p.gad_campaignid==="23901051766" && p.gad_source==="1" && supported &&
+      ids.every(k=>/^[A-Za-z0-9_-]{8,256}$/.test(p[k])) &&
+      Object.keys(p).length===ids.length+2;
   }
   const documentPath = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.pagePath;
   /** @type {TouchPair|null} */
@@ -176,8 +180,9 @@
       if (keys.length) {
         remove(autoEntry,"sessionStorage");
         // A duplicate, competing source or filtered label makes inference unsafe.
-        if(next && recognizedVisit(next.params) && keys.length===3 && new Set(keys).size===3 &&
-            keys.every(k=>Object.hasOwn(next.params,k)))write(autoEntry,next.at,"sessionStorage");
+        if(next && recognizedVisit(next.params) && keys.length===Object.keys(next.params).length &&
+            new Set(keys).size===keys.length && keys.every(k=>Object.hasOwn(next.params,k)))
+          write(autoEntry,next.at,"sessionStorage");
       }
     }
     captured=true;
