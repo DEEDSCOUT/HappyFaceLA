@@ -63,7 +63,17 @@ const reviewed = new Map(Object.entries({
   "scripts/intake-assets.json": [
     "asset checksum",
     1,
-    "fBRvz1em1onV6Jt8o4DsRZqa0oSIdGLzkfePxZBL6Cs="
+    "Z4q2QXlDOu8QTjhP+KWJAHoYqQ07iXF4b/kCmVAKiGk="
+  ],
+  "scripts/retained-bridge.mjs": [
+    "asset inventory checksum",
+    1,
+    "3EJN7fIco6y2shY0aJgJakl/0sqn9Umd8UbudbNKMC8="
+  ],
+  "tests/api/asset-continuity.mjs": [
+    "asset inventory checksum",
+    1,
+    "ngomx1DF3Hvk6Hr5wzbYokgJik56xE2yLa6qSr3F1nk="
   ],
   "scripts/retained-assets.json": [
     "asset checksum",

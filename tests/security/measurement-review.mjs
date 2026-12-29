@@ -8,6 +8,7 @@ import {scanOutcomeMeasurementSecurity} from '../../scripts/scan-outcome-measure
 
 const original = resolve(import.meta.dirname,'../..');
 const contact = 'tests/api/text-actions.mjs';
+const checkedAssets = ['scripts/intake-assets.json','scripts/retained-bridge.mjs','tests/api/asset-continuity.mjs'];
 const retired = 'src/pages/soccer-fan-face-painting-los-angeles.astro';
 const secret = ['sk','live','SYNTHETICCHECKONLY'].join('_');
 
@@ -16,6 +17,9 @@ test('classified lines remain visible and extra sources cannot borrow trust',()=
   assert.equal(result.ok,false);
   assert.ok(result.deleted_inputs.includes(retired));
   assert.ok(result.reviewed_findings.some(hit=>hit.file===contact));
+  for (const file of checkedAssets) {
+    assert.equal(result.reviewed_findings.filter(hit=>hit.file===file && hit.reason.includes('checksum')).length,1);
+  }
   assert.ok(result.findings.some(hit=>hit.file===contact && hit.rule==='non_fixture_phone_literal'));
   assert.equal(result.raw_findings.length,result.prohibited_findings+result.reviewed_findings.length);
   assert.ok(result.reviewed_findings.every(hit=>hit.reason && hit.file && hit.line>0));
@@ -39,9 +43,10 @@ test('edited contents, reused paths, renamed copies and appended secrets fail cl
   writeFileSync(resolve(root,retired),secret);
   const newSource='src/measurement/consent.js';
   appendFileSync(resolve(root,newSource),'\n++'+secret+'\n');
+  for(const file of checkedAssets) appendFileSync(resolve(root,file),'\n');
   const report=scanOutcomeMeasurementSecurity({root});
   assert.equal(report.ok,false);
-  for(const file of [contact,copy]) {
+  for(const file of [contact,copy,...checkedAssets]) {
     assert.ok(report.findings.some(h=>h.file===file && h.rule==='non_fixture_phone_literal'));
     assert.ok(!report.reviewed_findings.some(h=>h.file===file));
   }
