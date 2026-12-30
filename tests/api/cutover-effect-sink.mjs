@@ -9,13 +9,13 @@ import { gmailDraft, legacyRow, rawAppend } from '../fixtures/v2/receiver.mjs';
 import { activate } from './cutover-rehearsal.mjs';
 
 export const effects = ['owner', 'sheet', 'crm'];
-const addresses = { owner: 'owner@example.invalid', sheet: 'synthetic-inquiries', crm: 'synthetic-contacts' };
+const addresses = { owner: 'owner@example.test', sheet: 'synthetic-inquiries', crm: 'synthetic-contacts' };
 const kinds = { owner: 'gmail', sheet: 'sheet', crm: 'crm' };
 
 // A synthetic CRM record, with no callback capabilities, raw request, click
 // identifiers or measurement grants. This does not model a live CRM contract.
 function project(effect, payload) {
-  if (effect === 'owner') return { to: addresses.owner, ...gmailDraft(payload, 'fallback@example.invalid') };
+  if (effect === 'owner') return { to: addresses.owner, ...gmailDraft(payload, 'fallback@example.test') };
   if (effect === 'sheet') return rawAppend(legacyRow(payload), payload);
   assert.equal(effect, 'crm');
   const { owner_summary_html, ...fields } = payload;

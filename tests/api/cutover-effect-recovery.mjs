@@ -119,7 +119,7 @@ function verifyCopies(kind, { r, key, payload: p }) {
   const get = effect => rows.find(row => row.key === key(effect)).record;
   const quote = kind === 'quote';
   const owner = get('owner');
-  assert.equal(owner.to, 'owner@example.invalid');
+  assert.equal(owner.to, 'owner@example.test');
   assert.equal(owner.replyTo, 'fixture@example.test');
   const pairs = [...owner.html.matchAll(/<th scope="row">([^<]+)<\/th><td>([^<]+)<\/td>/g)]
     .map(([, label, value]) => [label, value]);
@@ -247,7 +247,7 @@ for (const kind of kinds) {
       const observation = s.r.read(s.key(effect), 0);
       s.tick(1);
       const bad = structuredClone(observation.record);
-      if (effect === 'owner') bad.replyTo = 'different@example.invalid';
+      if (effect === 'owner') bad.replyTo = 'different@example.test';
       if (effect === 'sheet') bad.values[0][60] = 'limited';
       if (effect === 'crm') delete bad.selected_package;
       for (const change of [
