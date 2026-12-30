@@ -15,6 +15,7 @@ import Header from "../components/layout/Header.astro";
 import Footer from "../components/layout/Footer.astro";
 import MobileStickyCtas from "../components/layout/MobileStickyCtas.astro";
 import SeoHead from "../components/seo/SeoHead.astro";
+import { HIRE, LEAD_PAGES } from "../lib/forms/payload";
 import "../styles/global.css";
 
 interface Props {
@@ -34,6 +35,8 @@ const {
   jsonLd = [],
   homepageVisualBaseline,
 } = Astro.props;
+// Set the layout before the form streams in. The planner omits the shortcut pair.
+const intakePage = v2 && (LEAD_PAGES.has(canonicalPath) || canonicalPath === HIRE);
 ---
 
 <!doctype html>
@@ -45,16 +48,18 @@ const {
     )}
     <meta name="referrer" content="strict-origin" />
   </head>
-  <body class="bg-slate-50 text-slate-900">
+  <body class="bg-slate-50 text-slate-900" data-intake-page={intakePage || undefined}>
     <!-- Run after Astro’s blocking stylesheets and before any application code. -->
     <script is:inline data-cpf-mode={measurement.mode} data-page-path={canonicalPath} data-measurement={measurement.measurement}
-      data-script={measurement.script} data-queue={measurement.queue} set:html={runtime}></script>
+      data-script={measurement.script} data-queue={measurement.queue} data-campaign-id={measurement.campaignId}
+      set:html={runtime}></script>
+    {intakePage && <MobileStickyCtas />}
     <Header />
     <main class="pb-24 md:pb-0">
       <slot />
     </main>
     <Footer />
-    <MobileStickyCtas />
+    {!intakePage && <MobileStickyCtas />}
 
     <PrivacyChoices />
   </body>

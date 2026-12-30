@@ -3,16 +3,19 @@ import { offeredCoverage, parseEventV2, projectEventV2, quoteChoices } from './e
 import { CAPACITY_POLICY } from '../booking/capacity-policy.ts';
 import { verifyV2Challenge } from './challenge-v2.ts';
 import { formChanged, V2_ONLY } from './form-version.ts';
+import { publicSlugs } from './gallery-slugs.ts';
 import { isNativeRequest } from './native-post.ts';
 import { HIRE, LEAD_PAGES } from './payload.ts';
 import { buildCanonicalLead, type CanonicalPlanMyPartyLead, type LeadEndpoint } from '../quote-request/canonical-lead.ts';
 import { intakeFailure, type IntakeEnv } from '../quote-request/intake.ts';
 import { redactSensitiveTokens } from '../quote-request/redact.ts';
+import { redactClickAssignments, type IntakeProtection } from '../outcome-measurement/intake-conflicts.ts';
 import { attributionFields, sanitizeSubmissionAttribution, type SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
 
 const pacificDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' });
 
 type VerifiedContext = {
+  protection?: IntakeProtection;
   endpoint: LeadEndpoint;
   sourcePage: string | null;
   leadId: string;
@@ -35,19 +38,9 @@ function text(value: unknown, max: number, optional = false): string {
   return redactSensitiveTokens(value).trim().replace(/\s+/g, ' ');
 }
 
-// The published slug is the only gallery field admitted to a receipt.
-function publicSlugs(input: Record<string, unknown>): string[] {
-  const looks = input.gallerySlugs ?? input.lookbook_inspirations ?? [];
-  if (!Array.isArray(looks) || looks.length > 6) throw new Error('Invalid gallery selection');
-  return [...new Set(looks.map(look => {
-    const slug = typeof look === 'string' ? look : look?.public_look_slug;
-    if (typeof slug !== 'string' || !/^[a-z0-9-]{1,120}$/.test(slug)) throw new Error('Invalid slug');
-    return slug;
-  }))];
-}
-
 function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, native: boolean) {
-  const { sourcePage, endpoint } = context;
+  const { protection, ...verified } = context;
+  const { sourcePage, endpoint } = verified;
   const general = input.inquiryType === 'general';
   if (input.intakeVersion !== '2' || (!general && input.inquiryType !== 'quote') ||
       !sourcePage || (endpoint === 'lead-adapter' ? !LEAD_PAGES.has(sourcePage)
@@ -58,11 +51,19 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
       (input.sourcePage !== undefined && input.sourcePage !== sourcePage)) {
     throw new Error('Invalid inquiry');
   }
-  const firstName = text(input.firstName, 80);
-  const lastName = text(input.lastName, 80);
+  // Only the validated menu choices independently establish public labels.
+  // A free-text field matching a click is never its own exemption.
+  const event = general ? null : parseEventV2(input);
+  const choices = event ? new Set([event.eventType, ...event.services]) : undefined;
+  const display = (value: string) => {
+    const clean = redactClickAssignments(value);
+    return protection?.redact(clean, choices) ?? clean;
+  };
+  const firstName = display(text(input.firstName, 80));
+  const lastName = display(text(input.lastName, 80));
   const email = text(input.email, 254).toLowerCase();
   const phone = text(input.phone, 40, true) || null;
-  const notes = text(input.specialRequests, 2000, !general) || null;
+  const notes = display(text(input.specialRequests, 2000, !general)) || null;
   const method = input.preferredContactMethod;
   if ((method !== 'email' && method !== 'text' && method !== 'phone' && method !== 'any') ||
       ((method === 'text' || method === 'phone') && !phone) ||
@@ -70,13 +71,12 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
       !validIntakeEmail(email) ||
       /[\r\n]/.test(String(input.email))) throw new Error('Invalid contact');
 
-  const gallerySlugs = general ? [] : publicSlugs(input);
-  const selectedPackage = general ? '' : text(input.selectedPackage, 120, true);
-  const event = general ? null : parseEventV2(input);
+  const gallerySlugs = general ? [] : publicSlugs(input).filter(slug => display(slug) === slug);
+  const selectedPackage = general ? '' : display(text(input.selectedPackage, 120, true));
   if (event) {
     if (event.eventDate < pacificDay.format(new Date(context.createdAt))) throw new Error('Past event date');
     for (const field of ['city', 'street', 'state', 'venueName'] as const) {
-      event[field] = redactSensitiveTokens(event[field]);
+      event[field] = display(redactSensitiveTokens(event[field]));
     }
   }
   const planner = sourcePage === '/plan-my-party/';
@@ -114,7 +114,7 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
   const attribution = general
     ? { endpoint, sourcePage, leadId: context.leadId, createdAt: context.createdAt,
         ...attributionFields(sanitizeSubmissionAttribution(null)), wave4: undefined }
-    : { ...context, ...attributionFields(context.wave4) };
+    : { ...verified, ...attributionFields(context.wave4), attributionConflict: protection?.conflict };
   const canonical = buildCanonicalLead({
     ...attribution,
     firstName, lastName, email, phone, preferredContactMethod: method, notes,

@@ -1,3 +1,7 @@
+import { HIRE, LEAD_PAGES } from '../forms/payload.ts';
+import { formPath } from './submission-attribution.ts';
+import { MAX_EVIDENCE_FIELDS, protectIntake } from './intake-conflicts.ts';
+
 // UTMs are optional. Click identifiers are opaque and have a separate contract.
 const MARKETING_KEY = /^(?:first_|submit_)?(?:utm_(?:source|medium|campaign|term|content)|campaign_content|lead_source|campaign)$/;
 const URL_KEY = /^(?:first_|submit_)?(?:landing_page|source_path|source_page|referrer)$/;
@@ -94,19 +98,29 @@ export function browserAttribution<T extends Record<string, unknown>>(input: T):
 // The browser and direct callers can supply nested touches. Filter their
 // optional labels against the submitted names before canonicalization too.
 // Raw top-level values never supply a fallback for either snapshot.
-export function filterSubmissionMarketing<T extends Record<string, unknown>>(input: T) {
+export function filterSubmissionMarketing<T extends Record<string, unknown>>(input: T, wire?: string) {
   const filtered = filterMarketingFields(input);
-  const wave = input.wave4;
-  if (!wave || typeof wave !== 'object' || Array.isArray(wave)) return filtered;
-  const envelope: Record<string, unknown> = { ...wave };
+  const raw = input.wave4;
+  const versioned = input.intakeVersion === '2';
+  const wave = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  if (!wave && !versioned) return { ...filtered, protection: undefined };
+  const envelope: Record<string, unknown> = versioned
+    ? { consent: Reflect.get(wave ?? {}, 'consent'), first: Reflect.get(wave ?? {}, 'first'), latest: Reflect.get(wave ?? {}, 'latest') }
+    : { ...wave };
+  const names = submittedNames(input);
   for (const key of ['first', 'latest']) {
     const snapshot = envelope[key];
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue;
     const params = Reflect.get(snapshot, 'params');
     if (!params || typeof params !== 'object' || Array.isArray(params)) continue;
-    const names = submittedNames(input);
-    const labels: Record<string, unknown> = {};
-    for (const [field, value] of Object.entries(params)) {
+    const labels: Record<string, unknown> = Object.create(null);
+    // Never expand a whole untrusted parameter object before applying the
+    // independent input budget in protectIntake.
+    let remaining = MAX_EVIDENCE_FIELDS;
+    for (const field in params) {
+      if (!Object.hasOwn(params, field)) continue;
+      if (versioned && --remaining < 0) break;
+      const value: unknown = Reflect.get(params, field);
       if (field.startsWith('utm_') && !safeLabel(field, value, names)) {
         filtered.discarded++;
       } else {
@@ -115,5 +129,21 @@ export function filterSubmissionMarketing<T extends Record<string, unknown>>(inp
     }
     envelope[key] = { at: Reflect.get(snapshot, 'at'), params: labels };
   }
-  return { fields: { ...filtered.fields, wave4: envelope } as T, discarded: filtered.discarded };
+  if (!versioned) return { ...filtered, fields: { ...filtered.fields, wave4: envelope } as T, protection: undefined };
+  const { wave4, discard, protection } = protectIntake(input, envelope, wire);
+  const fields: Record<string, unknown> = filtered.fields;
+  fields.wave4 = wave4;
+  for (const key of Object.keys(fields)) {
+    if (key === 'source_page') continue;
+    const field = key.replace(/^(?:first_|submit_)/, '');
+    if (!URL_KEY.test(key) && !MARKETING_KEY.test(key) && !/^(?:utm_|gad_|gclid$|gbraid$|wbraid$)/.test(field)) continue;
+    if (!discard(field, fields[key])) continue;
+    if (key === 'source_path' && !fields.source_page && !fields.sourcePage) {
+      const page = formPath(fields[key]);
+      if (page && (page === HIRE || LEAD_PAGES.has(page))) fields.source_page = page;
+    }
+    delete fields[key];
+    filtered.discarded++;
+  }
+  return { ...filtered, protection };
 }

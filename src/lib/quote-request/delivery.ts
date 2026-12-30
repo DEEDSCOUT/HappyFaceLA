@@ -16,6 +16,8 @@ import {
 } from '../outcome-measurement/attribution-store.ts';
 import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
   type SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
+import { readSubmissionJson } from '../forms/submission-json.ts';
+import { business } from '../../data/business.ts';
 import { filterSubmissionMarketing } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
@@ -23,7 +25,7 @@ import type {
 } from '../outcome-measurement/contracts.ts';
 
 export const QUOTE_REQUEST_FAILURE_MESSAGE =
-  'We could not submit your request. Please text (310) 800-2860.';
+  `We could not submit your request. Please text ${business.displayPhone}.`;
 
 export const QUOTE_REQUEST_SUCCESS_MESSAGE = 'Your request was received.';
 
@@ -684,15 +686,18 @@ export async function handleQuoteRequest(
   }
 
   let raw: Record<string, unknown>;
+  let wire: string;
   try {
-    raw = (await request.json()) as Record<string, unknown>;
+    const parsed = await readSubmissionJson(request);
+    raw = parsed.input as Record<string, unknown>;
+    wire = parsed.text;
   } catch {
     logQuoteValidationFailure(request, null, 'malformed_json', ['json_body']);
     return failure('Invalid request body.', 400);
   }
 
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
-  const filtered = filterSubmissionMarketing(raw);
+  const filtered = filterSubmissionMarketing(raw, wire);
   raw = filtered.fields;
   const verified = formSource(raw, request);
   const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
@@ -701,6 +706,7 @@ export async function handleQuoteRequest(
   const createdAt = new Date().toISOString();
   const v2 = await intakeV2(request, env, raw, {
     ...parseQuoteAttributionRequest(raw), endpoint: 'quote-request', sourcePage, leadId, createdAt,
+    protection: filtered.protection,
   });
   if (v2 instanceof Response) return v2;
   let canonical;

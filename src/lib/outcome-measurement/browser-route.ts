@@ -97,7 +97,14 @@ export function buildOutcomeMeasurementBrowserPayload(
   input: Omit<BrowserRouteSubmission, 'fetchImpl'>,
 ): Record<string, unknown> {
   routeDefinition(input.routeId);
-  const payload: Record<string, unknown> = { wave4: sanitizeSubmissionAttribution(input.basePayload.wave4) };
+  const raw = input.basePayload.wave4;
+  // An ambiguous landing can have no surviving identifiers. Forward only
+  // the explicit veto, never unreviewed metadata or a positive assertion.
+  const conflict = raw && typeof raw === 'object' &&
+    Object.getOwnPropertyDescriptor(raw, 'attributionConflict')?.value === true;
+  const payload: Record<string, unknown> = { wave4: {
+    ...sanitizeSubmissionAttribution(raw), ...(conflict ? { attributionConflict: true } : {}),
+  } };
   for (const [key, value] of Object.entries(input.basePayload)) {
     if (/^(?:first_|submit_)?(?:gclid|gbraid|wbraid|fbclid|msclkid|referrer|lead_source|campaign(?:_content)?|gad_.*|utm_.*)$/i.test(key)
       || ['wave4', 'lead_id', 'leadId', 'conversion_eligible', 'conversion_permit', 'duplicate', '__proto__'].includes(key)) continue;

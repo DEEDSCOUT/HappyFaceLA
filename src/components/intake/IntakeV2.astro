@@ -1,6 +1,7 @@
 ---
 import { lookbookItems } from '../../data/lookbook';
 import './intake-v2.css';
+import './recovery.css';
 
 interface Props { planner?: boolean; title?: string }
 const { planner = false, title = 'Request a custom quote' } = Astro.props;
@@ -217,4 +218,21 @@ const lookups = planner ? Object.fromEntries(lookbookItems.map(x => [x.slug, [x.
 <script>
   import { mountIntake } from './mount.ts';
   document.querySelectorAll<HTMLFormElement>('form[data-intake-v2]').forEach(mountIntake);
+
+  // The on-screen keyboard may shrink just the visual viewport after focus.
+  // Move only a covered field, without resetting focus or fighting pinch zoom.
+  const viewport = window.visualViewport;
+  let previousHeight = viewport?.height ?? innerHeight;
+  (viewport ?? window).addEventListener('resize', () => {
+    const height = viewport?.height ?? innerHeight;
+    const prior = previousHeight;
+    previousHeight = height;
+    const field = document.activeElement;
+    if (height >= prior || (viewport && viewport.scale !== 1) ||
+        !field?.matches('form[data-intake-v2] :is(input, textarea, select)')) return;
+    const box = field.getBoundingClientRect();
+    const top = viewport?.offsetTop ?? 0;
+    const shift = Math.min(box.top - top - 12, box.bottom - top - height + 12);
+    if (shift > 0 && box.top < top + prior) scrollBy({ top: shift, behavior: 'instant' });
+  });
 </script>

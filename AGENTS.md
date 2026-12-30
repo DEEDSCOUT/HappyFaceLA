@@ -153,3 +153,18 @@ Production deploys **only** via Cloudflare Pages git auto-deploy from `main`.
 `wrangler pages deploy dist` and any manual `dist` upload are forbidden unless
 the owner separately authorizes it.
 
+## Stage A autonomous website work
+
+Read the [release playbook](docs/CODEX_AUTONOMOUS_PLAYBOOK.md) before
+selecting work or editing. Preserve the release lock, baseline guard and
+auditor rules above. Use the current owner selection, live tracker order and
+technical Brain. Keep run evidence private. Defer tracker writes to closeout.
+
+Use disjoint worktrees, locked failing tests, blind reviews and one combined
+release candidate. All seven gates must pass together on its exact commit.
+Only a written Tier 2 grant covering that release, its merge and its recovery
+can authorize an exception to the draft-only and self-merge restrictions.
+The playbook grants no authority. A failed gate blocks shipping. After
+deployment, roll back immediately under the verified recovery grant if any
+check fails, including during the continuous ten-minute watch.
+

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {measurementBuild} from '../src/measurement/destination.mjs';
-import {policyForHtml} from '../scripts/compile-csp.mjs';
+import {policyForHtml} from '../scripts/check-delivery.mjs';
 
 const source = readFileSync(new URL('../src/measurement/google-transport.js', import.meta.url), 'utf8');
 const canonical = 'https://happyfacesla.com';
@@ -39,6 +39,41 @@ test('no public activation from an absent, conflicting, malformed or preview-onl
   for (const origin of [canonical,stage.HFLA_CPF_PREVIEW_ORIGIN,rehearsal+'.example.test']) {
     assert.equal(host(measurementBuild(stage),origin).adapter,undefined);
   }
+});
+
+test('a copied release setting cannot enable delivery on previews, incomplete Pages builds or demos',()=>{
+  const production=measurementBuild(release);
+  const pages={...release,CF_PAGES:'1',CF_PAGES_BRANCH:'main'};
+  assert.deepEqual(measurementBuild(pages),production);
+  const tag='<script data-cpf-mode="production" data-measurement="'+production.measurement+
+    '" data-script="'+production.script+'" data-queue="'+production.queue+'">void 0</script>';
+  for(const metadata of [
+    {CF_PAGES:'1'}, {CF_PAGES_BRANCH:'main'}, {CF_PAGES_URL:'https://preview.example.test'},
+    {CF_PAGES_COMMIT_SHA:'abc'}, {CF_PAGES:'0',CF_PAGES_BRANCH:'main'},
+    {...pages,CF_PAGES_BRANCH:'event-platform/phase2b-upgrade'}, {...pages,CF_PAGES_BRANCH:'main-preview'},
+    {...pages,HFLA_VISUAL_PREVIEW:'1'}, {HFLA_LOCAL_DEMO:'1'},
+  ]){
+    const build=measurementBuild({...release,...metadata});
+    assert.equal(build.mode,'off');
+    for(const key of ['collector','queue','script'])assert.equal(build[key],undefined);
+    assert.throws(()=>policyForHtml(tag,build.mode),/outside release build/);
+  }
+  assert(policyForHtml(tag,'production').includes(production.collector));
+  assert.equal(measurementBuild({...stage,CF_PAGES:'1',CF_PAGES_BRANCH:'capture'}).mode,'capture');
+});
+
+test('reserved conversion names never cross the passive action path',()=>{
+  const build=measurementBuild(release);
+  const {adapter,scripts,window,policy}=host(build,canonical);
+  assert(adapter.configure(policy));
+  scripts[0].onload();
+  for(const name of ['hfla_quote_submit','generate_lead','hire_face_painter_form_submit','ads_conversion_Contact_Us_1']){
+    assert.equal(adapter.send(Object.freeze({name})),false);
+  }
+  const lead='lead_'+'a'.repeat(28);
+  assert.equal(adapter.send(Object.freeze({name:'page_view',lead_id:lead,event_id:lead,transaction_id:lead})),false);
+  assert(adapter.send(Object.freeze({name:'page_view'})));
+  assert.deepEqual(Array.from(window[build.queue].filter(c=>c[0]==='event'),c=>c[1]),['page_view']);
 });
 
 test('only reviewed host plus explicit grant can append one bootstrap and withdrawal disables a delayed load',()=>{

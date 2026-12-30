@@ -32,6 +32,7 @@ type HflaPolicy = Readonly<{
   defaults: Readonly<HflaConsent>;
   consent: Readonly<HflaConsent>;
   expiresAt: number;
+  period?: number;
   redactAdsData: true;
   urlPassthrough: false;
   automaticPageViews: false;
@@ -52,8 +53,9 @@ interface Window {
   readonly hflaMeasurementTransport?: HflaMeasurementTransport;
   hflaMeasure?: Readonly<{
     event: (name: string) => boolean;
-    finish: (route: string, result: unknown, name: string) => Promise<boolean>;
-    snapshot: () => HflaAttribution;
+    finish: (route: string, result: unknown, name: string, snapshot?: unknown) => Promise<boolean>;
+    currentSubmission: (snapshot: unknown) => boolean;
+    snapshot: (purpose?: 'interaction') => HflaAttribution;
     diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number>>;
     landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };
     plannerDiagnostics: () => readonly HflaStep[];

@@ -13,6 +13,7 @@ import {
 import { withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
     type SubmissionAttribution } from '../../src/lib/outcome-measurement/submission-attribution.ts';
+import { readSubmissionJson } from '../../src/lib/forms/submission-json.ts';
 import { filterSubmissionMarketing } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import type {
     AttributionCaptureInput,
@@ -336,8 +337,11 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
     }
 
     let input: LeadPayload;
+    let wire: string;
     try {
-        input = (await request.json()) as LeadPayload;
+        const parsed = await readSubmissionJson(request);
+        input = parsed.input as LeadPayload;
+        wire = parsed.text;
     } catch {
         logLeadValidationFailure(request, null, "malformed_json", ["json_body"]);
         return json({ ok: false, error: "Invalid JSON payload" }, 400);
@@ -347,7 +351,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         return intakeFailure(400);
     }
 
-    const filtered = filterSubmissionMarketing(input);
+    const filtered = filterSubmissionMarketing(input, wire);
     input = filtered.fields;
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
@@ -358,6 +362,7 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
     const v2 = await intakeV2(request, env, input, {
         endpoint: 'lead-adapter', leadId, createdAt: submittedAt,
         ...parsedAttribution, sourcePath: parsedAttribution.sourcePage,
+        protection: filtered.protection,
     });
     if (v2 instanceof Response) return v2;
     const canonical = v2 ?? normalizeLegacyLead(input, sourcePage, parsedAttribution, leadId, submittedAt, request);

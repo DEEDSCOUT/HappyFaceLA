@@ -187,6 +187,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
   import { SHORT_WINDOWS, LONG_WINDOWS, type DurationOption as Duration } from '../../lib/wizard/types.ts';
   import { submitOutcomeMeasurementBrowserRoute } from '../../lib/outcome-measurement/browser-route.ts';
   import { plannerFunnel } from '../../utils/plannerFunnel';
+  import { currentMeasurement, measurementSnapshot } from '../../utils/submissionMeasurement.ts';
   import { validReceipt } from '../../lib/forms/receipt.ts';
   import { submitWithTimeout } from '../../lib/forms/client.ts';
 
@@ -865,8 +866,8 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (bar) bar.setAttribute('aria-valuenow', String(step));
   }
 
-  function showStep(step: number, focus = true) {
-    funnel?.step(step);
+  function showStep(step: number, focus = true, measure = true) {
+    funnel?.step(step, measure);
     document.querySelectorAll<HTMLElement>('.wizard-step.active').forEach(el => {
       if (el.dataset.wizardStep !== String(step)) el.classList.remove('active');
     });
@@ -1304,6 +1305,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     const timer = window.setTimeout(() => request.abort(), 8000);
     let failed = true;
     let unavailable = false;
+    const interaction = measurementSnapshot('interaction');
     try {
       const res = await fetch('/api/booking-eligibility', {
         method: 'POST',
@@ -1338,12 +1340,12 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (eligibilityRequest !== request || currentStep !== from) return;
     eligibilityRequest = null;
     setChecking(false);
-    if (failed) funnel?.error(from, 'eligibility');
+    if (failed && currentMeasurement(interaction)) funnel?.error(from, 'eligibility');
     if (unavailable) renderRecommendation(true);
     showPlanStatus(failed ? 'failed' : 'ready');
     if (from === 6) {
       currentStep = 7;
-      showStep(7);
+      showStep(7, true, !!currentMeasurement(interaction));
     }
   }
 
@@ -1390,16 +1392,6 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     invalid_receipt: 'We couldn’t verify a receipt. Check for confirmation before you retry or contact us.',
   } as const;
 
-  function showSubmissionFailure(reason: keyof typeof submissionMessages) {
-    const error = qs('#step8-error');
-    if (error) {
-      error.textContent = submissionMessages[reason];
-      show(error);
-    }
-    show(qs('#step8-fallback-cta'));
-    funnel?.error(8, reason);
-  }
-
   function isVerificationFailure(body: unknown): boolean {
     if (!body || typeof body !== 'object') return false;
     const result = body as Record<string, unknown>;
@@ -1416,7 +1408,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       };
     } catch {
       // The submission serializer defaults to denied consent without a snapshot.
-      return { landing_page: location.pathname };
+      return { landing_page: location.pathname, wave4: undefined };
     }
   }
 
@@ -1466,6 +1458,16 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
     if (status) status.textContent = 'Sending your request…';
     quoteForm.setAttribute('aria-busy', 'true');
     quoteForm.inert = true;
+    const attribution = submissionAttribution();
+    function showSubmissionFailure(reason: keyof typeof submissionMessages) {
+      const error = qs('#step8-error');
+      if (error) {
+        error.textContent = submissionMessages[reason];
+        show(error);
+      }
+      show(qs('#step8-fallback-cta'));
+      if (currentMeasurement(attribution.wave4)) funnel?.error(8, reason);
+    }
     try {
       const rec = computeRecommendation(answers);
       const duration = answers.selectedDurationOption;
@@ -1510,7 +1512,7 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
         submittedAt: new Date().toISOString(),
         preferredContactMethod: selectedPreferredContactMethod,
         source_page: location.pathname,
-        ...submissionAttribution(),
+        ...attribution,
       };
 
       const { response: res, versionChanged } = await submitOutcomeMeasurementBrowserRoute({
@@ -1534,8 +1536,11 @@ const lookbookInspirationCatalog = lookbookItems.map((item) => ({
       submitted = true;
       showConfirmation(data.leadId);
       try {
-        funnel?.complete(data);
-        void window.hflaMeasure?.finish('PLAN_MY_PARTY', data, 'hfla_quote_submit').catch(() => false);
+        const measurement = currentMeasurement(payload.wave4);
+        funnel?.complete(data, !!measurement);
+        if (measurement) {
+          void measurement.finish('PLAN_MY_PARTY', data, 'hfla_quote_submit', payload.wave4).catch(() => false);
+        }
       } catch { /* Analytics cannot change a confirmed receipt. */ }
     } catch (error) {
       if (!submitted) showSubmissionFailure(error instanceof DOMException &&

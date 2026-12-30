@@ -16,17 +16,42 @@ permissions:
 
 jobs:
   verify-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
     steps:
       - name: Checkout (full history for stale-branch detection)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      # The PR event points to a synthetic merge. Keep its SHA intact, prove
+      # the exact parents and identical tree, then run the gate on the PR head.
+      - name: Verify event and select the exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git show -s --format=%P HEAD)" = "$PR_BASE_SHA $PR_HEAD_SHA"
+            test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "$PR_HEAD_SHA^{tree}")"
+            git checkout --detach "$PR_HEAD_SHA"
+            test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+            echo "PR base=$PR_BASE_SHA head=$PR_HEAD_SHA merge=$GITHUB_SHA"
+          else
+            test "$GITHUB_EVENT_NAME" = push
+            test "$GITHUB_REF" = refs/heads/main
+            echo "main push=$GITHUB_SHA"
+          fi
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version-file: .node-version
+          node-version: 22.23.4
           cache: npm
 
       - name: Stripe secret guard
@@ -38,67 +63,44 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify fresh and legacy D1 intake, consent, conversion handoff and Preview reviews
-        run: node scripts/verify-stage-a.mjs
-
-      - name: Prove conversion issue, one-time claim and denial in isolated workerd
-        run: node tests/api/stage-a-workerd.mjs --self-test
-
-      - name: Validate booking capacity
-        run: node --experimental-strip-types --permission --allow-fs-read=. scripts/validate-booking-engine.mjs
-
-      - name: Validate wizard recommendations
-        run: node --experimental-strip-types --permission --allow-fs-read=. scripts/validate-wizard-recommendation.mjs
-
-      - name: Owner baseline guard
-        run: npm run guard:owner-baseline
-
-      - name: Build and preserve the pinned V1 pre-carrier
+      # All original pre-carrier and 25-asset assertions run against their
+      # original compiler. Only package metadata enters the warm-up directory.
+      - name: Prepare the original locked dependencies and retained static files
+        shell: bash
         run: |
-          HFLA_PRE_CARRIER=1 npm run build
-          node --test tests/api/release-manifest.mjs
-          mv dist "$RUNNER_TEMP/hfla-pre"
-      - name: Build
-        run: npm run build
+          set -euo pipefail
+          OLD=e677864b0fbe10904778dcce5ed0bfd74f5b031a
+          p="$(mktemp -d "$RUNNER_TEMP/retained.XXXXXXXX")"
+          git show "$OLD:package.json" > "$p/package.json"
+          git show "$OLD:package-lock.json" > "$p/package-lock.json"
+          echo "11385decb1d803f2fa7120dd632fbf2789257a185269be524f54ce5d0366a8b2  $p/package-lock.json" | sha256sum --check
+          npm ci --prefix "$p" --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e "import {loadRetained} from './scripts/release-assets.mjs'; await loadRetained()"
 
-      - name: Verify Planner v2 policy, native and JSON intake, challenge and D1 projection
-        run: node --experimental-strip-types --test tests/api/event-v2.mjs tests/api/intake-v2.mjs tests/api/challenge-v2.mjs
-
-      - name: Check both builds for route, redirect, sitemap, form and contact regressions
+      - name: Prepare both engines and the offline Chrome harness
+        shell: bash
         run: |
-          npm run qa:postbuild
-          node tests/api/v2-built.mjs v1
-          node tests/api/text-actions.mjs v1
-          node --test tests/api/release-manifest.mjs
-          mv dist "$RUNNER_TEMP/hfla-v1"
-          HFLA_INTAKE_V2_ENABLED=true HFLA_LOCAL_DEMO=1 npm run build
-          npm run qa:postbuild
-          node tests/api/v2-built.mjs v2
-          node tests/api/text-actions.mjs v2
-          node --test tests/api/release-manifest.mjs
-          PRE_DIST="$RUNNER_TEMP/hfla-pre" V1_DIST="$RUNNER_TEMP/hfla-v1" node --test tests/api/asset-continuity.mjs
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/release-python"
+          source "$RUNNER_TEMP/release-python/bin/activate"
+          python -m pip install --only-binary=:all: playwright==1.58.0
+          python -m playwright install --with-deps chromium webkit
+          google-chrome --version
+          echo "$RUNNER_TEMP/release-python/bin" >> "$GITHUB_PATH"
 
-      - name: Check CSP and mount the keyed Turnstile build offline
+      - name: Verify the pinned OSV executable
+        shell: bash
         run: |
-          HFLA_INTAKE_V2_ENABLED=true PUBLIC_TURNSTILE_SITE_KEY=test-qualification npm run build
-          V1_DIST="$RUNNER_TEMP/hfla-v1" node --experimental-vm-modules --test tests/api/turnstile-boundary.mjs
+          set -euo pipefail
+          bin="$(mktemp -d "$RUNNER_TEMP/osv.XXXXXXXX")"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 -o "$bin/osv-scanner"
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $bin/osv-scanner" | sha256sum --check
+          chmod 0755 "$bin/osv-scanner"
+          "$bin/osv-scanner" --version
+          echo "$bin" >> "$GITHUB_PATH"
 
-      - name: Verify both Contact monitors against each final serving interface offline
-        env:
-          HFLA_INTAKE_V2_ENABLED: "true"
-          PUBLIC_TURNSTILE_SITE_KEY: test-qualification
-          HFLA_CPF_PRODUCTION_GOOGLE: approved
-        run: |
-          HFLA_QUOTE_UI=previous npm run build
-          HFLA_QUOTE_UI=previous node --test tests/api/contact-monitors.mjs
-          npm run build
-          node --test tests/api/contact-monitors.mjs
-
-      - name: Verify Pages packaging without a static release catalog
-        env:
-          CF_PAGES: "1"
-          CF_PAGES_BRANCH: event-platform/p66-stage-1
-        run: |
-          npm run build
-          node --test tests/api/release-manifest.mjs
-          npx --no-install wrangler pages functions build --outfile "$RUNNER_TEMP/worker.js"
+      # Tests run on the exact PR head or pushed main revision. Historical
+      # release contracts run in isolated checkouts without execution authority.
+      - name: Verify build, all regressions, Chromium, WebKit and scanners
+        run: npm run verify:release

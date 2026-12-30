@@ -24,7 +24,7 @@ from c9consent.offline import (DENIED, EVENT, FINISH, GRANTED, MIME, ORIGIN, PLA
                                approved_file, destination, documents, require, wait_javascript)
 
 LOCATION = ORIGIN + PLANNER
-TOUCH = dict(gclid="TEST-PLANNER", utm_source="testsearch", utm_medium="testclick", utm_campaign="testparty")
+TOUCH = dict(gclid="TEST-PLANNER", utm_source="Google", utm_medium="cpc", utm_campaign="testparty")
 PREFILL = "?service=face-painting&design_style=full-face"
 CHECK, QUOTE, CLAIM = "/api/booking-eligibility", "/api/quote-request", "/api/conversion-handoff"
 ACCEPTED, STEP, ERROR = "hfla_planner_accepted", "hfla_planner_step", "hfla_planner_error"

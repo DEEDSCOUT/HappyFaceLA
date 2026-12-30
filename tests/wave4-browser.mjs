@@ -87,6 +87,140 @@ for(const [key,value] of Object.entries({gclid:'TEST-C_L-1',gbraid:'TEST-GB-2',w
     assert.deepEqual(asJson(s.open('/contact/').m.snapshot()),asJson(payload.wave4));
   });
 }
+test('a malformed or competing marker never leaves a surviving click or reuses a prior visit',()=>{
+  for(const query of [
+    'gclid=TEST-CURRENT&gclid=TEST-CURRENT','gclid=TEST-CURRENT&GCLID=TEST-ALIAS',
+    'gclid=TEST-CURRENT&gbraid=',
+    'gclid=TEST-CURRENT&msclkid=TEST-OTHER',
+    'gclid=TEST-CURRENT&FbClId=TEST-OTHER','gclid=TEST-CURRENT&wbraid=TEST-bad%20value',
+    'gbraid=TEST-CURRENT&gclid=TEST-'+'z'.repeat(252),
+    'wbraid=',
+    'GCLID=TEST-ALIAS','fbclid=TEST-OTHER'
+  ]){
+    for(const label of [false,true]){
+      const s=site(),a=s.open('/?gclid=TEST-FIRST');
+      a.accept();
+      s.advance(10);
+      const p=s.open('/?'+query+'&gad_source=1'+(label?'&utm_campaign=Spring':''));
+      const expected=label?{utm_campaign:'Spring'}:null;
+      for(const visit of [p,s.open('/contact/')]){
+        const pair=visit.m.snapshot();
+        assert.deepEqual(asJson(pair.latest?.params??null),expected);
+        assert.equal(pair.first?.params.gclid,label?'TEST-FIRST':undefined);
+      }
+    }
+  }
+});
+
+test('conflicting channels and non-Google markers cannot silently lose their veto',()=>{
+  for(const channel of [
+    'UTM_SOURCE=yelp','utm_source=yelp.com%2Fref','utm_medium=bad%2Fref',
+    'utm_source=google&UTM_SOURCE=yelp','utm_source=yelp&utm_source=google',
+    'utm_medium=cpc&UTM_MEDIUM=email','utm_medium=cpc&utm_medium=cpc',
+    'utm_source=','utm_medium=','utm_source=google%00','utm_source%5B%5D=yelp',
+    'ttclid=TEST-OTHER','TTCLID=TEST-OTHER','rdtclid=TEST-OTHER','li_fat_id=TEST-OTHER',
+    'twclid=TEST-OTHER','dclid=TEST-OTHER','epik=TEST-OTHER','sccid=TEST-OTHER',
+    'other_click_id=TEST-OTHER','fbc=TEST-OTHER','utm_medium=%7Bmedium%7D',
+  ]){
+    for(const markers of ['', 'gclid=TEST-CURRENT&gbraid=TEST-PAIRED&']){
+      const s=site(),a=s.open('/?gclid=TEST-PAST');
+      a.accept();s.advance(10);
+      const p=s.open('/?'+markers+channel);
+      assert.equal(p.url,'/');
+      for(const visit of [p,s.open('/contact/')]){
+        assert.equal(visit.m.snapshot().latest,null,channel);
+        assert.equal(visit.m.snapshot().first,null,channel);
+      }
+    }
+  }
+});
+
+test('independent campaign tags survive without competing Google IDs or echoed identifiers',()=>{
+  for(const [source,medium] of [
+    ['yelp','referral'],['google','organic'],['other','cpc'],['testsearch','testclick'],
+    ['newsletter','mailing'],['google','social']
+  ]){
+    const s=site(),p=s.open('/?gclid=TEST-MARKER&utm_source='+source+'&utm_medium='+medium+
+      '&utm_campaign=Spring&utm_id=prefix_TEST-MARKER');
+    p.accept();
+    const expected={utm_source:source,utm_medium:medium,utm_campaign:'Spring'};
+    for(const visit of [p,s.open('/contact/')]){
+      assert.deepEqual(asJson(visit.m.snapshot().latest.params),expected);
+    }
+  }
+  const generic=site().open('/?utm_source=yelp&utm_medium=organic&utm_campaign=Spring');
+  generic.accept();
+  assert.deepEqual(asJson(generic.m.snapshot().latest.params),
+    {utm_source:'yelp',utm_medium:'organic',utm_campaign:'Spring'});
+});
+
+test('supported paid Google channels preserve same-visit pairs, including ads-only consent',()=>{
+  for(const medium of ['cpc','Paid','paid_search','PPC','SEM']){
+    const s=site(),p=s.open('/?gclid=TEST-CLICK&gbraid=TEST-BRAID&utm_source=Google&utm_medium='+medium);
+    p.accept();
+    assert.deepEqual(asJson(p.m.snapshot().latest.params),{
+      gclid:'TEST-CLICK',gbraid:'TEST-BRAID',utm_source:'Google',utm_medium:medium
+    });
+  }
+  for(const source of ['google','yelp']){
+    const p=site().open('/?gclid=TEST-CLICK&utm_source='+source+'&utm_medium=cpc');
+    p.set(['ad_storage','ad_user_data']);
+    assert.deepEqual(asJson(p.m.snapshot().latest?.params??null),source==='google'?{gclid:'TEST-CLICK'}:null);
+  }
+});
+
+test('competing platform declarations and free-listing markers cannot authorize or revive Google clicks',()=>{
+  for(const platform of [
+    'utm_source_platform=yelp','utm_source_platform=testplatform','utm_source_platform=yelp.com%2Fref',
+    'utm_source_platform=','utm_source_platform=google%00','utm_source_platform=%7Bplatform%7D',
+    'UTM_SOURCE_PLATFORM=Google','utm-source-platform=yelp','Utm.Source.Platform=GoogleAds',
+    'utm_source_platform=Google&UTM_SOURCE_PLATFORM=yelp','utm_source_platform=google&utm_source_platform=google',
+    'utm_source_platform=google&source-platform=yelp','utm_platform=google','source_platform=GoogleAds',
+    'srsltid=TEST-FREE','SRSLTID=TEST-FREE','srsl_tid=TEST-FREE'
+  ]){
+    const s=site(),first=s.open('/?gclid=TEST-PAST');
+    first.accept();s.advance(10);
+    const p=s.open('/?gclid=TEST-CURRENT&gbraid=TEST-PAIR&gad_source=1&utm_campaign=Spring&utm_content=hero&'+platform);
+    assert.equal(p.url,'/');
+    for(const current of [p,s.open('/contact/')]){
+      const params=current.m.snapshot().latest.params;
+      assert.equal(params.gclid,undefined,platform);
+      assert.equal(params.gbraid,undefined,platform);
+      assert.equal(params.gad_source,undefined,platform);
+      assert.equal(params.utm_campaign,'Spring');
+      assert.equal(params.utm_content,'hero');
+    }
+    const adsOnly=site().open('/?gclid=TEST-CURRENT&'+platform);
+    adsOnly.set(['ad_storage','ad_user_data']);
+    assert.equal(adsOnly.m.snapshot().latest,null,platform);
+  }
+});
+
+test('canonical paid platforms retain paired Google identifiers and separate campaign metadata',()=>{
+  for(const value of ['Google','Google Ads','GOOGLE_ADS','google-ads','GoogleAds']){
+    const s=site(),p=s.open('/?gclid=TEST-CLICK&gbraid=TEST-PAIR&gad_source=1&utm_campaign=Spring&utm_content=hero'+
+      '&utm_source_platform='+encodeURIComponent(value));
+    p.accept();
+    for(const visit of [p,s.open('/contact/')]){
+      assert.deepEqual(asJson(visit.m.snapshot().latest.params),{
+        gclid:'TEST-CLICK',gbraid:'TEST-PAIR',gad_source:'1',utm_campaign:'Spring',utm_content:'hero',utm_source_platform:value
+      });
+    }
+  }
+});
+
+test('stored malformed pairs are rechecked before an untagged return',()=>{
+  const s=site(),a=s.open('/?gclid=TEST-FIRST');
+  a.accept();
+  const key='hfla_evidence_v4';
+  const data=JSON.parse(s.localStorage.getItem(key));
+  data.latest.params.gbraid='TEST-bad value';
+  s.localStorage.setItem(key,JSON.stringify(data));
+  const result=s.open('/contact/').m.snapshot();
+  assert.equal(result.first,null);
+  assert.equal(result.latest,null);
+});
+
 test('first/latest touch never combines campaigns, old identifiers expire separately at 30 days',()=>{
   const s=site(),a=s.open('/?gclid=TEST-FIRST&utm_campaign=Spring');a.accept();s.advance(10*day);
   const p=s.open('/?wbraid=TEST-LATEST');

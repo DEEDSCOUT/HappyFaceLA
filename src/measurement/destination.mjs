@@ -7,6 +7,19 @@ const measurement = 'G-7NH6RY78TK';
 const preview = 'https://hfla-staging-preview.pages.dev';
 const text = path => readFileSync('artifacts/seo_baseline/raw/' + path, 'utf8');
 
+// Resolve only the approved public campaign ID at build time. Pin the ID/name
+// pair against the launch record so another campaign cannot inherit its label.
+/** @returns {string} */
+function approvedCampaignId() {
+  const source = 'artifacts/google_ads_final_launch_state_2026-05-31.json';
+  const {campaign_id: id, campaign_name: name} = JSON.parse(readFileSync(source, 'utf8'));
+  const pin = createHash('sha256').update(JSON.stringify([id, name])).digest('base64');
+  if (typeof id !== 'string' || pin !== 'EmODmZ4A1YGkRUK7jh5hu8qRy3h8eHkEdGL7nKdfINs=') {
+    throw Error('Public campaign drift');
+  }
+  return id;
+}
+
 // Import only the reviewed public bootstrap, queue name and collector origin.
 // Never forward a Lighthouse request, query string, client ID or referrer.
 // An incomplete checkout cannot generate a delivery-enabled deployment.
@@ -37,6 +50,13 @@ export function measurementBuild(env = process.env) {
   if (stage && stage !== preview) throw Error('Unapproved capture origin');
   if (production && production !== 'approved') throw Error('Unrecognized delivery selection');
   if (production && stage) throw Error('Mutually exclusive measurement modes');
-  if (production) return {mode: 'production', ...approvedDestination()};
+  // A copied production binding must not put the loader or collector CSP into
+  // a Pages preview. Keep local production-mode qualification possible without
+  // Pages metadata. A partial or malformed Pages environment fails closed.
+  const pages = ['CF_PAGES','CF_PAGES_BRANCH','CF_PAGES_URL','CF_PAGES_COMMIT_SHA']
+    .some(key => Object.hasOwn(env,key));
+  const release = !pages || (env.CF_PAGES === '1' && env.CF_PAGES_BRANCH === 'main');
+  if (production && release && !env.HFLA_LOCAL_DEMO && !env.HFLA_VISUAL_PREVIEW)
+    return {mode: 'production', ...approvedDestination(), campaignId: approvedCampaignId()};
   return {mode: stage ? 'capture' : 'off', measurement, script: undefined, queue: undefined, collector: undefined};
 }

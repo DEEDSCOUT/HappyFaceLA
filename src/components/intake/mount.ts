@@ -8,11 +8,13 @@ import {
   parseEventV2, offeredCoverage, quoteChoices, fullServiceCount, parseEventServices, parseEventLocation,
   parseEventAttendance, parseEventWindow, type EventV2,
 } from '../../lib/forms/event-v2.ts';
-import { requestAttempt, submitWithTimeout } from '../../lib/forms/client.ts';
+import { submitWithTimeout } from '../../lib/forms/client.ts';
+import { AttemptChanged, recoverableAttempt } from './recovery.ts';
 import { validReceipt } from '../../lib/forms/receipt.ts';
 import { createWidget } from '../../lib/forms/widget-v2.ts';
 import { submitOutcomeMeasurementBrowserRoute, type OutcomeMeasurementBrowserRouteId } from '../../lib/outcome-measurement/browser-route.ts';
 import { plannerFunnel } from '../../utils/plannerFunnel.ts';
+import { currentMeasurement, measurementSnapshot } from '../../utils/submissionMeasurement.ts';
 
 export function mountIntake(form:HTMLFormElement) {
   if (form.dataset.mounted) return;
@@ -25,7 +27,7 @@ export function mountIntake(form:HTMLFormElement) {
   const demo=form.hasAttribute('data-demo');
   const state=planner?draft(form):null;
   const funnel=planner?plannerFunnel(form,5):null;
-  const attempt=requestAttempt();
+  const attempt=recoverableAttempt();
   const widget=createWidget(form);
   const panels=[...form.querySelectorAll<HTMLElement>('[data-panel]')];
   const submit=q<HTMLButtonElement>('[data-send]');
@@ -36,6 +38,8 @@ export function mountIntake(form:HTMLFormElement) {
   date.min=today();
   attachEventDate(date,today);
   let step:number=state?.step??1, choices:string[]=state?.choices??[], busy=false, finished=false;
+  let submission:HflaAttribution|undefined;
+  const canReport=()=>!busy||!!currentMeasurement(submission);
   let missingLocation=planner && step>=3;
   const val=(name:string)=>String((form.elements.namedItem(name) as HTMLInputElement|RadioNodeList|null)?.value??'').trim();
   const isQuestion=()=>val('inquiryType')==='general';
@@ -62,7 +66,7 @@ export function mountIntake(form:HTMLFormElement) {
     // A deadline can expire while reviewing, or a draft may require reentry.
     if(planner && panel && panel!==step)show(panel,false);
     const category=feedback.display(message,key);
-    funnel?.error(step,reason,key?category:reason==='turnstile'?'security':'request',
+    if(canReport())funnel?.error(step,reason,key?category:reason==='turnstile'?'security':'request',
       rejected?'rejected':widget.state());
     return false;
   }
@@ -174,7 +178,7 @@ export function mountIntake(form:HTMLFormElement) {
       form.scrollIntoView({block:'start',behavior:'instant'});
     }
     state?.save(step,e,choices);
-    funnel?.step(n);
+    funnel?.step(n,canReport());
   }
   function forward() {
     if(busy||step>=5||!validate(step))return;
@@ -245,7 +249,7 @@ export function mountIntake(form:HTMLFormElement) {
       widget.show();return;
     }
     const done=(message:string)=>{
-      finished=true;state?.clear();attempt.complete();
+      finished=true;feedback.clear();state?.clear();attempt.complete();
       form.reset();q('[data-inner]').hidden=true;
       const ok=q('[data-success]');ok.hidden=false;ok.textContent=message;
       // Collapsing the form can leave focus on a receipt above the viewport,
@@ -255,6 +259,7 @@ export function mountIntake(form:HTMLFormElement) {
     };
     if(demo){done('Preview complete. Your selections passed local validation. No request was sent.');return}
     busy=true;submit.disabled=true;
+    submission=general?undefined:measurementSnapshot();
     try{
       const payload:Record<string,unknown>={
         intakeVersion:'2',inquiryType:general?'general':'quote',source_page:location.pathname,
@@ -265,10 +270,16 @@ export function mountIntake(form:HTMLFormElement) {
           ...(choices.length>1?{coverageChoices:choices}:{coverageChoice:choices[0]}),
           gallerySlugs:state?.gallerySlugs||[]}:{}),
       };
-      payload.quoteRequestIdempotencyKey=await attempt.key(payload);
+      const key=await attempt.key(payload);
+      if(!key){
+        submit.disabled=false;submit.focus();
+        return;
+      }
+      payload.quoteRequestIdempotencyKey=key;
       payload['cf-turnstile-response']=token;
       if(!general)try{
-        Object.assign(payload,window.hflaMeasure?.landingPaths?.(),{wave4:window.hflaMeasure?.snapshot()});
+        const measurement=currentMeasurement(submission);
+        if(measurement)Object.assign(payload,measurement.landingPaths(),{wave4:submission});
       }catch{/* An unavailable measurement layer must not block intake. */}
       const { response, versionChanged } = await submitOutcomeMeasurementBrowserRoute({routeId:route,basePayload:payload,fetchImpl:submitWithTimeout});
       if (versionChanged) return;
@@ -276,9 +287,21 @@ export function mountIntake(form:HTMLFormElement) {
       if(response.status===200&&!response.redirected&&validReceipt(result)) {
         done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.');
         if(!general)try {
-          funnel?.complete(result);
-          void window.hflaMeasure?.finish(route,result,planner?'hfla_quote_submit':route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_submit':'generate_lead').catch(()=>false);
+          const measurement=currentMeasurement(payload.wave4);
+          funnel?.complete(result,!!measurement);
+          if(measurement){
+            const event=planner?'hfla_quote_submit':route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_submit':'generate_lead';
+            void measurement.finish(route,result,event,payload.wave4).catch(()=>false);
+          }
         } catch { /* The receipt remains authoritative. */ }
+        return;
+      }
+      if(response.status===409){
+        const unverified=result?.error==='check_request';
+        attempt.conflict(unverified);
+        fail('validation',unverified
+          ? 'We couldn’t confirm this request here. Retry from the original tab or contact us to check before sending again. Only start a separate request for a different inquiry.'
+          : 'These details don’t match the earlier request. Check the original answers or contact us. Only start a new request for a separate inquiry.');
         return;
       }
       const reason=response.headers.get('cf-mitigated')==='challenge'?'edge_challenge':
@@ -288,10 +311,14 @@ export function mountIntake(form:HTMLFormElement) {
         reason==='validation'?'Check the event details and contact fields, then try again.':'We couldn’t confirm receipt. Please retry or contact us.',
         undefined,reason==='turnstile'||reason==='edge_challenge');
     }catch(err){
+      if(err instanceof AttemptChanged){
+        fail('validation','The earlier request changed or expired. Nothing was sent this time. Review your answers and try again.');
+        return;
+      }
       if(!finished)fail(err instanceof DOMException&&['TimeoutError','AbortError'].includes(err.name)?'timeout':'network',
         'Connection interrupted. Your answers are still here. Please try again.');
     }finally{
-      busy=false;submit.disabled=false;
+      submission=undefined;busy=false;submit.disabled=false;
       if(!finished)widget.reset();
     }
   });

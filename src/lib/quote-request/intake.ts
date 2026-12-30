@@ -3,6 +3,7 @@ import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts
 import { adsAllowed } from '../outcome-measurement/submission-attribution.ts';
 import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
+import { publicSlugs } from '../forms/gallery-slugs.ts';
 import { makeCandidate } from './intake-effects.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
 import {
@@ -41,11 +42,30 @@ async function digest(text: string): Promise<string> {
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Compare submitted inquiry fields, including adapter-specific details and full
-// notes. Attribution belongs to the first receipt and can drift on a retry.
-async function fingerprint(input: IntakeRequest): Promise<string> {
-  const fields = Object.fromEntries(Object.entries(input.raw).filter(([key]) =>
-    !/^(wave4|campaign|quoteRequestIdempotencyKey|submittedAt|submitted_at|sourcePage|source_page|lead_source|(?:first_|submit_)?(?:utm_.*|gad_.*|campaign_content|gclid|gbraid|wbraid|fbclid|msclkid|landing_page|source_path|referrer))$/.test(key)));
+// V2 compares exactly the submitted inquiry fields, including full notes and
+// the selected offer. The validated form path is compared separately. Unknown
+// fields may veto attribution, but cannot change who owns a receipt.
+const V2_INQUIRY_FIELDS = new Set([
+  'intakeVersion', 'inquiryType', 'firstName', 'lastName', 'email', 'phone', 'preferredContactMethod',
+  'specialRequests', 'consent', 'honeypot', 'selectedPackage', 'quotePolicy', 'coverageChoice', 'coverageChoices',
+  'services', 'eventType', 'eventDate', 'startTime', 'endTime', 'timeUnsure', 'locationMode', 'street', 'city',
+  'state', 'zip', 'venueName', 'countMode', 'children', 'allServices', 'staffingModel', 'gallerySlugs', 'lookbook_inspirations',
+]);
+
+async function fingerprint(input: IntakeRequest, legacy = false): Promise<string> {
+  const v2 = !legacy && input.canonical.intakeV2?.version === '2';
+  const fields = Object.fromEntries(Object.entries(input.raw).filter(([key]) => v2
+    ? V2_INQUIRY_FIELDS.has(key)
+    : !/^(wave4|campaign|quoteRequestIdempotencyKey|submittedAt|submitted_at|sourcePage|source_page|lead_source|(?:first_|submit_)?(?:utm_.*|gad_.*|campaign_content|gclid|gbraid|wbraid|fbclid|msclkid|landing_page|source_path|referrer))$/.test(key)));
+  if (v2) {
+    // Compare the selection before display redaction. Attribution can change
+    // which slugs are safe to display, never which ones were submitted.
+    if (input.canonical.intakeV2?.inquiryType === 'quote' &&
+        (fields.gallerySlugs != null || fields.lookbook_inspirations != null)) {
+      fields.gallerySlugs = publicSlugs(fields);
+    } else delete fields.gallerySlugs;
+    delete fields.lookbook_inspirations;
+  }
   const content = JSON.stringify([input.route, input.canonical.sourcePage, fields], (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
@@ -143,6 +163,14 @@ function success(id: string, duplicate: boolean, confirmed = new Set<string>(), 
   });
 }
 
+function checkRequest(): Response {
+  return response({
+    ok: false, received: false, persisted: false, conversion_eligible: false,
+    ownerNotificationQueued: false, ownerNotificationSent: false, sheetWritten: false, crmPosted: false,
+    error: 'check_request', message: 'Please use the original tab or contact us to check before sending again.',
+  }, 409);
+}
+
 export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promise<Response> {
   const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
   if (!db) return intakeFailure();
@@ -167,6 +195,34 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
         !/^[a-f0-9]{24}$/.test(permit.run) || !Number.isSafeInteger(permit.expires))) return intakeFailure();
     const key = permit ? 'canary_' + permit.run : keyed ? 'request_' + await digest(clientKey) : 'content_' + id;
     const cutoff = new Date(Date.parse(canonical.createdAt) - DAY).toISOString();
+    // The old form generated UUIDv4 or 16 random bytes independently per tab.
+    // A different key never owns the first receipt. A matching inquiry can
+    // only stop a second write and ask for review. Our UUIDv8 namespace marks
+    // a deliberate separate inquiry, never authority to read a prior result.
+    const review = keyed && canonical.intakeV2?.version === '2' &&
+      /^qrq_(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(clientKey) &&
+      !/^qrq_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(clientKey);
+    const comparison = review ? [cutoff, hash, await fingerprint(input, true)] : [];
+    // A consumed single-use capability proves the earlier reply arrived.
+    // Consent and permit issuance prove nothing. A deployment without the
+    // optional ledger still accepts a first request and guards later retries.
+    const tables = review ? await db.prepare(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='web_conversion_handoffs_v1') AS ledger, " +
+      "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='slot_audit_log') AS audit",
+    ).first<{ ledger: number; audit: number }>() : null;
+    if (review && !tables) return intakeFailure();
+    // A rejected key cannot become a new request when an earlier reply is
+    // acknowledged later. Store only a domain-separated digest of the random
+    // key. It identifies a rejection, never a customer or a prior receipt.
+    // Standalone stores without 0001 retain the old single-write behavior.
+    // Release qualification requires the audit table and atomic D1 batches.
+    const auditId = tables?.audit ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + clientKey) : null;
+    const rejected = "SELECT 1 FROM slot_audit_log WHERE audit_id=?";
+    const uncertain = "SELECT 1 FROM website_intake AS earlier WHERE earlier.key_kind='client' " +
+      "AND earlier.received_at>=? AND earlier.request_fingerprint IN (?,?) " +
+      (tables?.ledger ? "AND NOT EXISTS (SELECT 1 FROM web_conversion_handoffs_v1 AS proof " +
+        "WHERE proof.immutable_lead_id=earlier.website_lead_id AND proof.conversion_stage='web-lead-received' " +
+        "AND proof.accepted_at IS NOT NULL AND proof.permit_sha256 IS NULL)" : "");
     if (keyed && route === '/api/quote-request') {
       // A pre-migration receipt lacks a request fingerprint. Do not resend it
       // or claim a content match that cannot be proved.
@@ -185,31 +241,64 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // Fail closed if the UI flag precedes the additive migration. Check in the
     // actual write so a missing trigger cannot create an unprojected receipt.
     const requiresCapacity = canonical.intakeV2?.inquiryType === 'quote';
-    const inserted = await db.prepare(
+    const write = db.prepare(
       "INSERT INTO website_intake (website_lead_id, route, source_page, received_at, " +
       "idempotency_key, key_kind, request_fingerprint, canonical_payload_json, dispatch_state, dispatch_updated_at) " +
       "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " +
       (requiresCapacity ? "EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' " +
         "AND name='website_intake_project_capacity' AND tbl_name='website_intake') AND " : "") +
-      (permit ? "unixepoch() < ? " :
+      (auditId ? "NOT EXISTS (" + rejected + ") AND " : "") +
+      (permit ? "unixepoch() < ? " : review ? "NOT EXISTS (" + uncertain + ") " :
       "(? = 1 OR NOT EXISTS (" +
       "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?)) ") +
       "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
     ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
       hash, JSON.stringify(stored), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
-      ...(permit ? [permit.expires] : [keyed ? 1 : 0, hash, cutoff])).first<Receipt>();
+      ...(auditId ? [auditId] : []), ...(permit ? [permit.expires] : review ? comparison : [keyed ? 1 : 0, hash, cutoff]));
+
+    let inserted: Receipt | null;
+    let recorded: Receipt | undefined;
+    if (auditId) {
+      if (!db.batch) return intakeFailure();
+      // The rejection decision, receipt, and readback share one transaction.
+      // A competing receipt or claim cannot interleave between these steps.
+      const remember = db.prepare(
+        "INSERT INTO slot_audit_log (audit_id,slot_id,hold_id,booking_id,event_type,actor_type,safe_details_json,created_at) " +
+        "SELECT ?,NULL,NULL,NULL,'intake_retry_rejected','public_api','{}',? " +
+        "WHERE NOT EXISTS (SELECT 1 FROM website_intake WHERE idempotency_key=?) AND EXISTS (" + uncertain + ") " +
+        "ON CONFLICT(audit_id) DO NOTHING",
+      ).bind(auditId, canonical.createdAt, key, ...comparison);
+      const inspect = db.prepare(
+        "SELECT EXISTS (" + rejected + ") AS rejected, own.website_lead_id, own.request_fingerprint " +
+        "FROM (SELECT 1) LEFT JOIN website_intake AS own ON own.idempotency_key=?",
+      ).bind(auditId, key);
+      const results = await db.batch<Receipt & { rejected?: number }>([remember, write, inspect]);
+      if (results.length !== 3 || results.some(result => result.success !== true)) return intakeFailure();
+      const result = results[2].results?.[0];
+      if (!result || results[2].results?.length !== 1) return intakeFailure();
+      inserted = results[1].results?.[0] ?? null;
+      if (result.rejected === 1 && !inserted && !result.website_lead_id) return checkRequest();
+      if (result.rejected !== 0 || !result.website_lead_id || !result.request_fingerprint) return intakeFailure();
+      recorded = result;
+    } else inserted = await write.first<Receipt>();
 
     if (!inserted) {
       if (permit) return intakeFailure(409);
-      const prior = keyed
+      const prior = recorded ?? (keyed
         ? await db.prepare('SELECT website_lead_id, request_fingerprint FROM website_intake WHERE idempotency_key=?')
           .bind(key).first<Receipt>()
         : await db.prepare(
           "SELECT website_lead_id, request_fingerprint FROM website_intake WHERE key_kind='content' " +
           "AND request_fingerprint=? AND received_at>=? ORDER BY received_at DESC LIMIT 1",
-        ).bind(hash, cutoff).first<Receipt>();
-      if (!prior?.website_lead_id) return intakeFailure();
-      if (prior.request_fingerprint !== hash) return intakeFailure(409);
+        ).bind(hash, cutoff).first<Receipt>());
+      if (!prior?.website_lead_id) {
+        if (review && await db.prepare(uncertain).bind(...comparison).first()) return checkRequest();
+        return intakeFailure();
+      }
+      // A pre-upgrade keyed receipt may include additional properties.
+      // Accept an exact match against its original fingerprint only.
+      if (prior.request_fingerprint !== hash && !(keyed && canonical.intakeV2 &&
+          prior.request_fingerprint === await fingerprint(input, true))) return intakeFailure(409);
       return await duplicateReceipt(db, prior.website_lead_id);
     }
     if (inserted.website_lead_id !== id || inserted.request_fingerprint !== hash) return intakeFailure();
@@ -233,7 +322,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     }
   }
   const consent = canonical.wave4?.consent;
-  const eligible = canonical.intakeV2?.inquiryType !== 'general' &&
+  const eligible = canonical.intakeV2?.inquiryType !== 'general' && canonical.sourceConfidence !== 'manual_review' &&
     !!clientKey && !input.canary && !!consent && adsAllowed(consent)
     && consent.analytics_storage === 'granted' && canonical.consentAcknowledgement
     && !canonical.isInternalTest && !canonical.duplicateOfLeadId;
