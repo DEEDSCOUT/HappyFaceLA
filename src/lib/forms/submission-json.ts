@@ -1,8 +1,11 @@
+import { readBoundedText } from './bounded-body.ts';
+
 // Parse once at the existing intake boundary. JSON.parse keeps the last of
 // duplicate properties, so its result alone cannot establish a unique touch
 // or consent record. Preserve the ordinary booking and drop optional evidence.
-export async function readSubmissionJson(request: Request) {
-  const text = await request.text();
+// Leave room for the 64 KiB native adapter to expand mapped fields into JSON.
+export async function readSubmissionJson(request: Request, maxBytes = 128 * 1024) {
+  const text = await readBoundedText(request, maxBytes);
   const input: unknown = JSON.parse(text);
   if (input && typeof input === 'object' && 'wave4' in input && input.wave4 && hasDuplicateKeys(text, input)) {
     input.wave4 = null;
@@ -15,7 +18,7 @@ export async function readSubmissionJson(request: Request) {
 // In valid JSON every colon outside a string is one object member. A duplicate
 // (including a Unicode-escaped spelling) strictly reduces the retained count.
 // Walk iteratively so nested optional input cannot exhaust the call stack.
-function hasDuplicateKeys(text: string, input: object): boolean {
+export function hasDuplicateKeys(text: string, input: object): boolean {
   let members = 0;
   let quoted = false;
   for (let i = 0; i < text.length; i++) {

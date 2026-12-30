@@ -1,4 +1,4 @@
-import { withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+import { captureBindings, withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
 import { wrapNative } from '../../src/lib/forms/native-post.ts';
 // Cloudflare Pages Function - POST /api/quote-request
@@ -11,6 +11,7 @@ import { handleQuoteRequest, type QuoteRequestEnv } from '../../src/lib/quote-re
 type PagesFunctionContext = {
   request: Request;
   env: QuoteRequestEnv;
+  data?: Record<string, unknown>;
   waitUntil?: (promise: Promise<unknown>) => void;
 };
 
@@ -24,8 +25,9 @@ const originalRequest = async (context: PagesFunctionContext): Promise<Response>
         },
       }
     : undefined;
+  const env = captureBindings(context);
   return wrapNative(context.request, async request =>
-    withConversionPermit(request, context.env, await handleQuoteRequest(request, context.env, execution)));
+    withConversionPermit(request, env, await handleQuoteRequest(request, env, execution)));
 };
 
 export const onRequest = guardIntake(originalRequest);

@@ -1,6 +1,6 @@
 import { HIRE, LEAD_PAGES } from '../forms/payload.ts';
 import { formPath } from './submission-attribution.ts';
-import { MAX_EVIDENCE_FIELDS, protectIntake } from './intake-conflicts.ts';
+import { MAX_EVIDENCE_FIELDS, protectIntake, redactClickAssignments, type IntakeProtection } from './intake-conflicts.ts';
 
 // UTMs are optional. Click identifiers are opaque and have a separate contract.
 const MARKETING_KEY = /^(?:first_|submit_)?(?:utm_(?:source|medium|campaign|term|content)|campaign_content|lead_source|campaign)$/;
@@ -98,11 +98,24 @@ export function browserAttribution<T extends Record<string, unknown>>(input: T):
 // The browser and direct callers can supply nested touches. Filter their
 // optional labels against the submitted names before canonicalization too.
 // Raw top-level values never supply a fallback for either snapshot.
-export function filterSubmissionMarketing<T extends Record<string, unknown>>(input: T, wire?: string) {
+export function filterSubmissionMarketing<T extends Record<string, unknown>>(input: T, wire?: string, compatible = true) {
   const filtered = filterMarketingFields(input);
   const raw = input.wave4;
   const versioned = input.intakeVersion === '2';
   const wave = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  if (!compatible) {
+    // A previous page could present an ambiguous click as clean. Inspect the
+    // original solely to redact copies. Preserve the submitted preference and
+    // operational form location without inferring any visit or landing page.
+    const { protection } = protectIntake(input, {}, wire);
+    const fields: Record<string, unknown> = filtered.fields;
+    fields.wave4 = { consent: Reflect.get(wave ?? {}, 'consent'), first: null, latest: null, attributionConflict: true };
+    if (!fields.sourcePage && !fields.source_page && fields.source_path) fields.source_page = formPath(fields.source_path);
+    for (const key of Object.keys(fields)) {
+      if (key !== 'source_page' && URL_KEY.test(key)) delete fields[key];
+    }
+    return { ...filtered, protection: { ...protection, conflict: true } };
+  }
   if (!wave && !versioned) return { ...filtered, protection: undefined };
   const envelope: Record<string, unknown> = versioned
     ? { consent: Reflect.get(wave ?? {}, 'consent'), first: Reflect.get(wave ?? {}, 'first'), latest: Reflect.get(wave ?? {}, 'latest') }
@@ -146,4 +159,28 @@ export function filterSubmissionMarketing<T extends Record<string, unknown>>(inp
     filtered.discarded++;
   }
   return { ...filtered, protection };
+}
+
+// V2 applies its own copy protection after validating the selections. Old
+// forms use these display fields instead. Keep the original request for
+// identity comparisons and never transform contact or consent fields.
+export function legacyDisplayFields<T extends Record<string, unknown>>(input: T, protection?: IntakeProtection): T {
+  if (!protection) return input;
+  const fields: Record<string, unknown> = { ...input };
+  const display = (value: unknown) =>
+    typeof value === 'string' ? protection.redact(redactClickAssignments(value)) : value;
+  for (const key of [
+    'first_name', 'last_name', 'event_city', 'event_address_or_cross_streets_optional', 'message',
+    'budget_range', 'selected_package', 'organization_venue_name', 'package_interest', 'painting_window',
+    'firstName', 'lastName', 'eventCity', 'venueName', 'specialRequests', 'customerBudget', 'budget',
+    'quoteOutcome', 'wizardVersion', 'submittedAt',
+  ]) {
+    if (Object.hasOwn(fields, key)) fields[key] = display(fields[key]);
+  }
+  if (Array.isArray(fields.lookbook_inspirations)) {
+    fields.lookbook_inspirations = fields.lookbook_inspirations.slice(0, 6).map(item =>
+      item && typeof item === 'object' ? { ...item, public_look_slug: display(item.public_look_slug),
+        public_look_title: display(item.public_look_title), category: display(item.category) } : item);
+  }
+  return fields as T;
 }

@@ -10,6 +10,7 @@ import {
 } from '../../lib/forms/event-v2.ts';
 import { submitWithTimeout } from '../../lib/forms/client.ts';
 import { AttemptChanged, recoverableAttempt } from './recovery.ts';
+import { submissionGuard, keepCurrentForm, showUnsent } from './submission.ts';
 import { validReceipt } from '../../lib/forms/receipt.ts';
 import { createWidget } from '../../lib/forms/widget-v2.ts';
 import { submitOutcomeMeasurementBrowserRoute, type OutcomeMeasurementBrowserRouteId } from '../../lib/outcome-measurement/browser-route.ts';
@@ -31,6 +32,8 @@ export function mountIntake(form:HTMLFormElement) {
   const widget=createWidget(form);
   const panels=[...form.querySelectorAll<HTMLElement>('[data-panel]')];
   const submit=q<HTMLButtonElement>('[data-send]');
+  const lock=submissionGuard(form);
+  keepCurrentForm(form);
   const feedback=correction(form);
   const place=q('[data-location]');
   const date=field('eventDate');
@@ -206,6 +209,7 @@ export function mountIntake(form:HTMLFormElement) {
   const processedInput=new WeakMap<EventTarget,string>();
   const capacityFields=new Set(['services','startTime','endTime','timeUnsure','countMode','children','inquiryType']);
   const changed=(event:Event)=>{
+    if(busy||finished)return;
     const el=event.target as HTMLInputElement;
     if(!el.name||el.name==='cf-turnstile-response')return;
     const value=el.type==='checkbox'||el.type==='radio'?String(el.checked):el.value;
@@ -235,6 +239,7 @@ export function mountIntake(form:HTMLFormElement) {
   };
   form.addEventListener('input',changed);
   form.addEventListener('change',changed);
+  form.addEventListener('reset',ev=>{if(busy&&!finished)ev.preventDefault()});
   form.addEventListener('submit',async ev=>{
     ev.preventDefault();
     if(busy||finished||val('honeypot'))return;
@@ -248,17 +253,24 @@ export function mountIntake(form:HTMLFormElement) {
       fail('turnstile','Please complete the security check before sending. If unavailable, try again or use the contact options.');
       widget.show();return;
     }
-    const done=(message:string)=>{
+    const done=(message:string,guard?:ReturnType<typeof lock>)=>{
+      const unsent=guard?.changes()??[];
       finished=true;feedback.clear();state?.clear();attempt.complete();
       form.reset();q('[data-inner]').hidden=true;
       const ok=q('[data-success]');ok.hidden=false;ok.textContent=message;
+      showUnsent(ok,unsent);
+      const details=form.closest('details');
+      if(details)details.open=true;
       // Collapsing the form can leave focus on a receipt above the viewport,
       // especially on WebKit. Reveal it once, without a resize/scroll handler.
       ok.focus({preventScroll:true});
       ok.scrollIntoView({block:'center',behavior:'instant'});
     };
     if(demo){done('Preview complete. Your selections passed local validation. No request was sent.');return}
-    busy=true;submit.disabled=true;
+    busy=true;
+    const guard=lock();
+    let cancelled=false,versionDialog=false;
+    feedback.clear();
     submission=general?undefined:measurementSnapshot();
     try{
       const payload:Record<string,unknown>={
@@ -270,11 +282,13 @@ export function mountIntake(form:HTMLFormElement) {
           ...(choices.length>1?{coverageChoices:choices}:{coverageChoice:choices[0]}),
           gallerySlugs:state?.gallerySlugs||[]}:{}),
       };
-      const key=await attempt.key(payload);
+      const unchanged=()=>guard.changes().length===0;
+      const key=await attempt.key(payload,unchanged);
       if(!key){
-        submit.disabled=false;submit.focus();
+        cancelled=true;
         return;
       }
+      if(!unchanged())throw new AttemptChanged();
       payload.quoteRequestIdempotencyKey=key;
       payload['cf-turnstile-response']=token;
       if(!general)try{
@@ -282,10 +296,10 @@ export function mountIntake(form:HTMLFormElement) {
         if(measurement)Object.assign(payload,measurement.landingPaths(),{wave4:submission});
       }catch{/* An unavailable measurement layer must not block intake. */}
       const { response, versionChanged } = await submitOutcomeMeasurementBrowserRoute({routeId:route,basePayload:payload,fetchImpl:submitWithTimeout});
-      if (versionChanged) return;
+      if (versionChanged) {versionDialog=true;return}
       const result=await response.json().catch(()=>null);
       if(response.status===200&&!response.redirected&&validReceipt(result)) {
-        done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.');
+        done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.',guard);
         if(!general)try {
           const measurement=currentMeasurement(payload.wave4);
           funnel?.complete(result,!!measurement);
@@ -312,14 +326,26 @@ export function mountIntake(form:HTMLFormElement) {
         undefined,reason==='turnstile'||reason==='edge_challenge');
     }catch(err){
       if(err instanceof AttemptChanged){
-        fail('validation','The earlier request changed or expired. Nothing was sent this time. Review your answers and try again.');
+        fail('validation',guard.changes().length
+          ? 'Your answers changed before sending. Nothing was sent this time. Review your answers and try again.'
+          : 'The earlier request changed or expired. Nothing was sent this time. Review your answers and try again.');
         return;
       }
       if(!finished)fail(err instanceof DOMException&&['TimeoutError','AbortError'].includes(err.name)?'timeout':'network',
         'Connection interrupted. Your answers are still here. Please try again.');
     }finally{
-      submission=undefined;busy=false;submit.disabled=false;
-      if(!finished)widget.reset();
+      submission=undefined;busy=false;guard.release();
+      if(!finished){
+        widget.reset();
+        if(!versionDialog){
+          const details=form.closest('details');
+          if(details)details.open=true;
+          const target=cancelled?submit:q('[data-error]');
+          if(!cancelled)target.tabIndex=-1;
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:'center',behavior:'instant'});
+        }
+      }
     }
   });
   form.noValidate=true;

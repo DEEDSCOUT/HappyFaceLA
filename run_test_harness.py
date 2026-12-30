@@ -17,10 +17,10 @@ import os
 import sys
 import json
 import time
-import shutil
 import logging
 import subprocess
-from dataclasses import asdict
+import tempfile
+from unittest.mock import patch
 
 # ---------------------------------------------------------------------------
 # Logging setup
@@ -40,10 +40,8 @@ from agents.mailbox import MailboxProtocol, BuilderState, AuditorState
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-AGENT_DIR = ".agent"
-BUILDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "builder_agent.py")
-AUDITOR_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auditor_agent.py")
-TASKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks.json")
+HARNESS_SCRIPT = os.path.abspath(__file__)
+TASKS_FILE = None  # Bound only inside run_harness's temporary workspace.
 MAX_TIMEOUT_SECONDS = 11
 POLL_INTERVAL = 0.25  # How often the harness polls state files
 
@@ -63,6 +61,51 @@ SEED_TASKS = [
         ),
     },
 ]
+
+
+REVISION_REQUEST = "Clarify the proposed pipeline."
+REVISED_DRAFT = "Task 1 fixture: proposed pipeline with an input validation step."
+
+
+def _fixture_reply(system_prompt, user_prompt):
+    """Replay exactly two inert test tasks and one revision without a provider."""
+    first, second = SEED_TASKS
+    return {
+        first["current_task"]: first["proposed_code"],
+        first["current_task"] + "\n\n[AUDITOR CORRECTION CONSTRAINT]: " + REVISION_REQUEST: REVISED_DRAFT,
+        second["current_task"]: second["proposed_code"],
+    }[user_prompt]
+
+
+def _fixture_review(mailbox, state):
+    """Respond only to known synthetic pairs in the private harness process."""
+    first, second = SEED_TASKS
+    task = state.payload["current_task"]
+    draft = state.payload["proposed_code"]
+    if (task, draft) == (first["current_task"], first["proposed_code"]):
+        mailbox.write_auditor(AuditorState("edit_required", REVISION_REQUEST))
+    elif (task, draft) in {
+        (first["current_task"], REVISED_DRAFT),
+        (second["current_task"], second["proposed_code"]),
+    }:
+        mailbox.write_auditor(AuditorState("proceed", f"Fixture reviewed: {task}"))
+
+
+def _fixture_worker(role):
+    """Use the real state machines with fixture-only data and review decisions."""
+    if not os.path.basename(os.getcwd()).startswith("builder-fixture-"):
+        raise RuntimeError("Missing temporary harness directory")
+    if role == "--fixture-builder":
+        import builder_agent
+
+        with patch.object(builder_agent, "TASKS_FILE", os.path.abspath("tasks.json")), \
+                patch.object(builder_agent, "_call_llm", _fixture_reply):
+            builder_agent.main()
+    elif role == "--fixture-auditor":
+        import auditor_agent
+
+        with patch.object(auditor_agent, "_review_proposal", _fixture_review):
+            auditor_agent.main()
 
 
 def _read_tasks_file() -> list:
@@ -87,22 +130,13 @@ def _read_tasks_file() -> list:
 # ===========================================================================
 def phase1_baseline_reset() -> MailboxProtocol:
     """
-    Wipe any residual .agent directory contents and write a hard
-    initialization baseline for both builder and auditor states.
+    Initialize both states in a fresh isolated mailbox.
     """
     logger.info("=" * 60)
     logger.info("PHASE 1: Baseline Clean Reset")
     logger.info("=" * 60)
 
-    # Remove residual .agent directory if it exists
-    if os.path.exists(AGENT_DIR):
-        logger.info("Removing residual .agent directory...")
-        shutil.rmtree(AGENT_DIR)
-    else:
-        logger.info("No residual .agent directory found — clean start.")
-
-    # Instantiate protocol (creates .agent dir)
-    mailbox = MailboxProtocol()
+    mailbox = MailboxProtocol(workspace_root=os.path.join(os.path.dirname(TASKS_FILE), ".agent"))
 
     # Write initial states
     builder_init = BuilderState(status="idle", payload={}, timestamp=0.0)
@@ -143,7 +177,8 @@ def phase2_launch_agents():
 
     logger.info("Launching builder_agent.py with: %s", python_exe)
     builder_proc = subprocess.Popen(
-        [python_exe, BUILDER_SCRIPT],
+        [python_exe, "-B", HARNESS_SCRIPT, "--fixture-builder"],
+        cwd=os.path.dirname(TASKS_FILE),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,  # line-buffered
@@ -152,7 +187,8 @@ def phase2_launch_agents():
 
     logger.info("Launching auditor_agent.py with: %s", python_exe)
     auditor_proc = subprocess.Popen(
-        [python_exe, AUDITOR_SCRIPT],
+        [python_exe, "-B", HARNESS_SCRIPT, "--fixture-auditor"],
+        cwd=os.path.dirname(TASKS_FILE),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
@@ -441,6 +477,13 @@ def phase4_verify(events, mailbox, builder_proc, auditor_proc):
 # Reusable Orchestrator (used by both __main__ and the pytest layer)
 # ===========================================================================
 def run_harness() -> dict:
+    """Exercise the queue without reading or resetting the real workspace."""
+    with tempfile.TemporaryDirectory(prefix="builder-fixture-") as root, \
+            patch.object(sys.modules[__name__], "TASKS_FILE", os.path.join(root, "tasks.json")):
+        return _run_harness()
+
+
+def _run_harness() -> dict:
     """
     Execute the full Phase 1–4 lifecycle end-to-end and return a structured
     result dict:
@@ -507,4 +550,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] in (["--fixture-builder"], ["--fixture-auditor"]):
+        _fixture_worker(sys.argv[1])
+    else:
+        main()

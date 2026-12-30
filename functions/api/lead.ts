@@ -1,5 +1,5 @@
 import { canaryPermit, guardIntake } from '../../src/lib/forms/intake-maintenance.ts';
-import { wrapNative } from '../../src/lib/forms/native-post.ts';
+import { isNativeRequest, wrapNative } from '../../src/lib/forms/native-post.ts';
 import { intakeV2 } from '../../src/lib/forms/server-v2.ts';
 import { intakeFailure, persistIntake, type IntakeEnv } from '../../src/lib/quote-request/intake.ts';
 import {
@@ -10,11 +10,12 @@ import {
     captureAttributionBestEffort,
     isOutcomeMeasurementCaptureEnabled,
 } from '../../src/lib/outcome-measurement/attribution-store.ts';
-import { withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+import { captureBindings, captureCompatible, withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
     type SubmissionAttribution } from '../../src/lib/outcome-measurement/submission-attribution.ts';
 import { readSubmissionJson } from '../../src/lib/forms/submission-json.ts';
-import { filterSubmissionMarketing } from '../../src/lib/outcome-measurement/marketing-fields.ts';
+import { bodyErrorStatus } from '../../src/lib/forms/bounded-body.ts';
+import { filterSubmissionMarketing, legacyDisplayFields } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import type {
     AttributionCaptureInput,
     OutcomeMeasurementEnv,
@@ -314,14 +315,17 @@ function legacyLeadToCanonical(
 type LeadContext = {
     request: Request;
     env: Env;
+    data?: Record<string, unknown>;
     waitUntil?: (promise: Promise<unknown>) => void;
 };
 
-const originalRequest = (context: LeadContext): Promise<Response> =>
-    wrapNative(context.request, async request => withConversionPermit(request, context.env, await handleLead(request, context)));
+const originalRequest = (context: LeadContext): Promise<Response> => {
+    const env = captureBindings(context);
+    return wrapNative(context.request, async request =>
+        withConversionPermit(request, env, await handleLead(request, context, env)));
+};
 
-async function handleLead(request: Request, context: LeadContext): Promise<Response> {
-    const { env } = context;
+async function handleLead(request: Request, context: LeadContext, env: Env): Promise<Response> {
     if (request.method !== "POST") {
         return json({ ok: false, error: "Method not allowed" }, 405);
     }
@@ -342,16 +346,17 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         const parsed = await readSubmissionJson(request);
         input = parsed.input as LeadPayload;
         wire = parsed.text;
-    } catch {
+    } catch (error) {
         logLeadValidationFailure(request, null, "malformed_json", ["json_body"]);
-        return json({ ok: false, error: "Invalid JSON payload" }, 400);
+        return json({ ok: false, error: "Invalid JSON payload" }, bodyErrorStatus(error));
     }
 
     if (!input || Array.isArray(input) || typeof input !== "object" || normalizeString(input.honeypot)) {
         return intakeFailure(400);
     }
 
-    const filtered = filterSubmissionMarketing(input, wire);
+    const compatible = captureCompatible(request, env);
+    const filtered = filterSubmissionMarketing(input, wire, compatible);
     input = filtered.fields;
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
@@ -365,16 +370,18 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
         protection: filtered.protection,
     });
     if (v2 instanceof Response) return v2;
-    const canonical = v2 ?? normalizeLegacyLead(input, sourcePage, parsedAttribution, leadId, submittedAt, request);
+    const canonical = v2 ?? normalizeLegacyLead(legacyDisplayFields(input, filtered.protection),
+        sourcePage, parsedAttribution, leadId, submittedAt, request);
     if (canonical instanceof Response) return canonical;
-    return persistIntake(env, {
-        route: "/api/lead",
+    const submission = {
+        route: "/api/lead" as const,
+        native: isNativeRequest(request),
         raw: input,
         clientKey: input.quoteRequestIdempotencyKey,
         canary: canaryPermit(request),
         canonical,
         onStored: async () => {
-            if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+            if (!compatible || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
                 || canonical.intakeV2?.inquiryType === 'general'
                 || !measurementAllowed(parsedAttribution.wave4.consent)) return;
             const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
@@ -385,7 +392,8 @@ async function handleLead(request: Request, context: LeadContext): Promise<Respo
             if (typeof context.waitUntil === "function") context.waitUntil(capture);
             else await capture;
         },
-    });
+    };
+    return persistIntake(env, submission);
 }
 
 function normalizeLegacyLead(input: LeadPayload, sourcePage: string | undefined,

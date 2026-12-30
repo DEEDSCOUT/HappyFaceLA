@@ -1,3 +1,5 @@
+import { bodyErrorStatus, readBoundedText } from '../../src/lib/forms/bounded-body.ts';
+
 type Env = {
     META_PIXEL_ID?: string;
     META_ACCESS_TOKEN?: string;
@@ -27,9 +29,9 @@ export const onRequest = async (context: any): Promise<Response> => {
 
     let payload: unknown;
     try {
-        payload = await request.json();
-    } catch {
-        return json({ ok: false, error: "Invalid JSON payload" }, 400);
+        payload = JSON.parse(await readBoundedText(request, 16 * 1024));
+    } catch (error) {
+        return json({ ok: false, error: "Invalid JSON payload" }, bodyErrorStatus(error));
     }
 
     const pixelId = String(env.META_PIXEL_ID || "").trim();

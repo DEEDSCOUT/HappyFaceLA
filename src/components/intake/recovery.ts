@@ -142,12 +142,14 @@ export function recoverableAttempt() {
   }
 
   return {
-    async key(payload: Record<string, unknown>): Promise<string | null> {
+    async key(payload: Record<string, unknown>, unchanged: () => boolean): Promise<string | null> {
       const digest = await tabDigest(payload);
+      if (!unchanged()) throw new AttemptChanged();
       if (!conflict && active(pending) && pending.digest === digest) return pending.id;
 
       const local = active(pending) ? pending : undefined;
       const state = await transact((old, put) => {
+        if (!unchanged()) return null;
         if (old === undefined && !pending && !uncertain) {
           const created = fresh();
           put(created);
@@ -160,11 +162,13 @@ export function recoverableAttempt() {
         return { created: undefined, shared: old };
       }).catch(() => null);
 
+      if (!unchanged()) throw new AttemptChanged();
       let ticket = state?.created;
       if (!ticket) {
         const previous = local ?? state?.shared;
         const answer = await choose(!!previous && !checkFirst, !state || checkFirst);
         if (answer === 'cancel') return null;
+        if (!unchanged()) throw new AttemptChanged();
         if (answer === 'resume') {
           if (!active(previous)) throw new AttemptChanged();
           ticket = previous;
@@ -174,7 +178,7 @@ export function recoverableAttempt() {
         } else {
           ticket = await transact((old, put) => {
             // Another tab may have started a request while the dialog was open.
-            if ((active(old) ? old.id : undefined) !== state.shared?.id) return undefined;
+            if (!unchanged() || (active(old) ? old.id : undefined) !== state.shared?.id) return undefined;
             const next = fresh(true);
             put(next);
             return next;

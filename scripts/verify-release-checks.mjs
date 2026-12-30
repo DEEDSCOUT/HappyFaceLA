@@ -30,6 +30,41 @@ export function checkTap(text, minimum) {
   return totals.tests;
 }
 
+function exactTap(text, count, id) {
+  const ran = checkTap(text, count);
+  assert.equal(ran, count, id + ' test inventory changed');
+  return ran;
+}
+
+function checkCaseLines(text, expected) {
+  const results = text.split(/\r?\n/).filter(line => /^\s*(?:PASS|FAIL)\b/.test(line));
+  assert.deepEqual(results.sort(), [...expected].sort(), 'missing, repeated or failed browser case');
+  return expected.length;
+}
+
+function checkRecovery(text) {
+  const names = ['retry', 'reload', 'tabs', 'race', 'different', 'legacy', 'expired',
+    'blocked-session', 'no-storage', 'stale-choice'];
+  return checkCaseLines(text, names.map(name => 'PASS 0 ' + name));
+}
+
+function checkSubmission(text, engine) {
+  const expected = ['guided', 'quick', 'contact'].flatMap(form =>
+    ['success', 'interrupted', 'before-send', 'late-change', 'header', 'secondary']
+      .map(scenario => ['PASS', engine, form, scenario].join(' ')));
+  const lines = text.trimEnd().split(/\r?\n/);
+  assert.equal(lines.at(-1), expected.length + ' cases, 0 failed');
+  assert.equal(lines.length, expected.length + 1);
+  return checkCaseLines(text, expected);
+}
+
+function checkCatalog(text, variant) {
+  const groups = text.split(/^# HFLA recovery fixtures\r?$/m);
+  assert.equal(groups.length, 2, 'expected both physical test runs');
+  return exactTap(groups[0], variant === 'review' ? 5 : 4, 'catalog') +
+    exactTap(groups[1], 4, 'recovery fixtures');
+}
+
 export function checkBrowsers(text) {
   const lines = text.split(/\r?\n/);
   for (const engine of ['chromium', 'webkit']) {
@@ -150,11 +185,31 @@ export function releasePlan() {
   // A single empty module can appear to pass. Check all pinned independent
   // assertions and use a separate minimum for each supplemental suite.
   const exact = (id, file, count) => node(id,
-    ['--experimental-strip-types', '--test', '--test-reporter=tap', file], out => {
-      const ran = checkTap(out, count);
-      assert.equal(ran, count, id + ' test inventory changed');
-      return ran;
+    ['--experimental-strip-types', '--test', '--test-reporter=tap', file],
+    out => exactTap(out, count, id));
+  exact('inventory', 'tests/security/release-inventory.mjs', 6);
+  exact('catalog-contract', 'tests/security/release-packaged-catalog.mjs', 10);
+  exact('period-cutover', 'tests/c9-transport/period-cutover.mjs', 24);
+  exact('protected-capture', 'tests/api/protected-capture.mjs', 81);
+  exact('protected-keys', 'tests/api/protected-keys.mjs', 58);
+  exact('protected-pages', 'tests/api/protected-pages.mjs', 19);
+  exact('cutover-receiver', 'tests/api/cutover-receiver.mjs', 22);
+  exact('cutover-activation', 'tests/api/cutover-activation.mjs', 16);
+  exact('release-cutover-inventory', 'tests/security/release-cutover-inventory.mjs', 10);
+  exact('review-inventory', 'tests/security/release-review-inventory.mjs', 8);
+  exact('atomic-activation', 'tests/api/cutover-atomic.mjs', 6);
+  exact('limited-json', 'tests/api/limited-json.mjs', 27);
+  exact('review-cache', 'tests/api/review-cache-identity.mjs', 4);
+  exact('testimonial', 'tests/api/testimonial-validation.mjs', 52);
+  for (const [id, count, label] of [
+    ['builder-proposal-only', 10, 'builder proposal tests'],
+    ['builder-manual-review', 3, 'builder manual review tests'],
+  ]) {
+    python(id, ['tests/security/' + id + '.py'], output => {
+      assert.equal(output.trimEnd(), 'PASS ' + count + ' ' + label);
+      return count;
     });
+  }
   exact('contract', 'tests/security/release-contract.mjs', 5);
   exact('revision', 'tests/security/release-identity.mjs', 6);
   exact('receipt-independent', 'tests/api/receipt-independent-boundary.mjs', 36);
@@ -187,15 +242,31 @@ export function releasePlan() {
     'tests/api/maintenance-canary.mjs', 'tests/api/maintenance-workerd.mjs', 'tests/c9-reviews/render.mjs',
     'tests/api/event-v2.mjs', 'tests/api/intake-v2.mjs', 'tests/api/challenge-v2.mjs',
   ]);
-  tests('integrated-handlers', [
-    'tests/api/receipt-intake-regression.mjs', 'tests/api/receipt-conflicts.mjs',
-    'tests/api/receipt-compound-echo.mjs', 'tests/api/receipt-final-admission.mjs',
-    'tests/api/structured-attribution.mjs', 'tests/api/browser-ambiguity.mjs',
-    'tests/api/preview-click-alias.mjs', 'tests/api/preview-binding-regression.mjs',
-    'tests/api/selector-roles.mjs', 'tests/api/address-echo.mjs', 'tests/api/stored-address.mjs',
-    'tests/c9-transport/consent-period.mjs', 'tests/c9-transport/consent-restoration.mjs',
-    'tests/c9-transport/consent-duplicates.mjs', 'tests/api/history-privacy.mjs',
-  ]);
+  // Verify the whole group and each file. Neither a missing suite nor
+  // a new case in a different suite can satisfy a locked inventory.
+  const handlers = [
+    ['tests/api/receipt-intake-regression.mjs', 6],
+    ['tests/api/receipt-conflicts.mjs', 60],
+    ['tests/api/receipt-compound-echo.mjs', 20],
+    ['tests/api/receipt-final-admission.mjs', 74],
+    ['tests/api/structured-attribution.mjs', 39],
+    ['tests/api/browser-ambiguity.mjs', 30],
+    ['tests/api/preview-click-alias.mjs', 16],
+    ['tests/api/preview-binding-regression.mjs', 4],
+    ['tests/api/selector-roles.mjs', 49],
+    ['tests/api/address-echo.mjs', 44],
+    ['tests/api/stored-address.mjs', 47],
+    ['tests/c9-transport/consent-period.mjs', 11],
+    ['tests/c9-transport/consent-restoration.mjs', 5],
+    ['tests/c9-transport/consent-duplicates.mjs', 12],
+    ['tests/api/history-privacy.mjs', 31],
+  ];
+  const total = handlers.reduce((sum, [, count]) => sum + count, 0);
+  node('integrated-handlers', ['--experimental-strip-types', '--test', '--test-reporter=tap',
+    ...handlers.map(([file]) => file)], out => exactTap(out, total, 'integrated-handlers'));
+  for (const [file, count] of handlers) {
+    exact('handler-' + file.slice(file.lastIndexOf('/') + 1, -4), file, count);
+  }
   for (const [id, file] of Object.entries({
     capacity: 'scripts/validate-booking-engine.mjs',
     recommendations: 'scripts/validate-wizard-recommendation.mjs',
@@ -219,8 +290,9 @@ export function releasePlan() {
     variant = id;
     env = flags;
     npm(id, 'build');
-    tests(id + '-catalog', ['tests/api/current-catalog.mjs', 'tests/security/verify-release-headers.mjs',
-      'tests/api/recovery-assets.mjs']);
+    node(id + '-catalog', ['scripts/check-recovery-package.mjs', 'tests/api/current-catalog.mjs',
+      'tests/security/verify-release-headers.mjs', 'tests/api/recovery-assets.mjs'],
+      out => checkCatalog(out, id));
   };
   const postBuild = mode => {
     npm(mode + '-qa', 'qa:postbuild', expect(/Post-build QA verification passed/));
@@ -280,6 +352,8 @@ export function releasePlan() {
   python('current-browser', ['tests/security/verify-release-paid.py','tests/api/v2-conversion.py'], checkBrowsers);
   channels('current');
   for (const engine of ['chromium','webkit']) {
+    python('submit-' + engine, ['-I', 'tests/api/submit-guard.py', '--engine', engine],
+      out => checkSubmission(out, engine));
     python('version-switch-' + engine, ['tests/api/safe-retry-local.py', '--engine', engine], out => {
       assert.equal(out.trim().split(/\r?\n/).at(-1), 'PASS ' + engine + ' 18 mixed-version cases, 0 outbound requests');
       return 18;
@@ -292,9 +366,9 @@ export function releasePlan() {
   python('current-replies', ['tests/api/consent-replies.py', 'v2']);
   python('current-in-flight', ['tests/api/consent-in-flight.py', 'v2']);
   python('consent-period', ['tests/api/consent-period.py']);
-  python('recovery', ['tests/api/intake-recovery.py']);
+  python('recovery', ['tests/api/intake-recovery.py'], checkRecovery);
   python('recovery-webkit', process.platform === 'win32'
-    ? ['tests/api/recovery-webkit.py'] : ['tests/api/intake-recovery.py', '--engine', 'webkit']);
+    ? ['tests/api/recovery-webkit.py'] : ['tests/api/intake-recovery.py', '--engine', 'webkit'], checkRecovery);
   build('preview', { ...widget, ...consent, NODE_ENV: 'production', CF_PAGES: '1',
     CF_PAGES_BRANCH: 'event-platform/stage-a-client' });
   python('preview-address', ['tests/api/address_isolation.py', '--preview']);

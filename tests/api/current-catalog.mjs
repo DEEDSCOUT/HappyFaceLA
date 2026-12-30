@@ -11,6 +11,7 @@ import { retiredPath } from '../../scripts/owner-baseline/campaign-retirement.mj
 import { pins } from '../../scripts/retained-bridge.mjs';
 import { checkNavigation } from './current-continuity.mjs';
 import { recoveryPins } from './recovery-pins.mjs';
+import { protectedAssets } from './protected-asset-pins.mjs';
 
 const previous = '6c5aac53556ba6b35e97ed3e165a29571f1f7e87';
 const revision = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -84,6 +85,29 @@ function expectedCatalog(active, variant) {
   for (const [path, hash] of Object.entries(recovery)) {
     if (Object.hasOwn(assets, path)) assert.equal(assets[path], hash, 'recovery collision ' + path);
     assets[path] = hash;
+  }
+  // Keep the original expectations above. A new client can add names only.
+  const peer = JSON.parse(readFileSync('scripts/peer-assets.json', 'utf8'));
+  assert.deepEqual(names(peer), ['assets', 'previous', 'v1', 'v2']);
+  assert.notDeepEqual(peer.v2, active.v2);
+  assert.deepEqual(peer.previous, active.previous);
+  assert.deepEqual(names(peer.assets), sorted([...peer.v1, ...peer.v2, ...peer.previous]));
+  for (const [path, hash] of Object.entries(protectedAssets)) {
+    if (Object.hasOwn(assets, path)) assert.equal(assets[path], hash, 'protected collision ' + path);
+    assets[path] = hash;
+  }
+  for (const graph of [peer.v1, peer.v2]) {
+    assert.deepEqual(graph, sorted(graph));
+    for (const path of graph) {
+      assert.match(path, /^\/_astro\/[\w.-]+\.(?:js|css|webp)$/);
+      const sri = peer.assets[path];
+      assert.match(sri, /^sha256-[A-Za-z0-9+/]{43}=$/);
+      const bytes = Buffer.from(sri.slice(7), 'base64');
+      assert.equal('sha256-' + bytes.toString('base64'), sri);
+      const hash = bytes.toString('hex');
+      if (Object.hasOwn(assets, path)) assert.equal(assets[path], hash, 'peer collision ' + path);
+      assets[path] = hash;
+    }
   }
   return {
     version: 1, revision, stage, mode: stage === 1 ? 'v1' : 'v2',

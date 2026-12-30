@@ -1,11 +1,10 @@
 """
 Continuous Builder Engine (Path B)
 ===================================
-An infinite-workspace terminal daemon that autonomously proposes, watches,
-and reacts to auditor directives through the MailboxProtocol.
+Propose Markdown changes for human review through the MailboxProtocol.
+All target names and proposed text remain data in the mailbox.
 
-Runs as an independent background process. Exits only after auditor sign-off
-on a successful "proceed" directive, or if task_backlog.txt needs seeding.
+On "proceed", exit with the latest draft still awaiting manual review.
 """
 
 import os
@@ -16,7 +15,7 @@ import time
 # ---------------------------------------------------------------------------
 # Mailbox Integration — import the canonical atomic, lock-protected classes
 # ---------------------------------------------------------------------------
-from agents.mailbox import MailboxProtocol, BuilderState, AuditorState
+from agents.mailbox import MailboxProtocol, BuilderState
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -32,7 +31,7 @@ TASK_BACKLOG_TEMPLATE = """\
 # This file is the single source of truth for the Continuous Builder daemon.
 # Write your master goal below as plain text. The builder will read this
 # file, generate a structured JSON proposal via the LLM, and submit it for
-# auditor review before writing any files to the workspace.
+# human review. The builder never applies the proposed changes.
 #
 # Lines starting with '#' are treated as comments and stripped before
 # the goal is sent to the model.
@@ -77,7 +76,7 @@ def generate_proposal(master_goal: str) -> dict:
         '    {"file": "path/to/target_file.md", "operation": "replace", '
         '"new_markdown": "Literal updated content"}\n'
         "  ],\n"
-        '  "proposal_verdict_line": "VERDICT: PROCEED"\n'
+        '  "proposal_verdict_line": "DRAFT FOR REVIEW"\n'
         "}\n\n"
         "Rules:\n"
         "- The `exact_markdown_text_changes` array must contain one entry per "
@@ -127,48 +126,27 @@ def generate_proposal(master_goal: str) -> dict:
 
         return proposal
 
-    except json.JSONDecodeError as exc:
-        print(f"[ContinuousBuilder] ERROR: LLM returned non-JSON output. {exc}")
-        raise
-    except openai.APIError as exc:
-        print(f"[ContinuousBuilder] ERROR: OpenAI API call failed. {exc}")
-        raise
-    except Exception as exc:
-        print(f"[ContinuousBuilder] ERROR: Unexpected error generating proposal. {exc}")
-        raise
+    except Exception:
+        # Provider errors may include request contents.
+        raise ValueError("Proposal generation failed") from None
 
 
 # ---------------------------------------------------------------------------
-# Filesystem helpers
+# Mailbox output
 # ---------------------------------------------------------------------------
 
-def apply_markdown_changes(changes: list) -> None:
-    """
-    Safely iterate through the allowlisted exact_markdown_text_changes,
-    create any missing directories, and write the physical files to the
-    local workspace.  All file operations use encoding='utf-8'.
-    """
-    for entry in changes:
-        target_path = entry["file"]
-        new_content = entry["new_markdown"]
-
-        # Ensure parent directories exist
-        parent_dir = os.path.dirname(target_path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
-
-        # Write the file atomically to protect against partial writes
-        tmp_path = f"{target_path}.tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(new_content)
-            os.replace(tmp_path, target_path)
-            print(f"[ContinuousBuilder] Wrote file: {target_path}")
-        except (OSError, IOError) as exc:
-            # Clean up temp file on failure
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-            print(f"[ContinuousBuilder] ERROR writing {target_path}: {exc}")
+def _review_payload(proposal: dict) -> dict:
+    """Keep only proposal fields. A model cannot set review or execution state."""
+    return {
+        "current_task": proposal["current_task"],
+        "proposed_plan": proposal["proposed_plan"],
+        "exact_markdown_text_changes": [
+            {key: entry[key] for key in ("file", "operation", "new_markdown")}
+            for entry in proposal["exact_markdown_text_changes"]
+        ],
+        "proposal_verdict_line": "DRAFT FOR REVIEW",
+        "proposal_only": True,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +204,7 @@ def main():
     Infinite State Machine:
       Phase 1 (Propose) — Read backlog, generate proposal, write mailbox
       Phase 2 (Watch)   — Poll auditor mailbox for directives
-      Phase 3 (React)  — Apply changes (proceed) or re-propose (edit_required)
+      Phase 3 (React)  — Leave the draft for human review or revise it
     """
 
     workspace_root = os.getcwd()
@@ -234,7 +212,7 @@ def main():
 
     # Initialize builder state to idle
     mailbox.write_builder(BuilderState(status="idle", payload={}))
-    print("[ContinuousBuilder] ▶ Infinite Workspace Execution Loop Initialized.")
+    print("[ContinuousBuilder] Proposal review initialized.")
 
     # ---- Task Ingestion Boundary ----
     master_goal = read_master_goal(workspace_root)
@@ -254,16 +232,13 @@ def main():
     print("[ContinuousBuilder] Phase 1 (Propose): Generating LLM proposal…")
 
     try:
-        proposal = generate_proposal(active_goal)
+        proposal = _review_payload(generate_proposal(active_goal))
     except Exception as exc:
         print(f"[ContinuousBuilder] FATAL: Initial proposal generation failed: {exc}")
         print("[ContinuousBuilder] Daemon will exit. Fix the error and re-run.")
         sys.exit(1)
 
-    current_task = proposal.get("current_task", "Unspecified task")
-    print(f"[ContinuousBuilder] Current task: {current_task}")
-    print(f"[ContinuousBuilder] Proposed plan: {proposal.get('proposed_plan', [])}")
-    print(f"[ContinuousBuilder] File changes count: {len(proposal.get('exact_markdown_text_changes', []))}")
+    print(f"[ContinuousBuilder] Proposed edits: {len(proposal['exact_markdown_text_changes'])}")
 
     # Write the proposal to the mailbox with status awaiting_review
     mailbox.write_builder(BuilderState(
@@ -299,34 +274,17 @@ def main():
 
             # --- PROCEED ---
             if auditor_state.directive == "proceed":
-                print("[ContinuousBuilder] Phase 3 (React): Auditor → PROCEED")
-                print("[ContinuousBuilder] Applying allowlisted markdown changes…")
-
-                try:
-                    apply_markdown_changes(proposal.get("exact_markdown_text_changes", []))
-                except Exception as exc:
-                    print(f"[ContinuousBuilder] WARNING: Error during file write: {exc}")
-
-                # Update mailbox to terminal status
-                mailbox.write_builder(BuilderState(
-                    status="tasks_completed_awaiting_final_signoff",
-                    payload={
-                        "current_task": current_task,
-                        "files_modified": [
-                            e["file"] for e in proposal.get("exact_markdown_text_changes", [])
-                        ],
-                        "proposal_verdict_line": proposal.get("proposal_verdict_line", ""),
-                    },
-                ))
-                print("[ContinuousBuilder] All files written. Status → tasks_completed_awaiting_final_signoff")
-                print("[ContinuousBuilder] Safe exit. Daemon terminating.")
+                # Leave the same mailbox revision available for manual review.
+                # A second write would issue a new timestamp and restart review.
+                print("[ContinuousBuilder] Draft awaiting manual review. No changes applied.")
                 sys.exit(0)
 
             # --- EDIT REQUIRED ---
             elif auditor_state.directive == "edit_required":
                 feedback = auditor_state.feedback or "(no feedback provided)"
                 print(f"[ContinuousBuilder] Phase 3 (React): Auditor → EDIT_REQUIRED")
-                print(f"[ContinuousBuilder] Feedback received:\n  → {feedback}")
+                # Consume this revision request once, even if the provider fails.
+                submission_timestamp = auditor_state.timestamp
 
                 # Append correction constraint to the active master goal
                 active_goal = (
@@ -336,15 +294,12 @@ def main():
                 print("[ContinuousBuilder] Re-querying LLM with adjusted goal…")
 
                 try:
-                    proposal = generate_proposal(active_goal)
+                    proposal = _review_payload(generate_proposal(active_goal))
                 except Exception as exc:
                     print(f"[ContinuousBuilder] WARNING: Re-proposal generation failed: {exc}")
-                    print("[ContinuousBuilder] Will retry poll loop on next auditor cycle.")
+                    print("[ContinuousBuilder] Keeping the draft until new feedback arrives.")
                     time.sleep(POLL_INTERVAL_SECONDS)
                     continue
-
-                current_task = proposal.get("current_task", "Unspecified task (revision)")
-                print(f"[ContinuousBuilder] Revised task: {current_task}")
 
                 # Write adjusted proposal back to mailbox
                 mailbox.write_builder(BuilderState(

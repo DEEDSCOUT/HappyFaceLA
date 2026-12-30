@@ -6,6 +6,7 @@ import { strict as assert } from 'node:assert';
 import { pins, stage } from './retained-bridge.mjs';
 import { emitAsset, loadRetained, releaseEnvironment } from './release-assets.mjs';
 import { loadRecoveryAssets } from './recovery-assets.mjs';
+import { projectPeer } from './guarded-interface.mjs';
 import { lstatSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -62,6 +63,7 @@ function buildPrevious(scratch, dir) {
   mkdirSync(project);
   execFileSync('git',['-c','core.autocrlf=false','archive','--format=tar','--output='+archive,previous]);
   execFileSync('tar',['-xf',archive,'-C',project]);
+  rmSync(archive);
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>
     ['PATH','SYSTEMROOT','TMPDIR','TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA',
       'CI','COMSPEC','PATHEXT'].includes(key.toUpperCase())));
@@ -78,8 +80,8 @@ function addGraph(target, assets) {
   return [...assets.keys()].sort();
 }
 
-function compareReview(graphs,paired) {
-  const reviewed=JSON.parse(readFileSync('scripts/current-assets.json','utf8'));
+function compareReview(graphs,paired,file) {
+  const reviewed=JSON.parse(readFileSync(file,'utf8'));
   for(const [mode,paths] of Object.entries(graphs)) {
     assert.deepEqual(paths,reviewed[mode],mode+' public asset graph changed');
   }
@@ -89,20 +91,33 @@ function compareReview(graphs,paired) {
   }
 }
 
+function proposal(graphs,paired) {
+  const assets=Object.fromEntries(sorted(paired.keys()).map(path=>[path,integrity(paired.get(path))]));
+  return JSON.stringify({...graphs,assets},null,2)+'\n';
+}
+
 mkdirSync('.astro',{recursive:true});
 assert(lstatSync('.astro').isDirectory());
 const scratch=mkdtempSync(join(process.cwd(),'.astro','hfla-paired-'));
 try {
-  const graphs={}, paired=new Map();
+  const graphs={}, paired=new Map(), peerGraphs={}, peer=new Map();
+  const project=projectPeer(scratch);
   for(const mode of ['v1','v2']) {
     const dest=!inspect && active===mode ? 'dist' : join(scratch,mode);
     const env={...environment,HFLA_INTAKE_V2_ENABLED:String(mode==='v2')};
     if(visual && mode==='v2') env.HFLA_VISUAL_PREVIEW='1';
+    const alternate=join(scratch,'peer-'+mode);
     graphs[mode]=addGraph(paired,build(mode,env,dest));
+    if (dest!== 'dist') rmSync(dest,{recursive:true,force:true});
+    peerGraphs[mode]=addGraph(peer,build(mode,env,alternate,project));
+    rmSync(alternate,{recursive:true,force:true});
   }
+  rmSync(project,{recursive:true,force:true});
   if(inspect || ui==='previous') {
     const earlier=join(scratch,'previous');
-    graphs.previous=addGraph(paired,buildPrevious(scratch,earlier));
+    const comparison=buildPrevious(scratch,earlier);
+    graphs.previous=addGraph(paired,comparison);
+    peerGraphs.previous=addGraph(peer,comparison);
     if(!inspect) {
       const docs=files(earlier);
       assert.equal(docs.length,32);
@@ -113,16 +128,20 @@ try {
       for (const doc of docs) copyFileSync(join(earlier,doc),join('dist',doc));
     }
   }
+  assert.notDeepEqual(graphs.v2,peerGraphs.v2,'Missing alternate presentation');
+  const combined=new Map(paired);
+  addGraph(combined,peer);
   if (inspect) {
     // The review command never modifies approved inputs or publishes a build.
-    const assets=Object.fromEntries(sorted(paired.keys()).map(path=>[path,integrity(paired.get(path))]));
-    writeFileSync('.astro/proposed-assets.json',JSON.stringify({...graphs,assets},null,2)+'\n');
-    console.log('Candidate inventory in .astro/proposed-assets.json. Compare before accepting.');
+    writeFileSync('.astro/proposed-assets.json',proposal(graphs,paired));
+    writeFileSync('.astro/proposed-peer-assets.json',proposal(peerGraphs,peer));
+    console.log('Compare both proposed inventories in .astro against the reverse checkout before acceptance.');
   } else {
     checkDelivery('dist',files('dist'),environment);
-    compareReview(graphs,paired);
+    compareReview(graphs,paired,'scripts/current-assets.json');
+    compareReview(peerGraphs,peer,'scripts/peer-assets.json');
     const union=await loadRetained();
-    addGraph(union,paired);
+    addGraph(union,combined);
     addGraph(union,loadRecoveryAssets(union));
     for(const [path,bytes] of union) emitAsset('dist',path,bytes);
     const assets=Object.fromEntries([...union].map(([path,bytes])=>[path,digest(bytes)]));

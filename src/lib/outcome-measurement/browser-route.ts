@@ -131,9 +131,17 @@ export function createOutcomeMeasurementBrowserSubmitter(
       ? options.mutateSerializedBody(serialized)
       : serialized;
     const fetchImpl = input.fetchImpl ?? globalThis.fetch;
+    // Only the active consent program recognizes its own submission snapshot.
+    // A missing or stale measurement contract never prevents delivery.
+    let contentType = 'application/json';
+    try {
+      if (typeof window !== 'undefined' && window.hflaMeasure?.protectedSubmission?.(input.basePayload.wave4) === true) {
+        contentType = 'application/json; hfla-capture=2';
+      }
+    } catch { /* Preserve the ordinary unversioned request. */ }
     const response = await fetchImpl(route.endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': contentType },
       // WebKit otherwise sends Origin: null for same-origin POST. Never send a path or query.
       mode: 'same-origin', redirect: 'error', referrerPolicy: 'strict-origin',
       body,

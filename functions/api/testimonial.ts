@@ -13,26 +13,23 @@
 //   CRM_WEBHOOK_URL          — existing lead webhook (fallback)
 //   CRM_WEBHOOK_SECRET       — optional HMAC-SHA256 signing secret (shared with lead.ts)
 
+import { bodyErrorStatus, readBoundedText } from "../../src/lib/forms/bounded-body.ts";
+import { hasDuplicateKeys } from "../../src/lib/forms/submission-json.ts";
+
 type Env = {
     TESTIMONIAL_WEBHOOK_URL?: string;
     CRM_WEBHOOK_URL?: string;
     CRM_WEBHOOK_SECRET?: string;
 };
 
-type TestimonialPayload = {
-    first_name?: string;
-    last_initial?: string;
-    city_or_area?: string;
-    event_type?: string;
-    services_booked?: string[];
-    testimonial_text?: string;
-    consent_to_publish?: boolean | string;
-    consent_to_publish_details?: boolean | string;
-    contact_email_or_phone?: string;
-    photo_filename?: string;
-    source_page?: string;
-    honeypot?: string;
-};
+// These are the choices in share-your-experience.astro. Feedback has no lead ID
+// and must never enter the quote intake or its notification/measurement flow.
+const EVENT_TYPES = new Set([
+    "Kids Birthday Party", "Corporate Event", "School / Festival",
+    "Private Party", "Wedding", "Other",
+]);
+const SERVICES = new Set(["face-painting", "balloon-twisting", "glitter-tattoos", "face-gems"]);
+const MAX_BODY_BYTES = 32 * 1024;
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 4;
@@ -49,52 +46,67 @@ function json(data: unknown, status = 200): Response {
 }
 
 function normalizeString(input: unknown): string {
-    return String(input ?? "").trim();
+    return typeof input === "string" ? input.trim() : "";
 }
 
-function normalizeStringArray(input: unknown): string[] {
-    if (!Array.isArray(input)) return [];
-    return input.map((item) => normalizeString(item)).filter(Boolean);
-}
-
-function isTrueish(value: unknown): boolean {
-    if (value === true) return true;
-    const v = String(value ?? "").toLowerCase();
-    return v === "true" || v === "on" || v === "1";
-}
-
-function validateTestimonial(payload: TestimonialPayload): Record<string, string> {
+function validateTestimonial(input: Record<string, unknown>) {
     const errors: Record<string, string> = {};
+    const normalized = {
+        first_name: normalizeString(input.first_name),
+        last_initial: normalizeString(input.last_initial),
+        city_or_area: normalizeString(input.city_or_area),
+        event_type: normalizeString(input.event_type),
+        services_booked: [] as string[],
+        testimonial_text: normalizeString(input.testimonial_text),
+        contact_email_or_phone: normalizeString(input.contact_email_or_phone),
+        photo_filename: normalizeString(input.photo_filename),
+    };
 
-    if (!normalizeString(payload.first_name)) {
+    if (!normalized.first_name) {
         errors.first_name = "First name is required.";
     }
-    if (!normalizeString(payload.city_or_area)) {
+    if ((input.last_initial !== undefined && typeof input.last_initial !== "string") ||
+        normalized.last_initial.length > 1) {
+        errors.last_initial = "Please provide only your last initial.";
+    }
+    if (!normalized.city_or_area) {
         errors.city_or_area = "City or area is required.";
     }
-    if (!normalizeString(payload.event_type)) {
+    if (!EVENT_TYPES.has(normalized.event_type)) {
         errors.event_type = "Event type is required.";
     }
-    if (!normalizeStringArray(payload.services_booked).length) {
+    const services = input.services_booked;
+    if (!Array.isArray(services) || !services.length || services.length > SERVICES.size) {
         errors.services_booked = "Select at least one service.";
+    } else {
+        for (const service of services) {
+            if (typeof service !== "string" || !SERVICES.has(service) || normalized.services_booked.includes(service)) {
+                errors.services_booked = "Please select the services you booked.";
+                break;
+            }
+            normalized.services_booked.push(service);
+        }
     }
-    const text = normalizeString(payload.testimonial_text);
+    const text = normalized.testimonial_text;
     if (!text) {
         errors.testimonial_text = "Please share your experience.";
     } else if (text.length > 2000) {
         errors.testimonial_text = "Please keep your experience to 2000 characters or fewer.";
     }
-    if (!isTrueish(payload.consent_to_publish)) {
+    if (input.consent_to_publish !== true) {
         errors.consent_to_publish = "Consent to publish your testimonial is required.";
     }
-    if (!isTrueish(payload.consent_to_publish_details)) {
+    if (input.consent_to_publish_details !== true) {
         errors.consent_to_publish_details = "Consent to publish your name, city, and event details is required.";
     }
-    if (!normalizeString(payload.contact_email_or_phone)) {
+    if (!normalized.contact_email_or_phone) {
         errors.contact_email_or_phone = "An email or phone number is required so we can verify your submission.";
     }
+    if (input.photo_filename !== undefined && typeof input.photo_filename !== "string") {
+        errors.photo_filename = "Please choose a photo or video again.";
+    }
 
-    return errors;
+    return { errors, normalized };
 }
 
 async function hashHmac(secret: string, body: string): Promise<string> {
@@ -133,8 +145,14 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: false, error: "Method not allowed" }, 405);
     }
 
+    const site = request.headers.get("sec-fetch-site");
+    if (request.headers.get("origin") !== new URL(request.url).origin ||
+        (site !== null && site !== "same-origin")) {
+        return json({ ok: false, error: "Please submit through the testimonial form." }, 403);
+    }
+
     const contentType = request.headers.get("content-type") || "";
-    if (!contentType.includes("application/json")) {
+    if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentType.trim())) {
         return json({ ok: false, error: "Unsupported media type" }, 415);
     }
 
@@ -143,11 +161,21 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: false, error: "Too many requests" }, 429);
     }
 
-    let input: TestimonialPayload;
+    let input: Record<string, unknown>;
     try {
-        input = (await request.json()) as TestimonialPayload;
-    } catch {
-        return json({ ok: false, error: "Invalid JSON payload" }, 400);
+        const text = await readBoundedText(request, MAX_BODY_BYTES);
+        const parsed: unknown = JSON.parse(text);
+        // Consent must have exactly one meaning before any fields are used.
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+            ("honeypot" in parsed && typeof parsed.honeypot !== "string") || hasDuplicateKeys(text, parsed)) {
+            return json({ ok: false, error: "Invalid JSON payload" }, 400);
+        }
+        input = parsed as Record<string, unknown>;
+    } catch (error) {
+        const status = bodyErrorStatus(error);
+        const message = status === 413 ? "Submission too large" :
+            status === 415 ? "Unsupported media type" : "Invalid JSON payload";
+        return json({ ok: false, error: message }, status);
     }
 
     // Honeypot — silently succeed so bots don't know they were caught
@@ -155,21 +183,7 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: true, submissionId: crypto.randomUUID() });
     }
 
-    const normalized: TestimonialPayload = {
-        first_name: normalizeString(input.first_name),
-        last_initial: normalizeString(input.last_initial),
-        city_or_area: normalizeString(input.city_or_area),
-        event_type: normalizeString(input.event_type),
-        services_booked: normalizeStringArray(input.services_booked),
-        testimonial_text: normalizeString(input.testimonial_text),
-        contact_email_or_phone: normalizeString(input.contact_email_or_phone),
-        photo_filename: normalizeString(input.photo_filename),
-        source_page: normalizeString(input.source_page),
-        consent_to_publish: input.consent_to_publish,
-        consent_to_publish_details: input.consent_to_publish_details,
-    };
-
-    const errors = validateTestimonial(normalized);
+    const { errors, normalized } = validateTestimonial(input);
     if (Object.keys(errors).length) {
         return json({ ok: false, errors }, 400);
     }
@@ -204,7 +218,7 @@ export const onRequest = async (context: any): Promise<Response> => {
             consent_method: "Website form — /share-your-experience/",
             consent_date: submittedAt,
         },
-        source_page: normalized.source_page,
+        source_page: "/share-your-experience/",
     };
 
     // Prefer dedicated TESTIMONIAL_WEBHOOK_URL, fall back to shared CRM_WEBHOOK_URL
@@ -224,7 +238,7 @@ export const onRequest = async (context: any): Promise<Response> => {
     }
 
     try {
-        console.log("[testimonial] Webhook host:", new URL(webhookUrl).host);
+        new URL(webhookUrl);
     } catch {
         console.error("[testimonial] Webhook URL is not a valid URL");
         return json(
@@ -250,9 +264,9 @@ export const onRequest = async (context: any): Promise<Response> => {
             body,
         });
 
-        const responseBody = await webhookResponse.text();
+        // Acknowledge by HTTP status only. The receiver can echo private data.
+        void webhookResponse.body?.cancel().catch(() => {});
         console.log("[testimonial] Webhook status:", webhookResponse.status);
-        console.log("[testimonial] Webhook body prefix:", responseBody.slice(0, 200));
 
         if (!webhookResponse.ok) {
             console.error("[testimonial] Webhook non-2xx:", webhookResponse.status);
@@ -260,8 +274,8 @@ export const onRequest = async (context: any): Promise<Response> => {
         }
 
         return json({ ok: true, submissionId });
-    } catch (err) {
-        console.error("[testimonial] Webhook fetch threw:", String(err));
+    } catch {
+        console.error("[testimonial] Webhook delivery failed");
         return json({ ok: false, error: "Unexpected error processing submission" }, 500);
     }
 };

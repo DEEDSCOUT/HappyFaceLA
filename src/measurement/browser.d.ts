@@ -55,6 +55,7 @@ interface Window {
     event: (name: string) => boolean;
     finish: (route: string, result: unknown, name: string, snapshot?: unknown) => Promise<boolean>;
     currentSubmission: (snapshot: unknown) => boolean;
+    protectedSubmission: (snapshot: unknown) => boolean;
     snapshot: (purpose?: 'interaction') => HflaAttribution;
     diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number>>;
     landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };

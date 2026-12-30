@@ -2,6 +2,7 @@ import type { D1Database } from '../booking/availability-types.ts';
 import { sha256Hex } from './attribution-store.ts';
 
 export type ConversionHandoffEnv = {
+  HFLA_CAPTURE_CUTOVER?: string;
   QUOTE_REQUESTS_D1?: D1Database;
   AVAILABILITY_D1?: D1Database;
   WEB_LEAD_CONVERSION_HANDOFF_DB?: string;
@@ -10,6 +11,29 @@ export type ConversionHandoffEnv = {
 };
 
 const stage = 'web-lead-received';
+
+// Only the three Pages adapters consume this request-scoped deployment
+// selection. Direct callers can run the original contract or select a profile.
+export function captureBindings<T extends ConversionHandoffEnv>(context: {
+  env: T; data?: { hflaCaptureCutover?: string };
+}): T {
+  if (context.data === undefined) return context.env;
+  return { ...context.env, HFLA_CAPTURE_CUTOVER: context.data.hflaCaptureCutover ?? 'unknown' };
+}
+
+// Compatibility can withhold optional evidence. It cannot replace consent,
+// a valid snapshot, the receipt, or possession of the single-use permit.
+export function captureCompatible(request: Request, env: ConversionHandoffEnv) {
+  return env.HFLA_CAPTURE_CUTOVER === undefined || (env.HFLA_CAPTURE_CUTOVER === '2' &&
+    request.headers.get('content-type') === 'application/json; hfla-capture=2');
+}
+
+// A current header on an old permit must not upgrade it. Keep pre-cutover
+// digests and rows unchanged, including when an application rolls back.
+function permitDigest(env: ConversionHandoffEnv, permit: string) {
+  return sha256Hex(env.HFLA_CAPTURE_CUTOVER === '2' ? 'hfla:web-lead-received:v2:' + permit : permit);
+}
+
 const origins = new Set(['https://happyfacesla.com', 'https://www.happyfacesla.com']);
 const isLead = (id: unknown): id is string => typeof id === 'string' && (/^lead_[0-9a-f]{28}$/.test(id) || permitFormat.test(id));
 const permitFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -30,6 +54,7 @@ function binding(request: Request, env: ConversionHandoffEnv): D1Database | Bloc
   const site = request.headers.get('sec-fetch-site');
   // Origin checks restrict browsers. The permit and receipt authenticate the handoff.
   if ((env.HFLA_INTAKE_MAINTENANCE ?? '0') !== '0' || env.WEB_LEAD_CONVERSION_HANDOFF_ENABLED !== 'true') return 'disabled';
+  if (!captureCompatible(request, env)) return 'disabled';
   if (!origins.has(origin)) return 'host';
   if (request.headers.get('sec-gpc') === '1') return 'gpc';
   if (sender !== origin) return sender === null ? 'origin_missing' : sender === 'null' ? 'origin_null' : 'origin_other';
@@ -69,7 +94,7 @@ export async function withConversionPermit(request: Request, env: ConversionHand
       `INSERT INTO web_conversion_handoffs_v1
          (immutable_lead_id, conversion_stage, issued_at, permit_sha256)
        SELECT lead_id, ?, unixepoch(), ? FROM web_conversion_eligible_receipts_v1 WHERE lead_id = ?`,
-    ).bind(stage, await sha256Hex(permit), id).run();
+    ).bind(stage, await permitDigest(env, permit), id).run();
     if (write.success !== true || write.meta?.changes !== 1) {
       diagnostic(write.success !== true ? 'write_failed' : write.meta?.changes === 0 ? 'no_match' : 'unconfirmed');
       return response;
@@ -141,7 +166,7 @@ export async function receiveConversion(request: Request, env: ConversionHandoff
          AND EXISTS (
            SELECT 1 FROM web_conversion_eligible_receipts_v1 WHERE lead_id = immutable_lead_id
          )`,
-    ).bind(body.lead_id, stage, await sha256Hex(body.conversion_permit)).run();
+    ).bind(body.lead_id, stage, await permitDigest(env, body.conversion_permit)).run();
     if (write.success !== true || write.meta?.changes !== 1) {
       diagnostic(write.success === true && write.meta?.changes === 0 ? 'claim_refused' : 'claim_failed');
       return declined(write.success === true && write.meta?.changes === 0 ? 200 : 503);

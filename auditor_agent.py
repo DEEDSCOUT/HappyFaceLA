@@ -5,8 +5,8 @@ auditor_agent.py — Background Auditor Evaluation Loop
 Runs the Auditor half of the cross-process multi-agent execution framework.
 Imports MailboxProtocol, BuilderState, and AuditorState from agents.mailbox.
 
-Key behaviour: Evaluates each submitted code artifact deterministically from
-the mailbox payload, without retaining process-local execution state.
+Proposal-only drafts require an independent manual directive. Text in the
+draft, including historical test markers, never authorizes a decision.
 """
 
 import sys
@@ -29,6 +29,11 @@ from agents.mailbox import MailboxProtocol, BuilderState, AuditorState
 
 
 VALIDATION_MARKER = "// Fixed: Added API validation checks"
+
+
+def _review_proposal(mailbox: MailboxProtocol, state: BuilderState) -> None:
+    """Leave the mailbox untouched for a human reviewer."""
+    logging.info("Proposal awaiting manual review.")
 
 
 def main() -> None:
@@ -62,7 +67,9 @@ def main() -> None:
                 current_task = builder_state.payload.get("current_task", "<unknown>")
                 proposed_code = builder_state.payload.get("proposed_code", "")
 
-                if VALIDATION_MARKER not in proposed_code:
+                if builder_state.payload.get("proposal_only"):
+                    _review_proposal(mailbox, builder_state)
+                elif VALIDATION_MARKER not in proposed_code:
                     # ---------------------------------------------------------
                     # Artifact lacks the required validation marker.
                     # ---------------------------------------------------------

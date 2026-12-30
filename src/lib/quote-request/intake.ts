@@ -5,6 +5,7 @@ import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-han
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { publicSlugs } from '../forms/gallery-slugs.ts';
 import { makeCandidate } from './intake-effects.ts';
+import { protectedBatch, recentInquirySql, recentInquiryValues } from './cutover-admission.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
 import {
   validateLeadNotificationPayload,
@@ -13,6 +14,7 @@ import {
 
 export type IntakeEnv = ConversionHandoffEnv & V2ChallengeEnv & {
   HFLA_INTAKE_V2_ENABLED?: string;
+  HFLA_CAPTURE_CUTOVER?: string;
   AVAILABILITY_D1?: D1Database;
   PHASE2A_DISPATCH_ENABLED?: string;
   MAKE_WEBHOOK_API_KEY?: string;
@@ -29,6 +31,8 @@ type IntakeRequest = {
   route: '/api/lead' | '/api/quote-request';
   raw: object;
   clientKey: unknown;
+  // Set only by the adapter's native Request check, never from submitted fields.
+  native?: boolean;
   canary?: {run: string; expires: number};
   canonical: CanonicalPlanMyPartyLead;
   onStored?: () => Promise<void>;
@@ -185,8 +189,13 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
   const enabled = env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true';
   let proofs: DispatchProofs;
   try {
-    const hash = await fingerprint(input);
     const keyed = typeof clientKey === 'string' && clientKey.length > 0;
+    const protectedV2 = env.HFLA_CAPTURE_CUTOVER === '2' && canonical.intakeV2?.version === '2';
+    const currentHash = await fingerprint(input);
+    // A stale JSON handler falls back to a content SELECT even if its INSERT
+    // never ran. Newly protected keyless receipts must not match that SELECT.
+    const contentHash = protectedV2 ? await digest('hfla:private-intake-content:v2:' + currentHash) : currentHash;
+    const hash = keyed ? currentHash : contentHash;
     // A private request capability never comes from a field or a forwarded header.
     // One unique receipt per run, across isolates. Check expiry inside the write as
     // well as at authentication so a stalled replay cannot outlive cleanup.
@@ -200,17 +209,22 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // only stop a second write and ask for review. Our UUIDv8 namespace marks
     // a deliberate separate inquiry, never authority to read a prior result.
     const review = keyed && canonical.intakeV2?.version === '2' &&
-      /^qrq_(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(clientKey) &&
+      (protectedV2 || /^qrq_(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(clientKey)) &&
       !/^qrq_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(clientKey);
-    const comparison = review ? [cutoff, hash, await fingerprint(input, true)] : [];
-    // A consumed single-use capability proves the earlier reply arrived.
+    const privateContent = protectedV2 && !keyed;
+    const historical = review || privateContent ? await fingerprint(input, true) : '';
+    const comparison = protectedV2 && (review || privateContent)
+      ? recentInquiryValues(canonical, route, cutoff, currentHash, historical, contentHash)
+      : review ? [cutoff, hash, historical] : [];
+    // Only the unconfigured profile releases an unseen key after a claim.
+    // A claim cannot disclose whether a different attempt is still in flight.
     // Consent and permit issuance prove nothing. A deployment without the
     // optional ledger still accepts a first request and guards later retries.
     const tables = review ? await db.prepare(
       "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='web_conversion_handoffs_v1') AS ledger, " +
       "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='slot_audit_log') AS audit",
     ).first<{ ledger: number; audit: number }>() : null;
-    if (review && !tables) return intakeFailure();
+    if (review && (!tables || (protectedV2 && !tables.audit))) return intakeFailure();
     // A rejected key cannot become a new request when an earlier reply is
     // acknowledged later. Store only a domain-separated digest of the random
     // key. It identifies a rejection, never a customer or a prior receipt.
@@ -218,7 +232,8 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // Release qualification requires the audit table and atomic D1 batches.
     const auditId = tables?.audit ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + clientKey) : null;
     const rejected = "SELECT 1 FROM slot_audit_log WHERE audit_id=?";
-    const uncertain = "SELECT 1 FROM website_intake AS earlier WHERE earlier.key_kind='client' " +
+    const uncertain = protectedV2 ? recentInquirySql :
+      "SELECT 1 FROM website_intake AS earlier WHERE earlier.key_kind='client' " +
       "AND earlier.received_at>=? AND earlier.request_fingerprint IN (?,?) " +
       (tables?.ledger ? "AND NOT EXISTS (SELECT 1 FROM web_conversion_handoffs_v1 AS proof " +
         "WHERE proof.immutable_lead_id=earlier.website_lead_id AND proof.conversion_stage='web-lead-received' " +
@@ -248,13 +263,14 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       (requiresCapacity ? "EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' " +
         "AND name='website_intake_project_capacity' AND tbl_name='website_intake') AND " : "") +
       (auditId ? "NOT EXISTS (" + rejected + ") AND " : "") +
-      (permit ? "unixepoch() < ? " : review ? "NOT EXISTS (" + uncertain + ") " :
+      (permit ? "unixepoch() < ? " : review || privateContent ? "NOT EXISTS (" + uncertain + ") " :
       "(? = 1 OR NOT EXISTS (" +
       "SELECT 1 FROM website_intake WHERE key_kind='content' AND request_fingerprint=? AND received_at>=?)) ") +
       "ON CONFLICT(idempotency_key) DO NOTHING RETURNING website_lead_id, request_fingerprint",
     ).bind(id, route, canonical.sourcePage, canonical.createdAt, key, keyed ? 'client' : 'content',
       hash, JSON.stringify(stored), enabled ? 'dispatching' : 'disabled', canonical.createdAt,
-      ...(auditId ? [auditId] : []), ...(permit ? [permit.expires] : review ? comparison : [keyed ? 1 : 0, hash, cutoff]));
+      ...(auditId ? [auditId] : []),
+      ...(permit ? [permit.expires] : review || privateContent ? comparison : [keyed ? 1 : 0, hash, cutoff]));
 
     let inserted: Receipt | null;
     let recorded: Receipt | undefined;
@@ -272,7 +288,10 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
         "SELECT EXISTS (" + rejected + ") AS rejected, own.website_lead_id, own.request_fingerprint " +
         "FROM (SELECT 1) LEFT JOIN website_intake AS own ON own.idempotency_key=?",
       ).bind(auditId, key);
-      const results = await db.batch<Receipt & { rejected?: number }>([remember, write, inspect]);
+      const steps = [remember, write, inspect];
+      const results = protectedV2
+        ? await protectedBatch<Receipt & { rejected?: number }>(db, id, steps)
+        : await db.batch<Receipt & { rejected?: number }>(steps);
       if (results.length !== 3 || results.some(result => result.success !== true)) return intakeFailure();
       const result = results[2].results?.[0];
       if (!result || results[2].results?.length !== 1) return intakeFailure();
@@ -280,6 +299,33 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       if (result.rejected === 1 && !inserted && !result.website_lead_id) return checkRequest();
       if (result.rejected !== 0 || !result.website_lead_id || !result.request_fingerprint) return intakeFailure();
       recorded = result;
+    } else if (protectedV2) {
+      // Explicit separate keys still require admission. Unowned JSON callers
+      // can learn only that a second submission needs review. Native form
+      // replays may recover their exact content for the static HTML adapter.
+      type Decision = Receipt & { matched?: number };
+      const steps = [write];
+      if (privateContent) {
+        steps.push(db.prepare('SELECT EXISTS (' + uncertain + ') AS matched').bind(...comparison));
+        if (input.native === true) {
+          steps.push(db.prepare(
+            "SELECT website_lead_id, request_fingerprint FROM website_intake WHERE key_kind='content' " +
+            "AND request_fingerprint IN (?,?,?) AND received_at>=? ORDER BY received_at DESC LIMIT 1",
+          ).bind(contentHash, currentHash, historical, cutoff));
+        }
+      }
+      const results = await protectedBatch<Decision>(db, id, steps);
+      if (results.length !== steps.length || results.some(result => result.success !== true)) return intakeFailure();
+      inserted = results[0].results?.[0] ?? null;
+      if (!inserted && privateContent) {
+        if (results[1].results?.[0]?.matched !== 1) return intakeFailure();
+        const original = results[2]?.results?.[0];
+        if (input.native === true && original?.website_lead_id &&
+            [contentHash, currentHash, historical].includes(original.request_fingerprint)) {
+          return await duplicateReceipt(db, original.website_lead_id);
+        }
+        return checkRequest();
+      }
     } else inserted = await write.first<Receipt>();
 
     if (!inserted) {
