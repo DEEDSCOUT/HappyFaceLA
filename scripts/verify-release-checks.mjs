@@ -188,6 +188,8 @@ export function releasePlan() {
     ['--experimental-strip-types', '--test', '--test-reporter=tap', file],
     out => exactTap(out, count, id));
   exact('inventory', 'tests/security/release-inventory.mjs', 6);
+  exact('paired-build-compat', 'tests/security/paired-build-compat.mjs', 4);
+  exact('adapter-contract', 'tests/security/release-adapter-contract.mjs', 2);
   exact('catalog-contract', 'tests/security/release-packaged-catalog.mjs', 10);
   exact('period-cutover', 'tests/c9-transport/period-cutover.mjs', 24);
   exact('protected-capture', 'tests/api/protected-capture.mjs', 81);
@@ -314,7 +316,7 @@ export function releasePlan() {
     python(suite, ['scripts/verify-release-demo.py', suite]);
   }
   build('keyed', widget);
-  node('widget', ['scripts/verify-release-widget.mjs'], out => checkTap(out, 20), ['v1']);
+  node('widget', ['scripts/verify-release-widget.mjs'], out => exactTap(out, 20, 'widget'), ['v1']);
   // The mobile suite pins its own inert widget and cannot consume any
   // production-mode markup. Its standalone output is never used as dist.
   variant = undefined;

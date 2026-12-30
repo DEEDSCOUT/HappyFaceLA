@@ -1,6 +1,5 @@
-// The frozen widget suite supplies the DOM, but predates viewport resizing.
-// Give the active build one real viewport dimension without altering the
-// original suite. Historical builds execute the original file byte for byte.
+// Supply only the viewport, status sibling and first form used during mount.
+// Historical builds execute the original suite byte for byte.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,10 +8,17 @@ import { fileURLToPath } from 'node:url';
 
 const source = 'tests/api/turnstile-boundary.mjs';
 export function activeFixture() {
-  const text = readFileSync(source, 'utf8');
-  const anchor = 'const context = createContext({';
-  assert.equal(text.split(anchor).length, 2);
-  return text.replace(anchor, anchor + '\n    innerHeight: 800,');
+  let text = readFileSync(source, 'utf8');
+  function insertAfter(anchor, line) {
+    assert.equal(text.split(anchor).length, 2, anchor);
+    text = text.replace(anchor, anchor + '\n' + line);
+  }
+  insertAfter('const context = createContext({', '    innerHeight: 800,');
+  insertAfter("if (selector === 'div[data-challenge]') return host;",
+    "      if (selector === '[data-inner]') return this.inner ??= { ...element(), after(node) { this.nextSibling = node; } };");
+  insertAfter('...element(), head: { append: node => scripts.push(node) },',
+    '    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },');
+  return text;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
