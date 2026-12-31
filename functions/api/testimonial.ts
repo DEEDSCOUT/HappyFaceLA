@@ -14,6 +14,7 @@
 //   CRM_WEBHOOK_SECRET       — optional HMAC-SHA256 signing secret (shared with lead.ts)
 
 import { bodyErrorStatus, readBoundedText } from "../../src/lib/forms/bounded-body.ts";
+import { createFixedWindowLimiter } from "../../src/lib/forms/fixed-window-limit.ts";
 import { hasDuplicateKeys } from "../../src/lib/forms/submission-json.ts";
 
 type Env = {
@@ -31,9 +32,7 @@ const EVENT_TYPES = new Set([
 const SERVICES = new Set(["face-painting", "balloon-twisting", "glitter-tattoos", "face-gems"]);
 const MAX_BODY_BYTES = 32 * 1024;
 
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = 4;
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
+const { isRateLimited } = createFixedWindowLimiter(4);
 
 function json(data: unknown, status = 200): Response {
     return new Response(JSON.stringify(data), {
@@ -121,21 +120,6 @@ async function hashHmac(secret: string, body: string): Promise<string> {
     return Array.from(new Uint8Array(sig))
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
-}
-
-function isRateLimited(ip: string): boolean {
-    const now = Date.now();
-    const existing = rateLimitMap.get(ip);
-
-    if (!existing || now > existing.resetAt) {
-        rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-        return false;
-    }
-    if (existing.count >= RATE_LIMIT_MAX) return true;
-
-    existing.count += 1;
-    rateLimitMap.set(ip, existing);
-    return false;
 }
 
 export const onRequest = async (context: any): Promise<Response> => {

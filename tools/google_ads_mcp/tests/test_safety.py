@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -35,7 +36,7 @@ def _cfg(tmp_path: Path, **overrides) -> Config:
         api_version="v24",
         allow_mutate=True,
         require_approval=True,
-        approval_token="I_APPROVE_GOOGLE_ADS_MUTATION",
+        approval_token=secrets.token_urlsafe(32),
         default_validate_only=True,
         max_daily_budget_delta_percent=25,
         log_level="INFO",
@@ -130,7 +131,7 @@ def test_enforce_blocks_with_wrong_token(tmp_path):
 
 def test_enforce_allows_with_correct_token(tmp_path):
     cfg = _cfg(tmp_path)
-    mutations.enforce_approval(cfg, validate_only=False, approval_token="I_APPROVE_GOOGLE_ADS_MUTATION")
+    mutations.enforce_approval(cfg, validate_only=False, approval_token=cfg.approval_token)
 
 
 # ---------- Redaction ----------

@@ -16,6 +16,8 @@ import logging
 from contextlib import contextmanager
 from typing import Any
 
+from tools.mcp_approval import approval_matches
+
 from .audit import write_audit
 from .config import Config
 from .mutation_plans import build_plan, save_plan
@@ -31,19 +33,14 @@ class MutationRefused(RuntimeError):
 def enforce_approval(
     cfg: Config, validate_only: bool, approval_token: str | None
 ) -> None:
-    if not cfg.allow_mutate:
+    if cfg.allow_mutate is not True:
         raise MutationRefused(
             "Mutations disabled: set GOOGLE_ADS_ALLOW_MUTATE=true in .env.local."
         )
-    if validate_only:
+    if validate_only is True:
         return
-    if not cfg.require_approval:
-        return
-    if not approval_token or approval_token != cfg.approval_token:
-        raise MutationRefused(
-            "Approval token missing or incorrect. "
-            "Pass approval_token=<value of GOOGLE_ADS_APPROVAL_TOKEN> or set validate_only=true."
-        )
+    if not approval_matches(cfg.approval_token, approval_token):
+        raise MutationRefused("Missing or invalid mutation approval.")
 
 
 def budget_usd_to_micros(usd: float) -> int:

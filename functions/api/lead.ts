@@ -15,6 +15,7 @@ import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSu
     type SubmissionAttribution } from '../../src/lib/outcome-measurement/submission-attribution.ts';
 import { readSubmissionJson } from '../../src/lib/forms/submission-json.ts';
 import { bodyErrorStatus } from '../../src/lib/forms/bounded-body.ts';
+import { createFixedWindowLimiter } from '../../src/lib/forms/fixed-window-limit.ts';
 import { filterSubmissionMarketing, legacyDisplayFields } from '../../src/lib/outcome-measurement/marketing-fields.ts';
 import type {
     AttributionCaptureInput,
@@ -65,9 +66,7 @@ type LeadPayload = {
     honeypot?: string;
 };
 
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = 6;
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
+const { isRateLimited } = createFixedWindowLimiter(6);
 
 function json(data: unknown, status = 200): Response {
     return new Response(JSON.stringify(data), {
@@ -241,24 +240,6 @@ function validateLead(payload: LeadPayload): Record<string, string> {
     }
 
     return errors;
-}
-
-function isRateLimited(ip: string): boolean {
-    const now = Date.now();
-    const existing = rateLimitMap.get(ip);
-
-    if (!existing || now > existing.resetAt) {
-        rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-        return false;
-    }
-
-    if (existing.count >= RATE_LIMIT_MAX) {
-        return true;
-    }
-
-    existing.count += 1;
-    rateLimitMap.set(ip, existing);
-    return false;
 }
 
 function legacyChildCount(p: LeadPayload): { bucket: string; actual: number | null } {
