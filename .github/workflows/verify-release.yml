@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/release-python"
           source "$RUNNER_TEMP/release-python/bin/activate"
-          python -m pip install --only-binary=:all: playwright==1.58.0
+          python -m pip install --only-binary=:all: playwright==1.66.1
           python -m playwright install --with-deps chromium webkit
           google-chrome --version
           echo "$RUNNER_TEMP/release-python/bin" >> "$GITHUB_PATH"
