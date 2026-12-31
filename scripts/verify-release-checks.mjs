@@ -188,6 +188,20 @@ export function releasePlan() {
     ['--experimental-strip-types', '--test', '--test-reporter=tap', file],
     out => exactTap(out, count, id));
   exact('inventory', 'tests/security/release-inventory.mjs', 6);
+  exact('transition-ownership', 'tests/api/transition-ownership.mjs', 34);
+  exact('cutover-cross-form', 'tests/api/cutover-cross-form.mjs', 31);
+  exact('cutover-effect-recovery', 'tests/api/cutover-effect-recovery.mjs', 16);
+  exact('address-clock', 'tests/api/address-clock.mjs', 14);
+  exact('continuity-admission', 'tests/api/continuity-admission.mjs', 36);
+  exact('miniflare-ws', 'tests/security/miniflare-ws.mjs', 1);
+  exact('release-diagnostics', 'tests/security/release-diagnostics.mjs', 6);
+  exact('continuity-retirement', 'tests/api/continuity-retirement.mjs', 32);
+  exact('continuity-partitions', 'tests/api/continuity-partitions.mjs', 52);
+  exact('intake-projections', 'tests/api/intake-projections.mjs', 14);
+  exact('recovered-owner', 'tests/api/recovered-owner.mjs', 14);
+  exact('recovered-owner-isolation', 'tests/api/recovered-owner-isolation.mjs', 13);
+  exact('recovered-owner-backup', 'tests/api/recovered-owner-backup.mjs', 6);
+  exact('release-intake-inventory', 'tests/security/release-intake-inventory.mjs', 2);
   exact('paired-build-compat', 'tests/security/paired-build-compat.mjs', 4);
   exact('adapter-contract', 'tests/security/release-adapter-contract.mjs', 2);
   exact('catalog-contract', 'tests/security/release-packaged-catalog.mjs', 10);
