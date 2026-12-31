@@ -19,10 +19,13 @@ const textMatches = (field: 'notes' | 'selectedPackage') => {
   return '(' + saved + "=? OR instr(" + saved + ",'[redacted]')>0 OR instr(?,'[redacted]')>0)";
 };
 
+// Fingerprints belong to one adapter and page. The same validated V2
+// inquiry can arrive from another form with a different coverage menu.
+// Compare it across forms for review only, never for receipt recovery.
 export const recentInquirySql =
   "SELECT 1 FROM website_intake AS earlier INDEXED BY website_intake_received_idx " +
-  "WHERE earlier.received_at>=? AND earlier.route=? AND earlier.source_page=? AND (" +
-  "earlier.request_fingerprint IN (?,?,?) OR (" +
+  "WHERE earlier.received_at>=? AND (" +
+  "(earlier.route=? AND earlier.source_page=? AND earlier.request_fingerprint IN (?,?,?)) OR (" +
   "json_extract(earlier.canonical_payload_json," + core + ")=json_extract(?," + core + ") AND " +
   textMatches('notes') + ' AND ' + textMatches('selectedPackage') + '))';
 
