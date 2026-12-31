@@ -5,7 +5,7 @@ import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-han
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { publicSlugs } from '../forms/gallery-slugs.ts';
 import {
-  admitPrivate, finishPrivate, privatePair, recoverPrivate, markRestored, verifiedReceipt,
+  admitPrivate, finishPrivate, privatePair, recoverPrivate, markRestored, verifiedReceipt, reopenSettled,
   type Copy, type Prepared, type PrivateStores,
 } from './intake-continuity.ts';
 import { makeCandidate } from './intake-effects.ts';
@@ -220,11 +220,12 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       if (admission.kind === 'held') return intakeFailure(409);
       if (admission.kind !== 'receive' || !db) return intakeFailure();
       const copy = admission.record;
-      if (!copy.identity.legacyClear) return intakeFailure();
+      if (!copy.identity.legacyClear || (copy.identity.enabled &&
+          !['true','native'].includes(env.PHASE2A_DISPATCH_ENABLED ?? ''))) return intakeFailure();
       const replay: IntakeRequest = { canonical: copy.canonical, route: copy.route, raw: {}, clientKey: null };
       const result = await storeIntake(env, admission.retry ? replay : input, copy.identity);
       const receipt = await finalize(env, db, copy, result);
-      if (receipt?.dispatch_state === 'disabled') {
+      if (result.status === 200 && receipt?.dispatch_state === 'disabled') {
         const body = await result.clone().json() as Record<string,unknown>;
         return response({ ...body, ownerNotificationQueued: false });
       }
@@ -234,7 +235,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
   return storeIntake(env, input);
 }
 
-async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Response, restoring = false) {
+async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Response) {
   const pair = privatePair(env, db);
   if (!pair) throw Error('Missing continuity pair');
   const ticket = copy.canonical.leadId;
@@ -243,10 +244,21 @@ async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Re
     if (!data.lead_id) throw Error('Missing owner receipt');
     const row = await verifiedReceipt(db, copy, data.lead_id);
     if (!row) throw Error('Missing operational record');
-    if (restoring) await markRestored(pair,copy,row);
+    if (row.website_lead_id !== ticket && JSON.parse(row.canonical_payload_json).restoredIntake === 1 &&
+        !await reopenSettled(pair,db,row.website_lead_id)) throw Error('Original recovery not verified');
+    await markRestored(pair,copy,row);
     await finishPrivate(pair, ticket, 'settled');
     return row;
   } else if (response.status === 409) {
+    // An overlapping keyless restorer may have won the same transaction.
+    // Only the private operation can settle it. Never reveal that receipt
+    // to an unowned request, or turn it into a rejected ticket.
+    const exact = await verifiedReceipt(db,copy,ticket);
+    if (exact) {
+      await markRestored(pair,copy,exact);
+      await finishPrivate(pair,ticket,'settled');
+      return exact;
+    }
     const result = await response.clone().json() as { error?: string };
     await finishPrivate(pair, ticket, result.error === 'check_request' ? 'refused' : 'held');
   }
@@ -262,10 +274,7 @@ Promise<'review' | 'settled' | 'stored' | 'pending'> {
   if (!db || !pair || typeof ticket !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(ticket)) return 'review';
   try {
     const check = await recoverPrivate(pair, ticket);
-    if (check.kind === 'settled') {
-      await finishPrivate(pair, ticket, 'settled');
-      return 'settled';
-    }
+    if (check.kind === 'settled') return await reopenSettled(pair,db,ticket) ? 'settled' : 'review';
     if (check.kind !== 'receive') return 'review';
     const copy = check.record;
     const { identity, canonical, route } = copy;
@@ -279,28 +288,28 @@ Promise<'review' | 'settled' | 'stored' | 'pending'> {
       return 'settled';
     }
     const isolated: IntakeEnv = { AVAILABILITY_D1: db, HFLA_CAPTURE_CUTOVER: '2' };
-    const result = await storeIntake(isolated, { route, canonical, raw: {}, clientKey: null }, identity);
+    const result = await storeIntake(isolated, { route, canonical, raw: {}, clientKey: null }, identity, true);
     if (result.status === 200) {
       const receipt = await result.clone().json() as { lead_id?: string; duplicate?: boolean };
       if (!receipt.lead_id) return 'review';
-      await finalize(env, db, copy, result, true);
+      await finalize(env, db, copy, result);
       return receipt.duplicate ? 'settled' : 'stored';
     }
     if (result.status === 409) {
-      await finalize(env, db, copy, result);
-      return 'review';
+      return await finalize(env, db, copy, result) ? 'settled' : 'review';
     }
     return 'pending';
   } catch { return 'review'; }
 }
 
-async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prepared): Promise<Response> {
+async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prepared, restoring = false): Promise<Response> {
   const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
   if (!db) return intakeFailure();
   const { canonical, clientKey, route } = input;
   const candidate = makeCandidate(canonical);
   const id = canonical.leadId;
-  const enabled = env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true';
+  const enabled = !restoring && (!prepared || prepared.enabled) &&
+    (env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true');
   let proofs: DispatchProofs;
   try {
     const rawKey = typeof clientKey === 'string' ? clientKey : '';
@@ -372,8 +381,11 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
     // This non-secret marker excludes receipts predating callback support.
     // Neither the key nor the delivery capabilities belong in storage.
     if (enabled) proofs = await dispatchProofs(env, id, {received_at: canonical.createdAt, request_fingerprint: hash});
-    const operational = prepared?.separateFrom
-      ? { ...canonical, separateFromPending: prepared.separateFrom } : canonical;
+    const operational = prepared ? {
+      ...canonical, protectedIntake: 1,
+      ...(restoring && prepared.enabled ? {restoredIntake:1} : {}),
+      ...(prepared.separateFrom ? {separateFromPending:prepared.separateFrom} : {}),
+    } : canonical;
     const stored = proofs ? { ...operational, callbackVersion: 1 } : operational;
     // Fail closed if the UI flag precedes the additive migration. Check in the
     // actual write so a missing trigger cannot create an unprojected receipt.
@@ -394,6 +406,13 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
       ...(auditId ? [auditId] : []),
       ...(permit ? [permit.expires] : review || privateContent ? comparison : [keyed ? 1 : 0, hash, cutoff]));
 
+    // Only an insert in this same receiver transaction may clear the
+    // legacy queue default. Never revise a previously accepted quote.
+    const quiet = !enabled && prepared && route === '/api/quote-request'
+      ? db.prepare("UPDATE quote_requests SET owner_notification_queued=0 WHERE lead_id=? " +
+        "AND changes()=1 AND EXISTS (SELECT 1 FROM website_intake WHERE website_lead_id=? " +
+        "AND dispatch_state='disabled' AND canonical_payload_json=?)").bind(id,id,JSON.stringify(stored))
+      : null;
     let inserted: Receipt | null;
     let recorded: Receipt | undefined;
     if (auditId) {
@@ -410,13 +429,14 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
         "SELECT EXISTS (" + rejected + ") AS rejected, own.website_lead_id, own.request_fingerprint " +
         "FROM (SELECT 1) LEFT JOIN website_intake AS own ON own.idempotency_key=?",
       ).bind(auditId, key);
-      const steps = [remember, write, inspect];
+      const steps = quiet ? [remember, write, quiet, inspect] : [remember, write, inspect];
       const results = protectedV2
         ? await protectedBatch<Receipt & { rejected?: number }>(db, id, steps)
         : await db.batch<Receipt & { rejected?: number }>(steps);
-      if (results.length !== 3 || results.some(result => result.success !== true)) return intakeFailure();
-      const result = results[2].results?.[0];
-      if (!result || results[2].results?.length !== 1) return intakeFailure();
+      if (results.length !== steps.length || results.some(result => result.success !== true)) return intakeFailure();
+      const inspected = results[steps.length-1].results;
+      const result = inspected?.[0];
+      if (!result || inspected?.length !== 1) return intakeFailure();
       inserted = results[1].results?.[0] ?? null;
       if (result.rejected === 1 && !inserted && !result.website_lead_id) return checkRequest();
       if (result.rejected !== 0 || !result.website_lead_id || !result.request_fingerprint) return intakeFailure();
@@ -436,12 +456,13 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
           ).bind(contentHash, currentHash, historical, cutoff));
         }
       }
+      if (quiet) steps.push(quiet);
       const results = await protectedBatch<Decision>(db, id, steps);
       if (results.length !== steps.length || results.some(result => result.success !== true)) return intakeFailure();
       inserted = results[0].results?.[0] ?? null;
       if (!inserted && privateContent) {
         if (results[1].results?.[0]?.matched !== 1) return intakeFailure();
-        const original = results[2]?.results?.[0];
+        const original = input.native === true ? results[2]?.results?.[0] : undefined;
         if (input.native === true && original?.website_lead_id &&
             [contentHash, currentHash, historical].includes(original.request_fingerprint)) {
           return await duplicateReceipt(db, original.website_lead_id);
@@ -470,6 +491,11 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
       return await duplicateReceipt(db, prior.website_lead_id);
     }
     if (inserted.website_lead_id !== id || inserted.request_fingerprint !== hash) return intakeFailure();
+    if (prepared) {
+      const verified = await verifiedReceipt(db,{route,canonical,identity:prepared},id);
+      if (!verified || verified.canonical_payload_json !== JSON.stringify(stored) ||
+          verified.dispatch_state !== (enabled ? 'dispatching' : 'disabled')) return intakeFailure();
+    }
   } catch {
     // A lost database acknowledgement can follow a commit. The same key can
     // recover the original receipt without authorizing another fan-out.
