@@ -555,6 +555,14 @@
       }
     }
     captured=true;
+    // A rejected click can leave a channel label behind. If the clock has
+    // not advanced, pairing that label with a fresh click would make them
+    // look like conflicting copies of one visit. Keep the fresh path with
+    // its click. Two real clicks still go through the disagreement check.
+    if(next && conflictAt===undefined && previous.conflictAt===at && previous.first?.at===at &&
+        !Object.keys(previous.first.params).some(k=>click.test(k)) && Object.keys(next.params).some(k=>click.test(k))){
+      previous={first:null,latest:null};
+    }
     const path=publicPath(documentPath);
     persist(next?{first:previous.first||next,latest:next,conflictAt,auto,
       firstPath:previous.first ? previous.firstPath : path,latestPath:path}:previous);
