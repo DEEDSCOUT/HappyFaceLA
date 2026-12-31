@@ -228,8 +228,11 @@ async function admit(pair: Pair, row: Entry, restoring = false): Promise<Admissi
     }
     return result;
   }
-  const seen = await pair.first.prepare(
-    "SELECT * FROM intake_continuity_v1 WHERE owner_hash IS ? AND intent_hash=? AND route=? " +
+  // Only an actual owner key can carry a refusal to another reservation.
+  // Two NULLs never prove identity. Anonymous copies may be coalesced
+  // only after each independently reaches the same review disposition.
+  const seen = row.owner_hash && await pair.first.prepare(
+    "SELECT * FROM intake_continuity_v1 WHERE owner_hash=? AND intent_hash=? AND route=? " +
     "AND status IN ('refused','held')" + oldest,
   ).bind(row.owner_hash,row.intent_hash,row.route).first<Entry>();
   if (seen) {
@@ -321,6 +324,18 @@ export async function finishPrivate(pair: Pair, ticket: string, state: 'held' | 
   if (first.status !== 'settled') await unpack(first);
   if (other) await transition(pair.rescue,first,state);
   await transition(pair.first,first,state);
+  if (state === 'refused' && first.owner_hash === null) {
+    // Retain the earliest full review copy. Never retire a reservation
+    // that might still be eligible, or match a different correction.
+    const done = await pair.first.prepare(
+      "DELETE FROM intake_continuity_v1 WHERE ticket=? AND payload_hash=? " +
+      "AND owner_hash IS NULL AND status='refused' AND EXISTS (" +
+      "SELECT 1 FROM intake_continuity_v1 AS prior WHERE prior.status='refused' AND prior.owner_hash IS NULL " +
+      "AND prior.intent_hash=? AND prior.scope_hash=? AND prior.route=? " +
+      "AND prior.payload IS NOT NULL AND prior.rowid<intake_continuity_v1.rowid)",
+    ).bind(ticket,first.payload_hash,first.intent_hash,first.scope_hash,first.route).run();
+    if (!done.success) throw Error('Anonymous review consolidation uncertain');
+  }
 }
 
 // Internal only. Reconstruct a proof from a freshly reopened receipt. A
