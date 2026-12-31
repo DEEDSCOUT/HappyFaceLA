@@ -105,7 +105,7 @@ test('the 37-file recovery checks, navigation tracer and policy compiler stay pi
       ['tests/api/recovery-pins.mjs', 'lKHEk5TLvYXxHE+EbfBCzygYYNKT1837e7ZiGdjSxXo='],
       ['tests/api/current-continuity.mjs', '+tBcngm33bhZ8GwO9drCbUv2q7nHItYVipOSAYnurEw='],
       ['scripts/compile-csp.mjs', 'oRB5LoisDEfzcwj8J/yhziXUwEPJH9i99aKTa6zdXGs='],
-      ['scripts/scan-outcome-measurement-slice1-security.mjs', '9JzOJM2B8fJFlutYS7FtIImYwPFfstzep0sJ9EvyKqU='],
+      ['scripts/scan-outcome-measurement-slice1-security.mjs', '17hEobCytDbiSLET1XWKUdMfA1VPDNi+ydhcaL7cx0E='],
       ['public/_headers', 'bp/WwwgXY6VEnaihVhioPcOy7e3v9odjADzsW9VOdWc='],
     ]) assert.equal(sha(read(host.root, file), 'base64'), digest, file);
   }
