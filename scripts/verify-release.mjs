@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { browserDiagnostics } from './release-diagnostics.mjs';
 import {
   checkChild, checkIdentity, checkScanner, checkOsv, publicPackages, childEnvironment, releasePlan,
 } from './verify-release-checks.mjs';
@@ -131,8 +132,10 @@ function execute(step) {
     if (typeof count === 'number') record.tests = count;
     record.status = 'PASS';
   } catch (error) {
-    record.error = result.error?.code ?? (result.status ? 'nonzero child exit' : error.message.split('\n')[0].slice(0, 100));
-    record.diagnostics = safeDiagnostic(stdout, stderr);
+    const browser = browserDiagnostics(id, stdout, stderr);
+    record.error = result.error?.code ?? (result.status ? 'nonzero child exit'
+      : browser ? 'incomplete browser proof' : error.message.split('\n')[0].slice(0, 100));
+    record.diagnostics = browser ?? safeDiagnostic(stdout, stderr);
   }
   return record;
 }
