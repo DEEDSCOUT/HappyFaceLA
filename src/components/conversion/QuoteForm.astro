@@ -66,6 +66,7 @@ const title = "Request My Quote";
 
 <script>
   import { submitOutcomeMeasurementBrowserRoute } from "../../lib/outcome-measurement/browser-route.ts";
+  import { currentMeasurement, measurementSnapshot } from "../../utils/submissionMeasurement.ts";
   import { directFields } from "../../lib/forms/payload.ts";
   import { requestAttempt, submitWithTimeout } from "../../lib/forms/client.ts";
   import { validReceipt } from "../../lib/forms/receipt.ts";
@@ -165,9 +166,12 @@ const title = "Request My Quote";
 
         try {
           const payload = directFields(new FormData(form));
+          const snapshot = measurementSnapshot();
+          const quoteRequestIdempotencyKey = await attempt.key(payload);
+          const wave4 = currentMeasurement(snapshot) ? snapshot : undefined;
           const { response, versionChanged } = await submitOutcomeMeasurementBrowserRoute({
             routeId: "QUOTE_FORM",
-            basePayload: { ...payload, quoteRequestIdempotencyKey: await attempt.key(payload), wave4: window.hflaMeasure?.snapshot() },
+            basePayload: { ...payload, quoteRequestIdempotencyKey, wave4 },
             fetchImpl: submitWithTimeout,
           });
           if (versionChanged) return;
@@ -175,7 +179,9 @@ const title = "Request My Quote";
           const result = await response.json().catch(() => ({ ok: false }));
           if (response.status !== 200 || response.redirected || !validReceipt(result)) throw new Error("Receipt not confirmed");
           attempt.complete();
-          void window.hflaMeasure?.finish("QUOTE_FORM", result, "generate_lead");
+          try {
+            void currentMeasurement(wave4)?.finish("QUOTE_FORM", result, "generate_lead", wave4).catch(() => false);
+          } catch { /* The receipt remains authoritative. */ }
 
           hasStarted = false;
           form.reset();

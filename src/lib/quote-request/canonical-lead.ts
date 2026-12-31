@@ -61,6 +61,7 @@ export type BookedStatus = 'pending' | 'not_booked' | 'booked' | 'lost' | 'canno
 
 export interface CanonicalLeadInput {
   wave4?: SubmissionAttribution;
+  attributionConflict?: boolean;
   endpoint: LeadEndpoint;
   leadId: string;
   createdAt: string;
@@ -409,6 +410,7 @@ function isPaidUtm(source: unknown, medium: unknown): boolean {
 }
 
 function deriveSourceConfidence(input: CanonicalLeadInput): SourceConfidence {
+  if (input.attributionConflict || input.wave4?.attributionConflict === true) return 'manual_review';
   if (input.wave4) {
     if (input.gclid) return 'gclid';
     if (input.gbraid) return 'gbraid';
@@ -502,7 +504,9 @@ export function buildCanonicalLead(input: CanonicalLeadInput): CanonicalPlanMyPa
 
   return {
     leadId: input.leadId,
-    wave4: input.wave4,
+    // Keep the established receipt shape. Conflict has already resolved to
+    // manual review and cannot be replayed as a separate client assertion.
+    wave4: input.wave4 && { consent: input.wave4.consent, first: input.wave4.first, latest: input.wave4.latest },
     endpoint: input.endpoint,
     createdAt: input.createdAt,
     sourcePage: input.sourcePage,
@@ -632,6 +636,9 @@ export function buildCanonicalNotificationPayload(receipt: CanonicalPlanMyPartyL
   // changing the stored request, price or regional review decision.
   const zip = receipt.intakeV2?.inquiryType === 'quote' && zipTravel(receipt.intakeV2.event.zip);
   const lead = zip ? { ...receipt, ...zip } : receipt;
+  const event = lead.intakeV2?.inquiryType === 'quote' ? lead.intakeV2.event : null;
+  // The V2 event retains exact counts beyond the legacy quote column's range.
+  const exactCount = event?.countMode === 'exact' ? event.children : lead.childCountActual;
   return {
     lead_id: lead.leadId,
     leadId: lead.leadId,
@@ -666,7 +673,7 @@ export function buildCanonicalNotificationPayload(receipt: CanonicalPlanMyPartyL
 
     // Children — never blank
     child_range: lead.childCountBucket,
-    exact_child_count: lead.childCountActual !== null ? lead.childCountActual : 'Not provided',
+    exact_child_count: exactCount ?? 'Not provided',
     child_count_confidence: lead.childCountConfidence,
     child_count_confidence_label: CHILD_CONFIDENCE_LABEL[lead.childCountConfidence],
 

@@ -9,6 +9,8 @@ export type SubmissionAttribution = {
   consent: MeasurementConsent;
   first: AttributionTouch | null;
   latest: AttributionTouch | null;
+  // A one-way veto in transit. The receipt records only source confidence.
+  attributionConflict?: boolean;
 };
 
 export const TOUCH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -74,8 +76,30 @@ export function sanitizeSubmissionAttribution(value: unknown, now = Date.now()):
   };
   const first = touch(raw.first, consent, now);
   const latest = touch(raw.latest, consent, now);
-  if (first && latest && first.at > latest.at) return { consent, first: null, latest: null };
-  return { consent, first, latest };
+  const result = first && latest && first.at > latest.at
+    ? { consent, first: null, latest: null } : { consent, first, latest };
+  if (Object.getOwnPropertyDescriptor(raw, 'attributionConflict')?.value !== true) return result;
+
+  // Legacy adapters share this parser. A browser veto must survive even
+  // when neither visit survived filtering. Keep unrelated analytics labels,
+  // never copied click values, including echoes across the two visits.
+  const identifiers: string[] = [];
+  for (const snapshot of [raw.first, raw.latest]) {
+    const params = object(object(snapshot).params);
+    for (const key of CLICK_KEYS) {
+      const id = params[key];
+      if (typeof id === 'string' && OPAQUE_VALUE.test(id)) identifiers.push(id.toLowerCase());
+    }
+  }
+  for (const position of ['first', 'latest'] as const) {
+    const params = result[position]?.params;
+    if (!params) continue;
+    for (const [key, label] of Object.entries(params)) {
+      if (!UTM_KEYS.has(key) || identifiers.some(id => label.toLowerCase().includes(id))) delete params[key];
+    }
+    if (!Object.keys(params).length) result[position] = null;
+  }
+  return { ...result, attributionConflict: true };
 }
 
 // Source is an operational form location. Never copy a query, fragment, external

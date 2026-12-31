@@ -30,6 +30,7 @@ else:
     from . import config as cfg_mod
 
 from mcp.server.fastmcp import FastMCP
+from tools.mcp_approval import approval_matches
 
 CFG = cfg_mod.load_config()
 logging.basicConfig(
@@ -52,14 +53,12 @@ def _creds():
 
 
 def _assert_mutate(approval_token: str) -> None:
-    if not CFG.allow_mutate:
+    if CFG.allow_mutate is not True:
         raise PermissionError(
             "Mutations disabled. Set GBP_ALLOW_MUTATE=true in .env.local to enable."
         )
-    if CFG.require_approval and approval_token != CFG.approval_token:
-        raise PermissionError(
-            "Invalid approval_token. Provide the value of GBP_APPROVAL_TOKEN from .env.local."
-        )
+    if not approval_matches(CFG.approval_token, approval_token):
+        raise PermissionError("Missing or invalid mutation approval.")
 
 
 def _resolve_account(account_name: Optional[str]) -> str:

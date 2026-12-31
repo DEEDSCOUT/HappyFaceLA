@@ -104,7 +104,7 @@ class Bundle:
 def exercise(ctx, bundle, target, docs, mobile, marker):
     granted = marker != 'denied'
     pp.TOUCH.clear()
-    pp.TOUCH.update(utm_source='testsearch', utm_medium='testclick', utm_campaign='testparty',
+    pp.TOUCH.update(utm_source='Google', utm_medium='cpc', utm_campaign='testparty',
                     utm_term='safeterm', utm_content='hero_a')
     pp.TOUCH[marker if granted else 'gclid'] = 'TEST-PLANNER'
     ctx.add_init_script("(() => {" + ORIGIN_POLICY + "})();")

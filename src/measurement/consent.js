@@ -7,6 +7,7 @@
   /** @type {(keyof HflaConsent)[]} */
   const options = ["ad_storage","analytics_storage","ad_user_data","ad_personalization"];
   const pref = "hfla_measurement_preference_v4", touches = "hfla_evidence_v4";
+  const protectedCapture = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.captureProfile==="2";
   /** @type {("sessionStorage"|"localStorage")[]} */
   const areas = ["sessionStorage","localStorage"];
   /** @param {unknown} value @returns {Record<string,unknown>} */
@@ -16,7 +17,10 @@
   }
   /** @param {string} key @param {typeof areas[number]} [area] @returns {unknown} */
   function read(key,area="localStorage") {
-    try { return JSON.parse(w[area].getItem(key) ?? "null"); } catch { return null; }
+    try {
+      const value=w[area].getItem(key);
+      return value===null || (key===touches && value.length>65536) ? null : JSON.parse(value);
+    } catch { return null; }
   }
   /** @param {string} key @param {unknown} value @param {typeof areas[number]} [area] */
   function write(key,value,area="localStorage") {
@@ -38,11 +42,24 @@
   /** @param {unknown} at @param {number} age @returns {at is number} */
   const usable = (at,age) => typeof at==="number" && Number.isSafeInteger(at) && at<=Date.now() && Date.now()-at<age;
   const gpc=()=>/** @type {Navigator & {globalPrivacyControl?:boolean}} */(w.navigator)?.globalPrivacyControl===true;
+  // Local only. An opaque generation distinguishes a rapid re-grant even if
+  // a previous tab does not understand the numeric period and removes it.
+  function generation(){
+    try { return crypto.randomUUID(); } catch { return undefined; }
+  }
   function savedChoice() {
-    const {at,consent}=fields(read(pref)), raw=fields(consent);
-    if(!usable(at,choiceTTL) || options.some(k=>raw[k]!=="denied" && raw[k]!=="granted"))return null;
+    const {at,consent,period=0,generation}=fields(read(pref)), raw=fields(consent);
+    if(!usable(at,choiceTTL) || typeof period!=="number" || !Number.isSafeInteger(period) || period<0 ||
+        options.some(k=>raw[k]!=="denied" && raw[k]!=="granted"))return null;
     if(gpc() && options.some(k=>raw[k]==="granted"))return null;
-    return {at,consent:permitted(raw)};
+    const bound=protectedCapture && typeof generation==="string" &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(generation);
+    return {at,consent:permitted(raw),period,generation:bound?generation:undefined};
+  }
+  /** @param {ReturnType<typeof savedChoice>} a @param {ReturnType<typeof savedChoice>} b */
+  function sameChoice(a,b){
+    return !!a && !!b && a.at===b.at && a.period===b.period && a.generation===b.generation &&
+      options.every(k=>a.consent[k]===b.consent[k]);
   }
   /** @type {ReturnType<typeof savedChoice>} */
   let selected=null;
@@ -54,22 +71,92 @@
   const restricted = path => /(?:booking-confirmed|checkout|payment|receipt|\/api(?:\/|$)|%)/i.test(path);
   const sensitive = restricted(initial.pathname);
   const mode = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.cpfMode;
+  const campaignId = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.campaignId;
   const trusted = mode==="capture" ? /^https:\/\/[0-9a-f]{8}\.hfla-staging-preview\.pages\.dev$/.test(initial.origin)
     : ["https://happyfacesla.com","https://www.happyfacesla.com"].includes(initial.origin);
-  const allowedPage=()=>trusted && !sensitive && w.location.origin===initial.origin && !restricted(w.location.pathname);
+  /** @param {URL} url */
+  const bounded=url=>url.href.length<=16384 && url.searchParams.size<=128;
+  let cleanLocation=bounded(initial);
+  const allowedPage=()=>cleanLocation && trusted && !initial.username && !initial.password && !sensitive &&
+    w.location.origin===initial.origin && !restricted(w.location.pathname);
   // A delayed load must pass the same route check as a synchronous signal.
-  const adapter = mode==="capture" || mode==="production" ? createGoogleAdapter(allowedPage,stop,campaign) : undefined;
+  let adapter = mode==="capture" || mode==="production" ? createGoogleAdapter(optionalAllowed,stop,campaign) : undefined;
+  // Aliases can disqualify a visit. Only original canonical keys supply values.
+  // A bare suffix like "braid" or "clid" can be a functional filter.
+  // Recognize named markers and explicit vendor click-ID declarations.
+  const clickName=/^(?:gclid|gbraid|wbraid|dclid|fbclid|ttclid|twclid|rdtclid|yclid|googleclid|aclid|srsltid|sccid|epik|lifatid|fbc|rdtcid|[a-z0-9]*(?:clkid|clickid))\d*$/;
+  /** @param {string} key */
+  function classifyKey(key) {
+    let name=key.normalize("NFKC");
+    for(let pass=0;pass<2 && name.includes("%");pass++){
+      try { name=decodeURIComponent(name).normalize("NFKC"); } catch { break; }
+    }
+    // Malformed names veto attribution but their values are not click IDs.
+    const invalid=/[%&;=?#\u0000-\u001f\u007f\ufffd\ud800-\udfff]/u.test(name);
+    const parts=name.normalize("NFKD").replace(/\p{M}/gu,"")
+      .replace(/([a-z0-9])([A-Z])/g,"$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g,"$1_$2")
+      .toLowerCase().split(/[^a-z0-9]+/).filter(p=>p && !/^\d+$/.test(p))
+      .flatMap(word=>{
+        const joined=/^((?:first|submit|latest)?utm(?:sourceplatform|source|medium|platform))(.+)$/.exec(word);
+        return joined && clickName.test(joined[2]) ? [joined[1],joined[2]] : [word];
+      });
+    /** @type {Set<keyof typeof paidChannels>} */
+    const labels=new Set();
+    let clickAt=Infinity, channelAt=Infinity;
+    // Match contiguous path components, including intermediate selectors in
+    // filters[utm][source][network]. Prefer the full source_platform name.
+    // Bounded lookahead covers the longest known name split into letters.
+    for(let start=0;start<parts.length;start++){
+      let word="";
+      /** @type {keyof typeof paidChannels | undefined} */
+      let label;
+      for(let i=start;i<parts.length && i<start+24;i++){
+        word+=parts[i];
+        const field=word.replace(/^(?:first|submit|latest)/,"");
+        if(clickName.test(field))clickAt=Math.min(clickAt,i);
+        if(/^utmsource\d*$/.test(field))label="utm_source";
+        if(/^utmmedium\d*$/.test(field))label="utm_medium";
+        if(/^(?:(?:utm)?sourceplatform|utmplatform)\d*$/.test(field))label="utm_source_platform";
+        if(label)channelAt=Math.min(channelAt,i);
+        if(word.length>24)break;
+      }
+      if(label)labels.add(label);
+    }
+    // All selectors can veto credit. Only the first declaration determines
+    // the value's role: utm[source][gclid]=reddit is not a click ID echo.
+    const marker=clickAt<Infinity;
+    return {marker,identifier:clickAt<channelAt,labels,invalid,marked:invalid || marker || labels.size>0};
+  }
+  const paidChannels={
+    utm_source:/^google$/i,
+    utm_medium:/^(cpc|paid|paid_search|ppc|sem)$/i,
+    utm_source_platform:/^google(?:[ _-]?ads)?$/i,
+  };
   // Remove identifiers from links/referrers before allowing a remote library.
   // Keep functional planner parameters, including service selection.
   const sanitized = new URL(initial);
-  for (const key of [...sanitized.searchParams.keys()]) {
-    if (/^(?:utm_|gad_|gclid$|[gw]braid$|fbclid$|msclkid$|email|phone|name|child|dob|payment|session_id|client_secret)/i.test(key)
+  /** @type {string[]} */
+  const entryKeys=[];
+  /** @type {string[]} */
+  const entryClicks=[];
+  // Never add a prior ID to a new touch. Keep these spellings in this document
+  // solely to block echoes while the original storage row is being replaced.
+  /** @type {Set<string>} */
+  const priorClicks=new Set();
+  // A source-first selector can be an ordinary campaign label even though
+  // its nested click marker still requires protection in the visible URL.
+  /** @type {Set<string>} */
+  const priorMarkers=new Set();
+  let withheld=false;
+  for (const [key,value] of initial.searchParams) {
+    if(!cleanLocation)break;
+    const {marked,marker}=classifyKey(key);
+    if(marker && value)entryClicks.push(value);
+    const tracking=marked || /^(?:utm_|gad_)/i.test(key);
+    if(tracking)entryKeys.push(key);
+    if (tracking || /^(?:email|phone|name|child|dob|payment|session_id|client_secret)/i.test(key)
       || /(?:^|_)(?:name|email|phone|address|dob|secret|token)(?:_|$)/i.test(key))
       sanitized.searchParams.delete(key);
-  }
-  if (!sensitive && initial.href!==sanitized.href) {
-    try { w.history.replaceState(w.history.state,"",sanitized.pathname+sanitized.search+sanitized.hash); }
-    catch { /* Never fall back to forwarding the original URL. */ }
   }
   /** @type {Set<HflaAction>} */
   const events = new Set(["hfla_quote_start","quote_form_start","hire_face_painter_form_start",
@@ -88,21 +175,107 @@
     if(utm.test(key))return analytics() && /^[a-z0-9][a-z0-9._~ -]{0,255}$/i.test(val) && !/(?:\d[ .-]*){10,}/.test(val);
     return ads() && (click.test(key)||gad.test(key)) && /^[a-z0-9._~-]{1,256}$/i.test(val);
   };
+  // Check family and token validity independently of storage permission.
+  // Consent can remove a field, but cannot make a competing visit valid.
+  /** @param {unknown} value @returns {value is string} */
+  function validClick(value){
+    return typeof value==="string" && /^[a-z0-9._~-]{8,256}$/i.test(value) && !personal.test(value) &&
+      !/^(?:redacted|google_marker|undefined|not_provided|placeholder|unknown)$/i.test(value);
+  }
+  // A source-first selector can contain plain language. Use the receiver's
+  // stronger token check before suppressing copies of such a value.
+  /** @param {string} value */
+  function mixedIdentifier(value){
+    for(let pass=0;pass<=3;pass++){
+      value=value.normalize("NFKC").replace(/\+/g," ").trim();
+      if(/^[a-z0-9._~-]{8,256}$/i.test(value) && /[a-z]/i.test(value) &&
+          !/^[A-Z]?[a-z]+(?:[._~-][A-Z]?[a-z]+)*(?:[._~-]?\d{1,4})?$/.test(value)){
+        const label=value.replace(/[._~-]?(?:19|20)\d{2}$/,"");
+        return !/^[A-Z]+(?:[._~-][A-Z]+)*$/.test(label) &&
+          /\d|[a-z][A-Z][a-z][A-Z]|[a-z][A-Z]{2,}[a-z]|^[A-Z]{4,}[._~-][A-Z][a-z]/.test(label);
+      }
+      if(pass===3 || !value.includes("%"))break;
+      try { value=decodeURIComponent(value); } catch { break; }
+    }
+    return false;
+  }
+  // Inspect every marker before dropping individual fields. A duplicate or
+  // filtered source must never turn a conflicting visit into a Google click.
+  // Safe generic UTMs remain usable even if no click can be retained.
+  /** @param {Iterable<[string,unknown]>} entries */
+  function visitParams(entries) {
+    const seen=new Set(), duplicates=new Set();
+    /** @type {Record<string,string>} */
+    const params={};
+    /** @type {Record<string,string>} */
+    const clicks={};
+    const identifiers=new Set(priorClicks);
+    let conflicting=false, marked=false, hasMarker=false, invalidMarker=false, aggregateKeys=0;
+    for(const [key,value] of entries){
+      const {labels,marker,identifier,invalid}=classifyKey(key);
+      if(seen.has(key))duplicates.add(key);
+      seen.add(key);
+      // The stored contract is a flat string map. A nested object could
+      // conceal a competing declaration that filtering would otherwise lose.
+      if(invalid || (value!==null && typeof value==="object")){
+        marked=true;
+        conflicting=true;
+        invalidMarker=true;
+      }
+      if(marker){
+        marked=true;
+        hasMarker=true;
+        if(typeof value==="string" && value && (identifier || mixedIdentifier(value))){
+          for(const form of spellings(value,true)??[])identifiers.add(form);
+        }
+        if(click.test(key) && !duplicates.has(key) && validClick(value))clicks[key]=value;
+        else {
+          conflicting=true;
+          // A compound selector vetoes its own channel. Keep its independent
+          // siblings available for review without granting paid credit.
+          if(!labels.size)invalidMarker=true;
+        }
+      }
+      for(const label of labels){
+        marked=true;
+        if(key!==label)duplicates.add(label);
+        if(duplicates.has(label) || typeof value!=="string" || !paidChannels[label].test(value))conflicting=true;
+      }
+      if(!validParam(key,value) || (gad.test(key) && ++aggregateKeys>16))continue;
+      params[key]=value;
+    }
+    for(const key of duplicates)delete params[key];
+    if(conflictingClicks(clicks))invalidMarker=true;
+    // The receiver trims both channel fields before testing for paid UTMs.
+    // A padded spelling can veto attribution but cannot validate a marker.
+    const source=params.utm_source?.trim(), medium=params.utm_medium?.trim();
+    const paidPair=!!source && !!medium && paidChannels.utm_source.test(source) && paidChannels.utm_medium.test(medium);
+    const paddedPair=paidPair && (source!==params.utm_source || medium!==params.utm_medium);
+    const conflict=invalidMarker || (conflicting && (hasMarker || paidPair));
+    const privateValues=[...identifiers];
+    for(const [key,value] of Object.entries(params)){
+      if(utm.test(key) ? privateValues.some(id=>value.toLowerCase().includes(id)) : conflicting || invalidMarker)
+        delete params[key];
+    }
+    // Once the IDs are gone, a surviving Google/CPC pair would otherwise
+    // become a new paid attribution on reload or in an older receiver.
+    if(invalidMarker || paddedPair){
+      for(const [key,pattern] of Object.entries(paidChannels)){
+        if(pattern.test(params[key]?.trim()))delete params[key];
+      }
+    }
+    return {params,marked,conflict};
+  }
   // Only consented, age-bounded, single-touch fields may cross pages. Do not
   // merge unrelated campaign values or append identifiers to planner links.
   /** @param {unknown} input */
   const cleanTouch = input => {
     const raw=fields(input);
-    if(!usable(raw.at,ttl))return null;
-    /** @type {Record<string,string>} */
-    const params={};let aggregateKeys=0;
-    for(const [k,v] of Object.entries(fields(raw.params))){
-      if(!validParam(k,v) || (gad.test(k) && ++aggregateKeys>16))continue;
-      params[k]=v;
-    }
-    return Object.keys(params).length?{at:raw.at,params}:null;
+    if(!usable(raw.at,ttl))return {touch:null};
+    const {params,conflict}=visitParams(Object.entries(fields(raw.params)));
+    return {touch:Object.keys(params).length?{at:raw.at,params}:null,conflictAt:conflict?raw.at:undefined};
   };
-  /** @typedef {Omit<HflaAttribution,"consent"> & {firstPath?:string, latestPath?:string}} TouchPair */
+  /** @typedef {Omit<HflaAttribution,"consent"> & {firstPath?:string, latestPath?:string, conflictAt?:number, auto?:string, unverified?:boolean}} TouchPair */
   // Store paths with the touch they belong to, separately from campaign values.
   // The template supplies public paths. Never store the raw URL, query or fragment.
   /** @param {unknown} path */
@@ -120,29 +293,189 @@
     // Never splice two visits, accept another braid combination or infer UTMs.
     const supported=ids.length===1 ||
       (ids.length===2 && ids.includes("gclid") && ids.includes("gbraid"));
-    return p.gad_campaignid==="23901051766" && p.gad_source==="1" && supported &&
+    return !!campaignId && p.gad_campaignid===campaignId && p.gad_source==="1" && supported &&
       ids.every(k=>/^[A-Za-z0-9_-]{8,256}$/.test(p[k])) &&
       Object.keys(p).length===ids.length+2;
   }
   const documentPath = /** @type {HTMLScriptElement|null} */(d.currentScript)?.dataset.pagePath;
+  // The two representations of one saved visit must agree. Click values
+  // are case sensitive. Only channel names can use different casing.
+  /** @param {Record<string,string>} first @param {Record<string,string>} latest */
+  function disagree(first,latest){
+    const keys=["gclid","gbraid","wbraid"];
+    return keys.some(k=>first[k]!==latest[k]) || (keys.some(k=>first[k] || latest[k]) &&
+      Object.keys(paidChannels).some(k=>first[k]?.toLowerCase()!==latest[k]?.toLowerCase()));
+  }
   /** @type {TouchPair|null} */
   let memory=null;
+  let failedCapture=false;
+  // Keep the withdrawal key known to both generations. Only the protected
+  // program can read the nested pair. Older writers drop it on serialization.
+  // Even an empty direct visit has a record. A missing row is unverifiable.
+  function protectedPair(){
+    if(failedCapture || !selected?.generation || !sameChoice(selected,savedChoice()))return null;
+    const raw=fields(read(touches)), pair=fields(raw.pair);
+    return raw.version===2 && raw.generation===selected.generation && raw.at===selected.at &&
+      raw.period===selected.period && Object.hasOwn(pair,"first") && Object.hasOwn(pair,"latest") ? pair : null;
+  }
+  /** @returns {TouchPair} */
   const readTouches=()=>{
-    const raw=fields(analytics()||ads()?memory??read(touches):null);
-    const first=cleanTouch(raw?.first),latest=cleanTouch(raw?.latest);
-    if(!latest || (first && first.at>latest.at))return {first:null,latest:null};
-    return {first:first||latest,latest,firstPath:publicPath(first?raw.firstPath:raw.latestPath),
+    if(!analytics() && !ads())return {first:null,latest:null};
+    const raw=protectedCapture ? protectedPair() : fields(memory??read(touches));
+    if(!raw)return {first:null,latest:null,unverified:true};
+    const {touch:first,conflictAt:prior}=cleanTouch(raw.first);
+    const {touch:latest,conflictAt:detected}=cleanTouch(raw.latest);
+    // Recheck old records before replacing them. Remember only when a
+    // conflict occurred, even if there were no safe labels left to store.
+    const conflictAt=detected ?? (usable(raw.conflictAt,ttl)?raw.conflictAt:undefined);
+    if(!latest)return {first:null,latest:null,conflictAt};
+    if((first && first.at>latest.at) || (first?.at===latest.at && disagree(first.params,latest.params)) ||
+        (prior===latest.at && !first))return {first:null,latest:null,conflictAt:latest.at};
+    return {first:first||latest,latest,conflictAt,auto:protectedCapture && typeof raw.auto==="string"?raw.auto:undefined,
+      firstPath:publicPath(first?raw.firstPath:raw.latestPath),
       latestPath:publicPath(raw.latestPath)};
   };
+  // The loader can read the address independently of its command queue.
+  // Inspect each decoding layer without rewriting functional fields or anchors.
+  // A literal percent in a label (e.g. a discount) needs no further decoding.
+  /** @param {string} text @param {boolean} [redaction] */
+  function spellings(text,redaction=false){
+    /** @type {Set<string>} */
+    const forms=new Set();
+    for(let pass=0;pass<=3;pass++){
+      // Composition may hide the last letter of a raw identifier when
+      // a following combining mark becomes part of the same character.
+      for(const spelling of [text,text.normalize("NFKD"),text.normalize("NFKC")]){
+        const literal=spelling.toLowerCase();
+        // Preserve literal plus and form-decoded space at every layer,
+        // both for stored values and for an address a loader could read.
+        for(const form of [literal,literal.replace(/\+/g," ")]){
+          forms.add(form);
+          if(form.trim())forms.add(form.trim());
+        }
+      }
+      text=text.normalize("NFKC");
+      // URLSearchParams may already have replaced invalid UTF-8 during
+      // cleanup. An apparently well-formed escaped replacement is ambiguous.
+      if(/[\u0000-\u001f\u007f\ufffd]|%(?![0-9a-f]{2}|[?#&;]|$)/i.test(text))break;
+      if(!/%[0-9a-f]{2}/i.test(text))return [...forms];
+      if(pass===3)break;
+      try { text=decodeURIComponent(text); } catch { break; }
+    }
+    // An unsafe address always blocks loading. Its observable spellings
+    // can still veto storage of a matching label, never supply evidence.
+    return redaction?[...forms]:null;
+  }
+  // Check the unfiltered record before replacement, and recheck before a
+  // deferred dispatch even if another tab's storage event is still pending.
+  function rememberStoredClicks(){
+    try {
+      const stored=w.localStorage.getItem(touches);
+      if(stored===null)return true;
+      if(stored.length>65536)return false;
+      // A legacy or expired marker can still veto an address echo. It is
+      // never used here to supply a campaign, click or consent.
+      const record=fields(JSON.parse(stored));
+      const raw=protectedCapture && record.version===2 ? fields(record.pair) : record;
+      if(!Object.hasOwn(raw,"first") && !Object.hasOwn(raw,"latest"))return false;
+      let safe=true;
+      for(const touch of [raw.first,raw.latest]){
+        if(touch==null)continue;
+        const params=fields(touch).params;
+        if(!params || typeof params!=="object" || Array.isArray(params))return false;
+        const entries=Object.entries(params);
+        if(entries.length>128)return false;
+        for(const [key,value] of entries){
+          if(typeof value!=="string")return false;
+          const {marker,identifier}=classifyKey(key);
+          if(!marker || !value)continue;
+          const forms=spellings(value);
+          if(!forms)safe=false;
+          const privateToken=identifier || mixedIdentifier(value);
+          for(const form of forms??spellings(value,true)??[]){
+            priorMarkers.add(form);
+            if(privateToken)priorClicks.add(form);
+          }
+          if(priorMarkers.size>256)return false;
+        }
+      }
+      return safe;
+    } catch { return false; }
+  }
+  /** @param {URL} url */
+  function clearAddress(url){
+    if(!bounded(url) || url.username || url.password)return false;
+    const visible=spellings(url.pathname+url.search+url.hash);
+    if(!visible)return false;
+    const markers=new Set(priorMarkers);
+    for(const id of entryClicks){
+      const forms=spellings(id);
+      if(!forms)return false;
+      for(const form of forms)markers.add(form);
+    }
+    for(const form of visible){
+      for(const field of form.matchAll(/[?#&;]([^?#&;=]+)=/g)){
+        if(classifyKey(field[1]).marker)return false;
+      }
+      for(const value of markers)if(form.includes(value))return false;
+    }
+    return true;
+  }
+  // Run before presenting the choice, while the original marker still
+  // exists in this document. A reload must not make an unsafe entry eligible.
+  function inspectEntry(cleanup=false){
+    try {
+      // Only plain records can carry an additional field. Leave other
+      // application-owned state intact and ineligible on every reload.
+      const state=w.history?.state;
+      const proto=state==null ? null : Object.getPrototypeOf(state);
+      const plain=state==null || (typeof state==="object" && Object.prototype.toString.call(state)==="[object Object]" &&
+        (proto===null || Object.getPrototypeOf(proto)===null));
+      const marked=state!=null && Object.hasOwn(state,"hflaWithheld");
+      const current=cleanup || !d.defaultView ? sanitized : new URL(w.location.href);
+      if(!plain || marked || !spellings(initial.search+initial.hash) || !clearAddress(current) ||
+         (d.referrer && !clearAddress(new URL(d.referrer))))withheld=true;
+
+      // Mark and clean in a single replacement. A refused write cannot
+      // discard the only evidence before the visitor has made a choice.
+      const mark=withheld && plain && !marked && !!d.defaultView;
+      const rewrite=cleanup && initial.href!==sanitized.href;
+      if(mark || (rewrite && (w.history || d.defaultView))){
+        const next=mark ? {...state,hflaWithheld:true} : state;
+        if(rewrite){
+          // URL.hash is empty for both an absent and a bare trailing '#'.
+          const hash=sanitized.hash || (sanitized.href.endsWith("#") ? "#" : "");
+          w.history.replaceState(next,"",sanitized.pathname+sanitized.search+hash);
+        } else w.history.replaceState(next,"");
+        if(d.defaultView && (w.location.href!==current.href || (mark && w.history.state?.hflaWithheld!==true))){
+          withheld=true;
+          cleanLocation=false;
+        }
+      }
+    } catch {
+      withheld=true;
+      if(cleanup)cleanLocation=false;
+    }
+    return !withheld;
+  }
+  function optionalAllowed(){
+    if(!allowedPage() || !analytics() || gpc())return false;
+    if(protectedCapture && !protectedPair())return false;
+    if(!rememberStoredClicks())withheld=true;
+    return inspectEntry();
+  }
   // Resolve once at tag initialization, after the durable choice and landing
   // capture. Never fill missing labels from a different click or an older visit.
   function campaign(){
     if(!analytics() || !ads() || gpc() || !allowedPage())return {};
-    const {first,latest}=readTouches();
-    if(!latest||!usable(latest.at,sessionAge))return {};
+    const {first,latest,conflictAt,auto}=readTouches();
+    if(!latest||!usable(latest.at,sessionAge)||conflictingClicks(latest.params))return {};
+    if(conflictAt!==undefined && (!latest.params.utm_source || paidChannels.utm_source.test(latest.params.utm_source.trim()) ||
+       paidChannels.utm_source_platform.test(latest.params.utm_source_platform?.trim())))return {};
     // This is a campaign label, never an individual click match or an Ads
     // receipt. Never invent UTMs in the first-party lead or copy click values.
-    if (recognizedVisit(latest.params) && read(autoEntry,"sessionStorage")===latest.at)
+    const expected=protectedCapture?auto:latest.at;
+    if (expected!==undefined && recognizedVisit(latest.params) && read(autoEntry,"sessionStorage")===expected)
       return {utm_source:"google",utm_medium:"cpc",utm_campaign:"hfla_search_birthday_party_la"};
     const ids=[first,latest].flatMap(t=>Object.entries(t?.params??{}))
       .filter(([k])=>click.test(k)||gad.test(k));
@@ -158,36 +491,80 @@
   }
   /** @param {TouchPair} pair */
   const persist = pair => {
+    if(protectedCapture){
+      if(!selected || !sameChoice(selected,savedChoice()))return;
+      if(!selected.generation || pair.unverified || (!ads()&&!analytics())){
+        remove(touches);
+        remove(autoEntry,"sessionStorage");
+      } else {
+        failedCapture=!write(touches,{version:2,generation:selected.generation,at:selected.at,period:selected.period,pair});
+        // A denied write and a denied removal must not restore an older
+        // record in this document, even under the same consent choice.
+        if(failedCapture)remove(touches);
+      }
+      return;
+    }
     memory=pair;
-    if(pair.latest)write(touches,pair);
+    if(pair.latest || pair.conflictAt!==undefined)write(touches,pair);
     else remove(touches);
   };
   // The entry URL is considered once. A later grant cannot resurrect data
   // discarded by an earlier refusal. Do not collect arbitrary query values.
   let captured=false;
-  function capture() {
-    const previous=readTouches();
-    /** @type {Record<string,string>} */
-    const values={};
-    if(!captured && allowedPage()){
-      for(const [k,v] of initial.searchParams){
-        if(initial.searchParams.getAll(k).length===1&&validParam(k,v))values[k]=v;
-      }
+  /** @param {boolean} [freshGrant] */
+  function capture(freshGrant=false) {
+    if(!cleanLocation){
+      captured=true;
+      remove(autoEntry,"sessionStorage");
+      persist({first:null,latest:null,unverified:protectedCapture});
+      return;
     }
-    const next=cleanTouch({at:Date.now(),params:values});
+    if(allowedPage() && analytics() && !gpc() && !rememberStoredClicks())withheld=true;
+    let previous=freshGrant ? {first:null,latest:null} : readTouches();
+    const at=Date.now();
+    /** @type {number|undefined} */
+    let conflictAt;
+    /** @type {Record<string,string>} */
+    let values={};
+    if(!captured && allowedPage()){
+      const {params,marked,conflict}=visitParams(initial.searchParams);
+      values=params;
+      if(conflict && (analytics()||ads()))conflictAt=at;
+      // No safe new touch means there is no latest click to carry forward.
+      if(marked && !Object.keys(values).length)previous={first:null,latest:null,conflictAt};
+    }
+    const {touch:next}=cleanTouch({at,params:values});
+    // A fresh protected landing can start a capture under an existing
+    // preference. Preserve its timestamp, permission bits and expiry.
+    if(protectedCapture && selected && !selected.generation && (next || conflictAt!==undefined) &&
+       sameChoice(selected,savedChoice())){
+      const bound={...selected,generation:generation()};
+      if(bound.generation && write(pref,bound) && sameChoice(bound,savedChoice()))selected=bound;
+    }
+    let auto;
     if (!captured && allowedPage() && analytics() && ads() && !gpc()) {
-      const keys=[...initial.searchParams.keys()].filter(k=>/^(?:utm_|gad_|gclid$|[gw]braid$|fbclid$|msclkid$)/i.test(k));
+      const keys=entryKeys;
       if (keys.length) {
         remove(autoEntry,"sessionStorage");
         // A duplicate, competing source or filtered label makes inference unsafe.
         if(next && recognizedVisit(next.params) && keys.length===Object.keys(next.params).length &&
-            new Set(keys).size===keys.length && keys.every(k=>Object.hasOwn(next.params,k)))
-          write(autoEntry,next.at,"sessionStorage");
+            new Set(keys).size===keys.length && keys.every(k=>Object.hasOwn(next.params,k))){
+          if(protectedCapture)auto=generation();
+          if(!protectedCapture || auto)write(autoEntry,auto??next.at,"sessionStorage");
+        }
       }
     }
     captured=true;
+    // A rejected click can leave a channel label behind. If the clock has
+    // not advanced, pairing that label with a fresh click would make them
+    // look like conflicting copies of one visit. Keep the fresh path with
+    // its click. Two real clicks still go through the disagreement check.
+    if(next && conflictAt===undefined && previous.conflictAt===at && previous.first?.at===at &&
+        !Object.keys(previous.first.params).some(k=>click.test(k)) && Object.keys(next.params).some(k=>click.test(k))){
+      previous={first:null,latest:null};
+    }
     const path=publicPath(documentPath);
-    persist(next?{first:previous.first||next,latest:next,
+    persist(next?{first:previous.first||next,latest:next,conflictAt,auto,
       firstPath:previous.first ? previous.firstPath : path,latestPath:path}:previous);
   }
   function clearCookies() {
@@ -204,6 +581,8 @@
   }
   function erase(){
     memory=null;
+    priorClicks.clear();
+    priorMarkers.clear();
     remove(autoEntry,"sessionStorage");
     for(const area of areas){
       for(const k of [touches,"hfla_attribution","hfla_google_click_touch_v1","hflaWizardQuoteStartedV1","hfla_emitted_v4"])remove(k,area);
@@ -214,6 +593,11 @@
   /** @type {HflaMeasurementTransport | undefined} */
   let transport;
   let closed=false, busy=false;
+  let renewable=false, requireSnapshot=false;
+  // Bind each pending submission to the exact in-memory grant and marker.
+  // This metadata is never serialized, and no old click or lead ID is retained.
+  /** @type {WeakMap<object,{choice:NonNullable<ReturnType<typeof savedChoice>>,evidence:'google_marker'|'unknown',verified:boolean,conflict:boolean}>} */
+  const submissions=new WeakMap();
   /** @type {number | undefined} */
   let expiryTimer;
   const emitted=new Set();
@@ -247,12 +631,10 @@
   }
   function checkChoice(){
     if(!allowedPage())stop();
-    if(!selected)return;
+    if(!selected && !protectedCapture)return;
     // A storage event may still be queued in another tab.
     const current=savedChoice();
-    if(!current || current.at!==selected.at || options.some(k=>consent[k]!==current.consent[k])){
-      applyChoice(current);
-    }
+    if((current || selected) && !sameChoice(current,selected))applyChoice(current);
   }
   function scheduleExpiry(){
     w.clearTimeout(expiryTimer);
@@ -265,7 +647,7 @@
   }
   function configure(){
     if(!selected || closed || busy || !analytics())return;
-    if(!allowedPage()){stop();return;}
+    if(!optionalAllowed()){stop();return;}
     const starting=!transport;
     busy=true;
     try {
@@ -285,37 +667,70 @@
       }
       const active=transport;
       const policy=Object.freeze({defaults:denied,consent:Object.freeze({...consent}),
+        ...(selected.period ? {period:selected.period} : {}),
         expiresAt:selected.at+choiceTTL,redactAdsData:true,urlPassthrough:false,
         automaticPageViews:false,signals:false,personalization:false,enhancedConversions:false});
       if(active?.configure(policy)!==true){stop();return;}
     } catch { closed=true;stop();return; }
     finally { busy=false; }
-    if(starting)emit({name:"page_view"});
+    if(starting&&!requireSnapshot)emit({name:"page_view"});
   }
-  /** @param {ReturnType<typeof savedChoice>} choice */
-  function applyChoice(choice){
+  /** @param {ReturnType<typeof savedChoice>} choice @param {boolean} [explicit] @param {boolean} [initialChoice] */
+  function applyChoice(choice,explicit=false,initialChoice=false){
     const next=choice?.consent??denied;
+    const same=sameChoice(selected,choice);
+    if(same && !(explicit && renewable)){syncControls();return;}
     const reduction=options.some(k=>consent[k]==="granted"&&next[k]==="denied");
+    // A delayed storage notification can hide a complete withdrawal followed
+    // by a grant in another tab. Do not drain the old document's queue.
+    const replaced=!explicit && selected && choice && !same;
     consent=next;
     selected=choice;
-    if(reduction || (!analytics()&&!ads())){
+    if(reduction || replaced || (!analytics()&&!ads())){
+      if(reduction || replaced){
+        requireSnapshot=true;
+        if(transport && transport===adapter)renewable=true;
+      }
       stop();
-      erase();
+      if(!replaced || reduction)erase();
+      // Do not overwrite a newer tab's permitted landing with this tab's
+      // stale in-memory copy. A local revocation always starts empty.
+      memory=replaced && !reduction ? null : {first:null,latest:null};
       emitted.clear();
       observed.clear();
       counts=emptyCounts();
       recentErrors.length=0;
     }
-    if(choice)capture();
+    // Only the choice observed at boot or a local action may consider this
+    // document's landing. An unselected tab may have slept through a refusal.
+    if(choice && !replaced && (!protectedCapture || explicit || initialChoice))
+      capture(protectedCapture && explicit && !same);
     else captured=true;
     scheduleExpiry();
+    // A load error, an invalid host or a storage notification cannot restart
+    // a closed adapter. Only a fresh, local, durable choice can do that.
+    if(renewable && explicit && analytics() && allowedPage() && !gpc() && savedChoice()){
+      renewable=false;
+      try {
+        adapter=adapter?.renew();
+        closed=!adapter;
+      } catch { closed=true; }
+    }
     configure();
     syncControls();
   }
   /** @param {unknown} input */
   function update(input){
+    checkChoice();
     if(gpc())input=denied;
-    const choice={at:Date.now(),consent:permitted(input)};
+    // A small counter distinguishes rapid permission changes even if browser
+    // clock precision maps them to the same instant. Existing v4 starts at 0.
+    const next=permitted(input);
+    const granted=next.analytics_storage==="granted" || (next.ad_storage==="granted" && next.ad_user_data==="granted");
+    const choice=selected && (!protectedCapture || !granted || selected.generation) &&
+      options.every(k=>consent[k]===next[k]) ? selected :
+      {at:Date.now(),consent:next,period:selected ? selected.period+1 : 0,
+        generation:protectedCapture && granted ? generation() : undefined};
     if(!write(pref,choice)){
       remove(pref);
       applyChoice(null);
@@ -325,15 +740,45 @@
       d.getElementById("hfla-manage")?.setAttribute?.("aria-expanded","false");
       return;
     }
-    applyChoice(choice);
+    applyChoice(choice,true);
     d.getElementById("hfla-manage")?.focus?.({preventScroll:true});
   }
-  function snapshot(){
+  /** @param {'interaction'} [purpose] */
+  function snapshot(purpose){
     checkChoice();
     if(!allowedPage())return {consent:{...denied},first:null,latest:null};
-    const pair=readTouches();
-    if(ads()||analytics())persist(pair);
-    return {consent:{...consent},first:pair.first,latest:pair.latest};
+    // An interaction can outlive a submission. Keep no attribution in
+    // the planner's pending eligibility or page-exit state.
+    const interaction=purpose==="interaction";
+    /** @type {TouchPair} */
+    const pair=interaction ? {first:null,latest:null} : readTouches();
+    if(!interaction && !protectedCapture && (ads()||analytics()))persist(pair);
+    const result={consent:{...consent},first:pair.first,latest:pair.latest,
+      ...(pair.conflictAt!==undefined ? {attributionConflict:true} : {})};
+    // Prevent a caller from changing the evidence on a recognized snapshot.
+    if(protectedCapture){
+      for(const touch of [result.first,result.latest])if(touch){
+        Object.freeze(touch.params);
+        Object.freeze(touch);
+      }
+      Object.freeze(result.consent);
+      Object.freeze(result);
+    }
+    if(selected && (analytics()||ads()) && !gpc())
+      submissions.set(result,{choice:selected,evidence:clickEvidence(pair),
+        verified:protectedCapture && !interaction && !pair.unverified,conflict:pair.conflictAt!==undefined});
+    return result;
+  }
+  /** @param {unknown} snapshot */
+  function currentSubmission(snapshot){
+    checkChoice();
+    return !!selected && (analytics()||ads()) && allowedPage() && !gpc() &&
+      !!snapshot && typeof snapshot==="object" && submissions.get(snapshot)?.choice===selected;
+  }
+  /** @param {unknown} snapshot */
+  function protectedSubmission(snapshot){
+    return protectedCapture && !!snapshot && typeof snapshot==="object" && currentSubmission(snapshot) &&
+      submissions.get(snapshot)?.verified===true && !!protectedPair();
   }
   function landingPaths(){
     checkChoice();
@@ -342,8 +787,16 @@
     return {...(pair.firstPath && {first_landing_page:pair.firstPath}),
       ...(pair.latestPath && {landing_page:pair.latestPath,submit_landing_page:pair.latestPath})};
   }
-  function clickEvidence(){
-    const params=ads()?readTouches().latest?.params:null;
+  /** @param {Record<string,string>} params */
+  function conflictingClicks(params){
+    // Match attribution-store's quarantine. A same-visit GCLID + GBRAID
+    // remains supported, but WBRAID must be the only Google click field.
+    return !!((params.wbraid && (params.gclid||params.gbraid)) || (params.gclid && params.gclid===params.gbraid));
+  }
+  /** @param {TouchPair|undefined} pair @returns {'unknown'|'google_marker'} */
+  function clickEvidence(pair){
+    const params=pair?.latest?.params;
+    if(!ads() || pair?.conflictAt!==undefined || !params || conflictingClicks(params))return 'unknown';
     return params?.gclid||params?.gbraid||params?.wbraid ? 'google_marker' : 'unknown';
   }
   /** @param {HflaSignal} signal */
@@ -369,9 +822,12 @@
   }
   /** @param {unknown} id @returns {id is string} */
   const leadId = id => typeof id==="string" && /^(?:lead_[0-9a-f]{28}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(id);
-  /** @param {string} name @param {Record<string,unknown>} res */
-  async function conversion(name,res){
+  /** @param {string} name @param {Record<string,unknown>} res @param {unknown} snapshot */
+  async function conversion(name,res,snapshot){
     checkChoice();
+    if((requireSnapshot || snapshot!==undefined) && !currentSubmission(snapshot))return false;
+    const submitted=snapshot && typeof snapshot==="object" ? submissions.get(snapshot) : undefined;
+    if(protectedCapture && (!protectedSubmission(snapshot) || submitted?.conflict))return false;
     const id=res.lead_id, permit=res.conversion_permit;
     if(!isConversion(name)||!analytics()||!ads()||!selected||!allowedPage()||gpc()||
         res.ok!==true||res.persisted!==true||res.received!==true||
@@ -386,6 +842,7 @@
       if(issued)counts.permit++;
     }
     if(!issued||!transport||closed||busy)return false;
+    const evidence=submitted?.evidence??clickEvidence(readTouches());
     const list=read("hfla_emitted_v4");
     const recent=Array.isArray(list)?list.map(fields).filter(r=>usable(r.at,ttl)&&leadId(r.id)):[];
     if(emitted.has(id)||recent.some(r=>r.id===id))return false;
@@ -408,16 +865,17 @@
         method:"POST",mode:"same-origin",credentials:"omit",redirect:"error",
         // Preserve the same-origin header on WebKit without sending a path or query.
         cache:"no-store",referrerPolicy:"strict-origin",signal:attempt.signal,
-        headers:{"content-type":"application/json"},
+        headers:{"content-type":protectedCapture?"application/json; hfla-capture=2":"application/json"},
         body:JSON.stringify({lead_id:id,conversion_permit:permit})
       });
       if(reply.status!==200||reply.redirected)return false;
       const ack=fields(await reply.json());
       if(ack.ok!==true||ack.accepted!==true||ack.lead_id!==id||ack.conversion_stage!=="web-lead-received")return false;
       checkChoice();
-      if(attempt.signal.aborted||active!==transport||choice!==selected)return false;
+      if(attempt.signal.aborted||active!==transport||choice!==selected ||
+        (protectedCapture && !protectedSubmission(snapshot)))return false;
       counts.claim++;
-      const dispatched=emit({name,lead_id:id,event_id:id,transaction_id:id,click_evidence:clickEvidence()});
+      const dispatched=emit({name,lead_id:id,event_id:id,transaction_id:id,click_evidence:evidence});
       if(dispatched)counts.dispatch++;
       return dispatched;
     } finally {
@@ -425,11 +883,11 @@
       inFlight.delete(attempt);
     }
   }
-  /** @param {string} route @param {unknown} result @param {string} name */
-  async function finish(route,result,name){
+  /** @param {string} route @param {unknown} result @param {string} name @param {unknown} [snapshot] */
+  async function finish(route,result,name,snapshot){
     try {
       const res=fields(result);
-      return await conversion(name,res);
+      return await conversion(name,res,snapshot);
     } catch { return false; }
   }
   /** @param {HTMLElement} panel @param {keyof HflaConsent} key */
@@ -473,7 +931,12 @@
     if(e.key===pref||e.key===null)applyChoice(savedChoice());
     if(e.key===touches)memory=null;
   });
-  w.addEventListener("pageshow",e=>{if(e.persisted)applyChoice(savedChoice())});
+  w.addEventListener("pageshow",e=>{
+    if(e.persisted){
+      memory=null;
+      applyChoice(savedChoice());
+    }
+  });
   // Destroy unversioned attribution from the previous implementation.
   for(const area of areas)for(const k of ["hfla_attribution","hfla_google_click_touch_v1","hflaWizardQuoteStartedV1"])remove(k,area);
   const reasons = new Set(["validation","consent","past_date","turnstile","edge_challenge","rate_limit",
@@ -501,11 +964,31 @@
       if(recentErrors.length===16)recentErrors.shift();
       recentErrors.push(safe);
     }
-    return emit({name,...safe,click_evidence:clickEvidence()});
+    return emit({name,...safe,click_evidence:clickEvidence(ads()?readTouches():undefined)});
   }
-  w.hflaMeasure=Object.freeze({event,finish,snapshot,landingPaths,planner,diagnostics,plannerDiagnostics});
+  w.hflaMeasure=Object.freeze({event,finish,snapshot,currentSubmission,protectedSubmission,landingPaths,planner,diagnostics,plannerDiagnostics});
   const saved=savedChoice();
-  if(saved)applyChoice(saved);else {erase();remove(pref);}
+  if(allowedPage()){
+    const canRead=saved && (saved.consent.analytics_storage==="granted" ||
+      (saved.consent.ad_storage==="granted" && saved.consent.ad_user_data==="granted"));
+    if(canRead){
+      if(!rememberStoredClicks())withheld=true;
+    } else {
+      // Orphaned evidence will be erased below. Without a valid preference,
+      // check its presence only. Never parse or restore the previous touch.
+      try { if(w.localStorage.getItem(touches)!==null)withheld=true; }
+      catch { withheld=true; }
+    }
+  }
+  if(!sensitive)inspectEntry(true);
+  // Fragment navigation may create a new history entry without the previous
+  // entry's state. Recheck before a reload can lose the private comparison.
+  w.addEventListener("hashchange",()=>{
+    if(!allowedPage())return;
+    if((analytics() || ads()) && !gpc() && !rememberStoredClicks())withheld=true;
+    if(!inspectEntry())stop();
+  });
+  if(saved)applyChoice(saved,false,true);else {erase();remove(pref);}
   d.addEventListener("DOMContentLoaded",()=>{
     controls();
     checkChoice();

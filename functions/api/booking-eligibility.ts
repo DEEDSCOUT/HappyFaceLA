@@ -29,8 +29,9 @@ function json(data: unknown, status = 200): Response {
 }
 
 export const onRequestPost = async (context: { request: Request; env: Env }): Promise<Response> => {
-  const body = await readJsonObject(context.request);
-  if (!body.ok) return json({ ok: false, error: body.error }, 400);
+  // Fixed lookup fields plus up to six small inspiration records.
+  const body = await readJsonObject(context.request, 16 * 1024);
+  if (!body.ok) return json({ ok: false, error: body.error }, body.status ?? 400);
 
   const parsed = validateAvailabilityLookupRequest(body.value);
   if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);

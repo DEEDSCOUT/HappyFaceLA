@@ -10,7 +10,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 # Allow running both as `python -m tools.google_ads_mcp.server` and
 # `python tools/google_ads_mcp/server.py`.
@@ -45,6 +45,17 @@ mcp = FastMCP("happyfacesla-google-ads")
 
 def _client():
     return build_client(CFG)
+
+
+_Mutation = TypeVar("_Mutation", bound=schemas.MutationCommon)
+
+
+def _approved_input(schema: type[_Mutation], payload: dict) -> _Mutation:
+    # Refuse before client construction or resource lookups. The mutation
+    # context also verifies approval immediately before the write.
+    inp = schema.model_validate(payload)
+    mutations.enforce_approval(CFG, inp.validate_only, inp.approval_token)
+    return inp
 
 
 def _resolve_campaign(client, name_or_id: str) -> dict[str, Any]:
@@ -471,7 +482,7 @@ def google_ads_generate_diagnostics_report() -> dict:
 @mcp.tool()
 def google_ads_update_campaign_status(payload: dict) -> dict:
     """Enable / pause / remove a campaign."""
-    inp = schemas.CampaignStatusInput.model_validate(payload)
+    inp = _approved_input(schemas.CampaignStatusInput, payload)
     if inp.status == "REMOVED" and "REMOVE" not in inp.reason.upper():
         raise ValueError("REMOVE requires the word 'REMOVE' in `reason`.")
     client = _client()
@@ -521,7 +532,7 @@ def google_ads_update_campaign_status(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_campaign_budget(payload: dict) -> dict:
     """Update a campaign's daily budget (USD). Blocks > threshold without force flag."""
-    inp = schemas.CampaignBudgetInput.model_validate(payload)
+    inp = _approved_input(schemas.CampaignBudgetInput, payload)
     client = _client()
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     budget_rn = camp["campaign_budget"]["resource_name"]
@@ -577,7 +588,7 @@ def google_ads_update_campaign_budget(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_bid_strategy(payload: dict) -> dict:
     """Switch a campaign's bid strategy. Validate-only by default."""
-    inp = schemas.BidStrategyInput.model_validate(payload)
+    inp = _approved_input(schemas.BidStrategyInput, payload)
     client = _client()
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     resource_name = f"customers/{CFG.customer_id}/campaigns/{camp['campaign']['id']}"
@@ -655,7 +666,7 @@ def google_ads_import_ga4_conversion(payload: dict) -> dict:
     Set include_in_conversions_metric=False (the default) to keep it secondary
     so it does not affect Smart Bidding or primary conversion counts.
     """
-    inp = schemas.ImportGA4ConversionInput.model_validate(payload)
+    inp = _approved_input(schemas.ImportGA4ConversionInput, payload)
     client = _client()
     with mutations.with_safety(
         CFG,
@@ -726,7 +737,7 @@ def google_ads_import_ga4_conversion(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_conversion_action(payload: dict) -> dict:
     """Update a conversion action's editable fields."""
-    inp = schemas.ConversionActionInput.model_validate(payload)
+    inp = _approved_input(schemas.ConversionActionInput, payload)
     client = _client()
     rn = f"customers/{CFG.customer_id}/conversionActions/{inp.conversion_action_id}"
     before_rows = gaql.stream_to_dicts(
@@ -809,7 +820,7 @@ def google_ads_update_conversion_action(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_customer_conversion_goal(payload: dict) -> dict:
     """Toggle customer-level conversion goal biddability."""
-    inp = schemas.CustomerConversionGoalInput.model_validate(payload)
+    inp = _approved_input(schemas.CustomerConversionGoalInput, payload)
     client = _client()
     rn = f"customers/{CFG.customer_id}/customerConversionGoals/{inp.category}~{inp.origin}"
     before = gaql.stream_to_dicts(
@@ -860,7 +871,7 @@ def google_ads_update_customer_conversion_goal(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_campaign_conversion_goals(payload: dict) -> dict:
     """Replace per-campaign conversion goals."""
-    inp = schemas.CampaignConversionGoalInput.model_validate(payload)
+    inp = _approved_input(schemas.CampaignConversionGoalInput, payload)
     client = _client()
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     camp_id = camp["campaign"]["id"]
@@ -916,7 +927,7 @@ def google_ads_update_campaign_conversion_goals(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_add_campaign_negative_keywords(payload: dict) -> dict:
     """Add negative keywords at the campaign level."""
-    inp = schemas.NegativeKeywordsInput.model_validate(payload)
+    inp = _approved_input(schemas.NegativeKeywordsInput, payload)
     client = _client()
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     camp_id = camp["campaign"]["id"]
@@ -977,7 +988,7 @@ def google_ads_add_campaign_negative_keywords(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_create_search_campaign(payload: dict) -> dict:
     """Create a PAUSED Search campaign with budget and locations. Does NOT enable it."""
-    inp = schemas.CreateSearchCampaignInput.model_validate(payload)
+    inp = _approved_input(schemas.CreateSearchCampaignInput, payload)
     client = _client()
     with mutations.with_safety(
         CFG,
@@ -1120,7 +1131,7 @@ def google_ads_create_search_campaign(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_create_or_update_search_keywords(payload: dict) -> dict:
     """Add keywords to an ad group."""
-    inp = schemas.SearchKeywordsInput.model_validate(payload)
+    inp = _approved_input(schemas.SearchKeywordsInput, payload)
     if (
         any((k.get("match_type") or "").upper() == "BROAD" for k in inp.keywords)
         and "BROAD_OK" not in inp.reason.upper()
@@ -1173,7 +1184,7 @@ def google_ads_create_or_update_search_keywords(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_pmax_assets(payload: dict) -> dict:
     """Append text/image/video assets to a PMax asset group. Non-destructive."""
-    inp = schemas.UpdatePmaxAssetsInput.model_validate(payload)
+    inp = _approved_input(schemas.UpdatePmaxAssetsInput, payload)
     client = _client()
     ag_rn = f"customers/{CFG.customer_id}/assetGroups/{inp.asset_group_id}"
     with mutations.with_safety(
@@ -1273,7 +1284,7 @@ def google_ads_update_pmax_assets(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_update_locations(payload: dict) -> dict:
     """Add/remove geo target constants on a campaign."""
-    inp = schemas.UpdateLocationsInput.model_validate(payload)
+    inp = _approved_input(schemas.UpdateLocationsInput, payload)
     client = _client()
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     camp_id = camp["campaign"]["id"]
@@ -1351,7 +1362,7 @@ def google_ads_update_locations(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_upload_image_assets(payload: dict) -> dict:
     """Upload a local image (must be under public/images/) as an Asset."""
-    inp = schemas.UploadImageAssetInput.model_validate(payload)
+    inp = _approved_input(schemas.UploadImageAssetInput, payload)
     p = Path(inp.file_path).resolve()
     allowed_root = (cfg_mod.REPO_ROOT / "public" / "images").resolve()
     if allowed_root not in p.parents:
@@ -1403,7 +1414,7 @@ def google_ads_upload_image_assets(payload: dict) -> dict:
 @mcp.tool()
 def google_ads_apply_recommendation(payload: dict) -> dict:
     """Apply a recommendation by resource name. Disabled by default — requires approval token AND validate_only=false."""
-    inp = schemas.ApplyRecommendationInput.model_validate(payload)
+    inp = _approved_input(schemas.ApplyRecommendationInput, payload)
     if inp.validate_only:
         return {
             "validate_only": True,

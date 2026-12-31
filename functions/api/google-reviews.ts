@@ -1,8 +1,8 @@
 // Cloudflare Pages Function: /api/google-reviews
 //
 // Server-side fetch of Google Business Profile reviews via the Google Places
-// API (New). The API key is never exposed to the browser. Response is cached
-// at the edge for 6 hours to stay well under Places API quota and cost.
+// API (New). The API key is never exposed to the browser. Successful responses
+// are cached for 6 hours per origin at each edge location.
 //
 // Required environment variables (set as Cloudflare Pages secrets):
 //   GOOGLE_PLACES_API_KEY  — restricted API key with Places API (New) enabled
@@ -102,9 +102,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) => {
         );
     }
 
-    // Edge cache lookup
+    // Queries do not select reviews. Use the same path for every request on this origin.
     const cache = (caches as EdgeCacheStorage).default;
-    const cacheKey = new Request(new URL(request.url).toString(), { method: "GET" });
+    const cacheKey = new Request(new URL("/api/google-reviews", request.url).href, { method: "GET" });
     const cached = await cache.match(cacheKey);
     if (cached) return cached;
 

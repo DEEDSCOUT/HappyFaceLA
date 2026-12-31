@@ -1,5 +1,6 @@
 import { redactSensitiveTokens } from './redact.ts';
 import { intakeV2 } from '../forms/server-v2.ts';
+import { isNativeRequest } from '../forms/native-post.ts';
 import { intakeFailure, persistIntake, type IntakeEnv } from './intake.ts';
 import {
   calculateCapacity, isServiceWindow, resolveKidsCount, supportsPaintingCapacity,
@@ -16,14 +17,18 @@ import {
 } from '../outcome-measurement/attribution-store.ts';
 import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
   type SubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
-import { filterSubmissionMarketing } from '../outcome-measurement/marketing-fields.ts';
+import { readSubmissionJson } from '../forms/submission-json.ts';
+import { bodyErrorStatus } from '../forms/bounded-body.ts';
+import { business } from '../../data/business.ts';
+import { captureCompatible } from '../outcome-measurement/conversion-handoff.ts';
+import { filterSubmissionMarketing, legacyDisplayFields } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
   OutcomeMeasurementEnv,
 } from '../outcome-measurement/contracts.ts';
 
 export const QUOTE_REQUEST_FAILURE_MESSAGE =
-  'We could not submit your request. Please text (310) 800-2860.';
+  `We could not submit your request. Please text ${business.displayPhone}.`;
 
 export const QUOTE_REQUEST_SUCCESS_MESSAGE = 'Your request was received.';
 
@@ -684,15 +689,19 @@ export async function handleQuoteRequest(
   }
 
   let raw: Record<string, unknown>;
+  let wire: string;
   try {
-    raw = (await request.json()) as Record<string, unknown>;
-  } catch {
+    const parsed = await readSubmissionJson(request);
+    raw = parsed.input as Record<string, unknown>;
+    wire = parsed.text;
+  } catch (error) {
     logQuoteValidationFailure(request, null, 'malformed_json', ['json_body']);
-    return failure('Invalid request body.', 400);
+    return failure('Invalid request body.', bodyErrorStatus(error));
   }
 
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
-  const filtered = filterSubmissionMarketing(raw);
+  const compatible = captureCompatible(request, env);
+  const filtered = filterSubmissionMarketing(raw, wire, compatible);
   raw = filtered.fields;
   const verified = formSource(raw, request);
   const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
@@ -701,13 +710,14 @@ export async function handleQuoteRequest(
   const createdAt = new Date().toISOString();
   const v2 = await intakeV2(request, env, raw, {
     ...parseQuoteAttributionRequest(raw), endpoint: 'quote-request', sourcePage, leadId, createdAt,
+    protection: filtered.protection,
   });
   if (v2 instanceof Response) return v2;
   let canonical;
   if (v2) {
     canonical = v2;
   } else {
-    const parsed = validatePayload(raw, sourcePage);
+    const parsed = validatePayload(legacyDisplayFields(raw, filtered.protection), sourcePage);
     if (!parsed.ok) {
       logQuoteValidationFailure(request, raw, 'invalid_payload', [parsed.message]);
       return failure(parsed.message, 400);
@@ -721,18 +731,20 @@ export async function handleQuoteRequest(
       travelBand: getTravelBand(body.travelMiles),
     };
   }
-  return persistIntake(env, {
-    route: '/api/quote-request',
+  const submission = {
+    route: '/api/quote-request' as const,
+    native: isNativeRequest(request),
     raw,
     clientKey: raw.quoteRequestIdempotencyKey,
     canonical,
     onStored: async () => {
-      if (!isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+      if (!compatible || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
           || !canonical.wave4 || !measurementAllowed(canonical.wave4.consent)) return;
       const measurement = buildQuoteAttributionCaptureInput(canonical);
       const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
       if (execution) execution.waitUntil(capture);
       else await capture;
     },
-  });
+  };
+  return persistIntake(env, submission);
 }

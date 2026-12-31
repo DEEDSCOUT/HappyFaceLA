@@ -151,7 +151,7 @@ export function scanOutcomeMeasurementSecurity({
     raw.push({ rule, file, line: lineNumber });
   }
 
-  function scanLines(file, lines) {
+  function scanLines(file, lines, syntheticFixture = false) {
     scannedInputs.push({ file, sha256: sha256(lines.join('\n')), lines: lines.length });
     lines.forEach((line, index) => {
       const lineNumber = index + 1;
@@ -164,19 +164,23 @@ export function scanOutcomeMeasurementSecurity({
       if (/\b[A-Z0-9._%+-]+@(?!example\.test\b)[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(line)) {
         finding('non_fixture_email_literal', file, lineNumber);
       }
-      if (
-        /(?:\+?1[\s.-]*)?\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}/.test(line)
-        && !line.includes('555')
-        && !line.includes('00000000-0000-0000-0000-000000000000')
-      ) {
+      // Mask only the digest in a [source path, SHA-256] pin and complete
+      // UUIDs. Other checksum contexts still require byte-bound review.
+      const phoneText = line
+        .replace(/(\[\s*(['"])[\w./-]+\.\w+\2\s*,\s*(['"]))[a-f\d]{64}(\3\s*\])/gi, '$1$4')
+        .replace(/(['"])[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\1/gi, "''");
+      const phones = phoneText.match(/(?:\+?1[\s.-]*)?\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}/g);
+      if (phones?.some(number => !number.includes('555'))) {
         finding('non_fixture_phone_literal', file, lineNumber);
       }
       if (ANALYTICS_MARKERS.some((marker) => line.toLowerCase().includes(marker.toLowerCase()))) {
         finding('unauthorized_analytics_addition', file, lineNumber);
       }
 
-      for (const match of line.matchAll(/\b(?:gclid|gbraid|wbraid)\s*[:=]\s*['"]([^'"]+)['"]/gi)) {
-        if (!/^(?:TEST|NOT|SHOULD)-/i.test(match[1])) finding('non_synthetic_click_id_literal', file, lineNumber);
+      for (const [, key, operator, value] of line.matchAll(/\b(gclid|gbraid|wbraid)\s*([:=])\s*['"]([^'"]+)['"]/gi)) {
+        if (operator === ':' && value === key) continue; // Column-to-property mapping.
+        if (syntheticFixture && key === 'gclid' && operator === ':' && value === 'SyntheticTagOnly') continue;
+        if (!/^(?:TEST|NOT|SHOULD)-/i.test(value)) finding('non_synthetic_click_id_literal', file, lineNumber);
       }
     });
   }
@@ -184,7 +188,7 @@ export function scanOutcomeMeasurementSecurity({
   for (const file of files) {
     const lines = addedLinesFor(root,file,deleted);
     const start = raw.length;
-    scanLines(file, lines);
+    scanLines(file, lines, /^tests\/(?:[\w-]+\/)*[\w-]+-fixture\.mjs$/.test(file));
     if (start===raw.length) continue;
     const hits = raw.slice(start);
     const reason = reviewedReason(root,file,lines,hits);

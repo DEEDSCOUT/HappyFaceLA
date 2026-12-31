@@ -17,7 +17,6 @@ class Config:
     account_name: Optional[str]
     location_name: Optional[str]
     allow_mutate: bool
-    require_approval: bool
     approval_token: str
     log_level: str
 
@@ -32,9 +31,6 @@ class Config:
         self.account_name = os.getenv("GBP_ACCOUNT_NAME") or None
         self.location_name = os.getenv("GBP_LOCATION_NAME") or None
         self.allow_mutate = os.getenv("GBP_ALLOW_MUTATE", "false").lower() == "true"
-        self.require_approval = (
-            os.getenv("GBP_REQUIRE_APPROVAL", "true").lower() == "true"
-        )
         self.approval_token = os.getenv("GBP_APPROVAL_TOKEN", "")
         self.log_level = os.getenv("GBP_MCP_LOG_LEVEL", "INFO")
 

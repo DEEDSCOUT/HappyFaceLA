@@ -1,3 +1,4 @@
+import { bodyErrorStatus, readBoundedText } from '../forms/bounded-body.ts';
 import type {
   AdminSlotCreateRequest,
   AdminSlotUpdateRequest,
@@ -78,15 +79,18 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function readJsonObject(request: Request): Promise<ValidationResult<Record<string, unknown>>> {
+type JsonObjectResult = ValidationResult<Record<string, unknown>> & { status?: 413 | 415 };
+
+export async function readJsonObject(request: Request, maxBytes = 128 * 1024): Promise<JsonObjectResult> {
   try {
-    const parsed: unknown = await request.json();
+    const parsed: unknown = JSON.parse(await readBoundedText(request, maxBytes));
     if (!isRecord(parsed)) {
       return { ok: false, error: 'Invalid JSON object' };
     }
     return { ok: true, value: parsed };
-  } catch {
-    return { ok: false, error: 'Invalid JSON' };
+  } catch (error) {
+    const status = bodyErrorStatus(error);
+    return { ok: false, error: 'Invalid JSON', ...(status === 400 ? {} : { status }) };
   }
 }
 

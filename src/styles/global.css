@@ -50,3 +50,64 @@ body {
 a {
     text-underline-offset: 3px;
 }
+
+/* A wrapped navigation must scroll away on short screens. */
+@media (width < 64rem) {
+    body > header {
+        position: static;
+    }
+    body > header > nav {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 0 1.125rem;
+        padding-bottom: .25rem;
+        overflow: visible;
+    }
+    body > header > nav a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+    }
+}
+
+@media (width < 48rem) {
+    /* The shortcuts precede the header in both visual and keyboard order.
+       They scroll away with it, including while a keyboard is closing. */
+    body[data-intake-page] > [data-mobile-actions] {
+        position: static;
+        padding: 6px 12px;
+        border-top: 0;
+        box-shadow: none;
+    }
+    body[data-intake-page] > [data-mobile-actions] > div {
+        /* Equal columns at normal sizes. Give the longer label more space
+           as text grows while keeping at least a third for Text. */
+        gap: 8px;
+        grid-template-columns: 1fr clamp(calc(50% - 4px), 7.5rem, 66%);
+    }
+    body[data-intake-page] > [data-mobile-actions] a {
+        min-height: 44px;
+        padding: .25rem .375rem;
+    }
+    body[data-intake-page] > main {
+        padding-bottom: 0;
+    }
+    /* A filtered hero decoration can paint a black tile over the logo in
+       mobile WebKit. Feather the same colors without a blur layer. */
+    body > main > section:first-child > .blur-2xl {
+        filter: none;
+        mask-image: radial-gradient(closest-side, black 38%, transparent);
+    }
+    body > main, body > footer {
+        overflow-wrap: anywhere;
+    }
+    body > header > div {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: .5rem;
+    }
+    body > header > div > a:first-child {
+        flex: 1 1 7rem;
+        justify-content: center;
+    }
+}

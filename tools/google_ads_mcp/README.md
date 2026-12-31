@@ -114,7 +114,6 @@ and create a fresh Desktop app client before running this script.
 ```jsonc
 {
   "validate_only": true,                     // default; flip to false to actually mutate
-  "approval_token": "I_APPROVE_GOOGLE_ADS_MUTATION",  // required when validate_only=false
   "reason": "Short human reason. REMOVE/ENABLE/BROAD_OK tokens if applicable.",
   // ...tool-specific fields...
 }
@@ -123,7 +122,8 @@ and create a fresh Desktop app client before running this script.
 ### Hard rules enforced in code
 
 - `GOOGLE_ADS_ALLOW_MUTATE=false` blocks every write tool.
-- Without `approval_token` matching `.env.local`, write tools refuse.
+- Real writes require a matching `approval_token`. Configure `GOOGLE_ADS_APPROVAL_TOKEN` privately using a fresh random value of at least 32 printable ASCII characters without spaces, such as one generated with Python's `secrets.token_urlsafe(32)`. Never store it in a tracked file. The former approval opt-out cannot disable this check.
+- The checked-in VS Code configuration keeps mutations disabled. The server loads local credentials separately for reads.
 - `REMOVED` status requires the word `REMOVE` in `reason`.
 - Budget delta > `GOOGLE_ADS_MAX_DAILY_BUDGET_DELTA_PERCENT` requires `force_large_budget_change=true` AND the token.
 - BROAD-match keywords require `BROAD_OK` in `reason`.

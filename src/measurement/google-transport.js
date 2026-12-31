@@ -5,9 +5,10 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   const {measurement:id, cpfMode, script, queue:queueName} = document.currentScript?.dataset || {};
   if (id !== 'G-7NH6RY78TK') return;
   const stage = cpfMode === 'capture' && /^https:\/\/[0-9a-f]{8}\.hfla-staging-preview\.pages\.dev$/.test(location.origin);
+  const origin = location.origin;
   const live = cpfMode === 'production' &&
-    ['https://happyfacesla.com','https://www.happyfacesla.com'].includes(location.origin);
-  if (!stage && !live) return;
+    ['https://happyfacesla.com','https://www.happyfacesla.com'].includes(origin) &&
+    !location.username && !location.password;
   const disabled = 'ga-disable-' + id;
   const denied = Object.freeze({analytics_storage:'denied',ad_storage:'denied',
     ad_user_data:'denied',ad_personalization:'denied'});
@@ -19,7 +20,24 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
     send_page_view:false, allow_google_signals:false, allow_ad_personalization_signals:false,
     allow_enhanced_conversions:false, page_location:'https://happyfacesla.com'+page, page_referrer:'', page_title:''
   });
-  let active = false, closed = false, ready = false, queue, loader, sink, timer, expiresAt = 0, granted;
+  const settings = Object.freeze({allowedPage, onStop, campaign, id, script, queueName, cpfMode,
+    stage, live, disabled, denied, safety, origin:location.origin});
+  return createGooglePeriod(settings);
+};
+
+// A disabled document can still contain vendor callbacks and unsent batches.
+// Never re-enable it or reuse its queue, loader, collector guards or listeners.
+const createGooglePeriod = (settings, frame) => {
+  'use strict';
+  const {allowedPage, onStop, campaign, id, script, queueName, cpfMode, stage, live, disabled,
+    denied, safety, origin} = settings;
+  const destination = frame ? frame.contentWindow : window;
+  const target = frame ? frame.contentDocument : document;
+  const agent = frame ? destination.navigator : navigator;
+  const LoadEvent = frame ? destination.Event : typeof Event === 'undefined' ? undefined : Event;
+  const attached = () => !frame || (frame.isConnected && frame.contentDocument === target &&
+    frame.contentWindow === destination && destination.origin === origin && destination.location.href === 'about:blank');
+  let active = false, closed = false, ready = false, queue, loader, sink, timer, expiresAt = 0, granted, period;
   const pending = [];
   const waiters = new Set();
   function settle(value){
@@ -42,8 +60,13 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
     settle(false);
     ready = false;
     pending.length = 0;
-    if (live) window[disabled] = true;
+    if (live) {
+      try { destination[disabled] = true; } catch { /* The child may have detached. */ }
+    }
     clearTimeout(timer);
+    window.removeEventListener?.('pageshow',watch);
+    window.removeEventListener?.('storage',storageChanged);
+    document.removeEventListener?.('visibilitychange',watch);
     loader?.remove();
     try { if (queue) queue.length = 0; } catch { /* The queue may have been frozen. */ }
     if (active) {
@@ -51,17 +74,40 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
     }
     active = false;
     seen.clear();
+    frame?.remove();
     onStop?.();
+  }
+  function storageChanged(event){
+    if (event.key === null || event.key === 'hfla_measurement_preference_v4') watch();
+  }
+  function renew(){
+    if (!closed || navigator.globalPrivacyControl === true || location.origin !== origin ||
+        (allowedPage && !allowedPage())) return;
+    if (stage) return createGooglePeriod(settings);
+    if (!live || window[disabled] !== true) return;
+    // A no-src frame inherits this page's policy. Only the pinned script is
+    // loaded, without a Referer. Its disposal cannot navigate the visitor.
+    const child = document.createElement('iframe');
+    child.hidden = true;
+    child.referrerPolicy = 'no-referrer';
+    try {
+      document.body.appendChild(child);
+      if (child.contentDocument && child.contentWindow?.origin === origin &&
+          child.contentWindow.location.href === 'about:blank') return createGooglePeriod(settings,child);
+    } catch { /* Keep intake available without optional measurement. */ }
+    child.remove();
   }
   function valid(){
     if (!active || closed) return false;
     try {
       const saved = JSON.parse(localStorage.getItem('hfla_measurement_preference_v4'));
       const now = Date.now();
-      return navigator.globalPrivacyControl !== true && (!allowedPage || allowedPage()) &&
-        (!live || (!window[disabled] && Object.getOwnPropertyDescriptor(window,queueName)?.value === queue &&
+      return location.origin === origin && attached() && navigator.globalPrivacyControl !== true &&
+        agent.globalPrivacyControl !== true && (!allowedPage || allowedPage()) &&
+        (!live || (!destination[disabled] && Object.getOwnPropertyDescriptor(destination,queueName)?.value === queue &&
           typeof queue.push === 'function' && Object.isExtensible(queue) && (!loader || loader.src === script))) &&
         Number.isSafeInteger(saved?.at) && saved.at <= now && now < expiresAt &&
+        (saved.period === undefined ? 0 : saved.period) === period &&
         saved.at + 180 * 86400000 === expiresAt &&
         Object.keys(denied).every(k => saved.consent[k] === granted[k]);
     } catch { return false; }
@@ -73,31 +119,36 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   // The vendor batch can outlive the command queue. Check current first-party
   // consent at actual egress, including pagehide and cross-tab revocation.
   // Leave other destinations and every first-party request untouched.
+  let guardedFetch, guardedBeacon;
   function guardCollectors(){
-    const nativeFetch = window.fetch, nativeBeacon = navigator.sendBeacon;
+    const nativeFetch = destination.fetch, nativeBeacon = agent.sendBeacon;
     const permits = input => {
       let dest;
       try {
         dest = new URL(typeof input === 'object' && input?.url ? input.url : input, location.origin);
       } catch { return true; } // Native API handles malformed input.
       if (dest.origin === location.origin || !['/g/collect','/measurement/conversion'].includes(dest.pathname)) return true;
-      if (!valid() || dest.searchParams.get('tid') !== id) return false;
+      if (!valid() || dest.searchParams.getAll('tid').length !== 1 || dest.searchParams.get('tid') !== id) return false;
       const adRequest = dest.pathname === '/measurement/conversion' || dest.hostname === 'stats.g.doubleclick.net';
       return !adRequest || (granted.ad_storage === 'granted' && granted.ad_user_data === 'granted');
     };
-    if (typeof nativeFetch === 'function') {
-      window.fetch = function(input, init){
+    if (typeof nativeFetch === 'function' && nativeFetch !== guardedFetch) {
+      guardedFetch = destination.fetch = function(input, init){
         // Never forward a late batch or acknowledge it as accepted.
         if (!permits(input)) return Promise.resolve(new Response(null, {status:403}));
-        return nativeFetch.call(window,input,init);
+        return nativeFetch.call(destination,input,init);
       };
     }
-    if (typeof nativeBeacon === 'function') {
-      navigator.sendBeacon = function(url, data){
-        return permits(url) && nativeBeacon.call(navigator,url,data);
+    if (typeof nativeBeacon === 'function' && nativeBeacon !== guardedBeacon) {
+      guardedBeacon = agent.sendBeacon = function(url, data){
+        return permits(url) && nativeBeacon.call(agent,url,data);
       };
     }
   }
+  // Block late batches even when a production document is replayed on another
+  // origin, or the visitor has not granted consent in this document.
+  if (cpfMode === 'production') guardCollectors();
+  if (!stage && !live) return;
   const command = (...args) => valid() && sink(...args) === true;
   // Fixed destination fields only. No click identifiers, passthrough URLs,
   // response fields or arbitrary query keys in the provider command stream.
@@ -125,7 +176,7 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
     if (closed || ready) return;
     try {
       if (loader.isConnected === false || event?.isTrusted === false ||
-          (typeof Event !== 'undefined' && (!(event instanceof Event) || !event.isTrusted ||
+          (LoadEvent && (!(event instanceof LoadEvent) || !event.isTrusted ||
             event.type !== 'load' || event.target !== loader)) ||
           !start()) return stop();
       watch();
@@ -149,12 +200,13 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
       sink = slot.value;
     }
     if (starting && live) {
-      if (!script || !queueName || queueName in window || window[disabled]) return false;
+      if (!script || !queueName || !attached() || queueName in destination || destination[disabled]) return false;
       queue = [];
-      window[queueName] = queue;
+      destination[queueName] = queue;
       sink = function () { queue.push(arguments); return true; };
     }
     granted = policy.consent;
+    period = policy.period ?? 0;
     expiresAt = policy.expiresAt;
     active = true;
     if (!valid()) { stop(); return false; }
@@ -166,16 +218,16 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
       if (stage && !start()) return false;
       if (live) {
         guardCollectors();
-        loader = document.createElement('script');
+        loader = target.createElement('script');
         loader.async = true;
         loader.referrerPolicy = 'no-referrer';
         loader.src = script;
         loader.onerror = stop;
         loader.onload = loaded;
-        document.head.appendChild(loader);
+        target.head.appendChild(loader);
       }
       window.addEventListener('pageshow',watch);
-      window.addEventListener('storage',e=>{if (e.key === null || e.key === 'hfla_measurement_preference_v4') watch();});
+      window.addEventListener('storage',storageChanged);
       document.addEventListener('visibilitychange',watch);
     }
     watch();
@@ -184,6 +236,10 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   function send(signal){
     if (!valid() || !Object.isFrozen(signal)) return false;
     const {name,lead_id,event_id,transaction_id} = signal;
+    // A page view or action must never be promoted by a reserved key name.
+    // Only the receipt path supplies all three matching identifiers.
+    const quote = ['hfla_quote_submit','generate_lead','hire_face_painter_form_submit'].includes(name);
+    if (quote !== (lead_id !== undefined) || /^ads_conversion_/i.test(name)) return false;
     const params = {send_to:id};
     if (lead_id !== undefined) {
       if (!ready || granted.ad_storage !== 'granted' || granted.ad_user_data !== 'granted' ||
@@ -209,5 +265,5 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
     pending.push(args);
     return true;
   }
-  return Object.freeze({version:1,configure,send,stop,canHandoff,waitForLoad});
+  return Object.freeze({version:1,configure,send,stop,canHandoff,waitForLoad,renew});
 };

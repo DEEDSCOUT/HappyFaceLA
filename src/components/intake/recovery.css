@@ -1,0 +1,25 @@
+dialog[data-attempt-choice] {
+  margin: auto;
+  width: min(26rem, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 1.4rem;
+  background: white;
+  color: #152942;
+  border-radius: 1rem;
+}
+dialog[data-attempt-choice]::backdrop { background: rgb(10 26 53 / 60%); }
+dialog[data-attempt-choice] h2 { font-size: 1.35rem; font-weight: bold; }
+dialog[data-attempt-choice] p { margin-block: .75rem 1rem; }
+dialog[data-attempt-choice] button {
+  display: block;
+  width: 100%;
+  margin-top: .5rem;
+  border-radius: .65rem;
+  min-height: 44px;
+  padding: .65rem;
+  border: 1px solid #476079;
+  cursor: pointer;
+  font-weight: bold;
+}
+dialog[data-attempt-choice] [data-resume] { background: #153962; color: white; }

@@ -97,7 +97,14 @@ export function buildOutcomeMeasurementBrowserPayload(
   input: Omit<BrowserRouteSubmission, 'fetchImpl'>,
 ): Record<string, unknown> {
   routeDefinition(input.routeId);
-  const payload: Record<string, unknown> = { wave4: sanitizeSubmissionAttribution(input.basePayload.wave4) };
+  const raw = input.basePayload.wave4;
+  // An ambiguous landing can have no surviving identifiers. Forward only
+  // the explicit veto, never unreviewed metadata or a positive assertion.
+  const conflict = raw && typeof raw === 'object' &&
+    Object.getOwnPropertyDescriptor(raw, 'attributionConflict')?.value === true;
+  const payload: Record<string, unknown> = { wave4: {
+    ...sanitizeSubmissionAttribution(raw), ...(conflict ? { attributionConflict: true } : {}),
+  } };
   for (const [key, value] of Object.entries(input.basePayload)) {
     if (/^(?:first_|submit_)?(?:gclid|gbraid|wbraid|fbclid|msclkid|referrer|lead_source|campaign(?:_content)?|gad_.*|utm_.*)$/i.test(key)
       || ['wave4', 'lead_id', 'leadId', 'conversion_eligible', 'conversion_permit', 'duplicate', '__proto__'].includes(key)) continue;
@@ -124,9 +131,17 @@ export function createOutcomeMeasurementBrowserSubmitter(
       ? options.mutateSerializedBody(serialized)
       : serialized;
     const fetchImpl = input.fetchImpl ?? globalThis.fetch;
+    // Only the active consent program recognizes its own submission snapshot.
+    // A missing or stale measurement contract never prevents delivery.
+    let contentType = 'application/json';
+    try {
+      if (typeof window !== 'undefined' && window.hflaMeasure?.protectedSubmission?.(input.basePayload.wave4) === true) {
+        contentType = 'application/json; hfla-capture=2';
+      }
+    } catch { /* Preserve the ordinary unversioned request. */ }
     const response = await fetchImpl(route.endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': contentType },
       // WebKit otherwise sends Origin: null for same-origin POST. Never send a path or query.
       mode: 'same-origin', redirect: 'error', referrerPolicy: 'strict-origin',
       body,

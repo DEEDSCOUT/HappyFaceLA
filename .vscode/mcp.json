@@ -6,7 +6,7 @@
       "args": [
         "${workspaceFolder}/tools/gbp_mcp/server.py"
       ],
-      "envFile": "${workspaceFolder}/tools/gbp_mcp/.env.local"
+      "env": { "GBP_ALLOW_MUTATE": "false" }
     },
     "happyfacesla-google-ads": {
       "type": "stdio",
@@ -14,7 +14,7 @@
       "args": [
         "${workspaceFolder}/tools/google_ads_mcp/server.py"
       ],
-      "envFile": "${workspaceFolder}/tools/google_ads_mcp/.env.local"
+      "env": { "GOOGLE_ADS_ALLOW_MUTATE": "false" }
     }
   }
 }

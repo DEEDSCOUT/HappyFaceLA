@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { releaseEnvironment } from './release-assets.mjs';
 import { stage } from './retained-bridge.mjs';
 
 function pinned(name, expected) {
@@ -62,5 +63,5 @@ export async function verifyContact(html, env) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(await verifyContact(readFileSync('dist/contact/index.html', 'utf8'), process.env));
+  console.log(await verifyContact(readFileSync('dist/contact/index.html', 'utf8'), releaseEnvironment(process.env)));
 }
