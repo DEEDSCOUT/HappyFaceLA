@@ -1,40 +1,9 @@
 /**
- * HappyFacesLA Lead Webhook — Google Apps Script
- *
- * Receives lead payloads from the Cloudflare Pages /api/lead function,
- * appends a row to Google Sheets, and sends a Gmail notification.
- *
- * SETUP INSTRUCTIONS
- * ------------------
- * 1. Open https://script.google.com and create a new project.
- *    Name it "HappyFacesLA Lead Webhook".
- *
- * 2. Paste the entire contents of this file into the editor.
- *
- * 3. Create a new Google Sheet (or open the existing leads sheet).
- *    Copy the Sheet ID from its URL:
- *    https://docs.google.com/spreadsheets/d/SHEET_ID_IS_HERE/edit
- *    Paste it into SHEET_ID below.
- *
- * 4. Set NOTIFICATION_EMAIL to the email address that should receive
- *    new-lead notifications.
- *
- * 5. Click Deploy > New deployment.
- *    - Type: Web App
- *    - Execute as: Me
- *    - Who has access: Anyone
- *    Click Deploy and copy the Web App URL.
- *
- * 6. In Cloudflare Pages dashboard:
- *    Settings > Environment variables > Production
- *    Add (or update):
- *      CRM_WEBHOOK_URL = <the Web App URL from step 5>
- *    Also add if not present:
- *      OWNER_NOTIFICATION_EMAIL = <same email as NOTIFICATION_EMAIL>
- *    Redeploy the site so the new variable takes effect.
- *
- * 7. Test by submitting the contact form. The lead should appear in the
- *    sheet and an email should arrive within seconds.
+ * Legacy lead receiver retained for fallback use only.
+ * If separately authorized, configure LEAD_WEBHOOK_SECRET in Script Properties
+ * with a random secret of at least 32 characters. Only a trusted server should
+ * send the matching webhookSecret in the JSON body over HTTPS. Keep this value
+ * out of URLs, client-side forms, lead fields, logs and sheet rows.
  *
  * SHEET COLUMNS (auto-created on first lead if sheet is missing)
  * Lead ID | Submitted At | First Name | Last Name | Phone | Email |
@@ -69,10 +38,32 @@ var LEAD_HEADERS = [
   "Venue Permission Confirmed", "Invoice / COI Need"
 ];
 
+function authorizedWebhook_(token) {
+  var secret = PropertiesService.getScriptProperties().getProperty("LEAD_WEBHOOK_SECRET");
+  if (typeof secret !== "string" || !/^\S{32,256}$/.test(secret) ||
+      typeof token !== "string" || !/^\S{32,256}$/.test(token)) {
+    return false;
+  }
+
+  // Compare all 32 bytes, independent of the first differing character.
+  function digest(value) {
+    return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value, Utilities.Charset.UTF_8);
+  }
+  var expected = digest(secret);
+  var supplied = digest(token);
+  var difference = 0;
+  for (var i = 0; i < 32; i++) {
+    difference |= expected[i] ^ supplied[i];
+  }
+  return difference === 0;
+}
+
 function doPost(e) {
   try {
-    var raw = e.postData ? e.postData.contents : "{}";
-    var payload = JSON.parse(raw);
+    var payload = JSON.parse(e.postData.contents);
+    if (!payload || !authorizedWebhook_(payload.webhookSecret)) {
+      return jsonResponse({ ok: false, error: "Unauthorized" });
+    }
     var lead = payload.lead || {};
     var leadId = payload.leadId || generateId();
     var submittedAt = payload.submittedAt || new Date().toISOString();
@@ -82,9 +73,14 @@ function doPost(e) {
 
     return jsonResponse({ ok: true, leadId: leadId });
   } catch (err) {
-    console.error("Lead webhook error: " + err);
-    return jsonResponse({ ok: false, error: String(err) });
+    // A parse failure can contain a fragment of the request or its secret.
+    return jsonResponse({ ok: false, error: "Lead processing failed" });
   }
+}
+
+function literalCell_(value) {
+  var text = String(value == null ? "" : value);
+  return /^\s*[=+\-@\t\r\n]/.test(text) ? "'" + text : text;
 }
 
 // ── Sheet writer ─────────────────────────────────────────────────────────────
@@ -137,7 +133,7 @@ function appendLeadToSheet(leadId, submittedAt, lead) {
     "Invoice / COI Need": lead.need_invoice_coi || ""
   };
 
-  sheet.appendRow(buildLeadRow(sheet, valuesByHeader));
+  sheet.appendRow(buildLeadRow(sheet, valuesByHeader).map(literalCell_));
 }
 
 function ensureLeadHeader(sheet) {
@@ -148,7 +144,7 @@ function ensureLeadHeader(sheet) {
   });
 
   if (!hasAnyHeader) {
-    sheet.getRange(1, 1, 1, LEAD_HEADERS.length).setValues([LEAD_HEADERS]);
+    sheet.getRange(1, 1, 1, LEAD_HEADERS.length).setValues([LEAD_HEADERS.map(literalCell_)]);
     sheet.getRange(1, 1, 1, LEAD_HEADERS.length).setFontWeight("bold");
     sheet.setFrozenRows(1);
     return;
@@ -173,7 +169,7 @@ function ensureLeadHeader(sheet) {
   }
 
   var appendStartColumn = sheet.getLastColumn() + 1;
-  sheet.getRange(1, appendStartColumn, 1, missingHeaders.length).setValues([missingHeaders]);
+  sheet.getRange(1, appendStartColumn, 1, missingHeaders.length).setValues([missingHeaders.map(literalCell_)]);
   sheet.getRange(1, 1, 1, appendStartColumn + missingHeaders.length - 1).setFontWeight("bold");
   sheet.setFrozenRows(1);
 }

@@ -44,6 +44,7 @@ mcp = FastMCP("happyfacesla-google-ads")
 
 
 def _client():
+    cfg_mod.read_customer_id(CFG)
     return build_client(CFG)
 
 
@@ -60,7 +61,6 @@ def _approved_input(schema: type[_Mutation], payload: dict) -> _Mutation:
 
 def _resolve_campaign(client, name_or_id: str) -> dict[str, Any]:
     """Return campaign + campaign_budget row dict by id or exact-ish name."""
-    cid = CFG.customer_id
     where = (
         f"campaign.id = {int(name_or_id)}"
         if name_or_id.isdigit()
@@ -73,7 +73,7 @@ def _resolve_campaign(client, name_or_id: str) -> dict[str, Any]:
                campaign_budget.amount_micros
         FROM campaign WHERE {where} LIMIT 1
     """
-    rows = gaql.stream_to_dicts(client, cid, q)
+    rows = gaql.stream_to_dicts(client, CFG, q)
     if not rows:
         raise ValueError(f"Campaign not found: {name_or_id}")
     return rows[0]
@@ -148,7 +148,6 @@ def _keyword_historical_metrics_rows(resp: Any) -> list[dict]:
 
 def _run_keyword_historical_metrics(
     client: Any,
-    customer_id: str,
     keywords: list[str],
     geo_target_constants: list[str],
     language_id: str,
@@ -156,6 +155,7 @@ def _run_keyword_historical_metrics(
     include_adult_keywords: bool,
 ) -> list[dict]:
     """Execute one KeywordPlanIdeaService historical metrics request."""
+    customer_id = cfg_mod.read_customer_id(CFG)
     gas = client.get_service("GoogleAdsService")
     kpis = client.get_service("KeywordPlanIdeaService")
     req = client.get_type("GenerateKeywordHistoricalMetricsRequest")
@@ -184,20 +184,21 @@ def google_ads_health_check() -> dict:
 def google_ads_gaql_query(query: str, customer_id: Optional[str] = None) -> list[dict]:
     """Run a read-only GAQL SELECT. Rejects DML / multi-statement."""
     safe = gaql.assert_read_only(query)
-    cid = (customer_id or CFG.customer_id).replace("-", "")
-    return gaql.stream_to_dicts(_client(), cid, safe)
+    cfg_mod.read_customer_id(CFG, customer_id)
+    gaql.assert_customer_scope(CFG, safe)
+    return gaql.stream_to_dicts(_client(), CFG, safe)
 
 
 @mcp.tool()
 def google_ads_account_summary() -> list[dict]:
     """Account name, currency, tz, conversion-tracking settings."""
-    return gaql.stream_to_dicts(_client(), CFG.customer_id, diagnostics.Q_CUSTOMER)
+    return gaql.stream_to_dicts(_client(), CFG, diagnostics.Q_CUSTOMER)
 
 
 @mcp.tool()
 def google_ads_campaigns() -> list[dict]:
     """All campaigns: status, channel, budget, bid strategy, optimization score."""
-    return gaql.stream_to_dicts(_client(), CFG.customer_id, diagnostics.Q_CAMPAIGNS)
+    return gaql.stream_to_dicts(_client(), CFG, diagnostics.Q_CAMPAIGNS)
 
 
 @mcp.tool()
@@ -206,9 +207,8 @@ def google_ads_campaign_diagnostics(
 ) -> dict:
     """Targeted diagnosis of a single campaign — defaults to Kids Party Face Painting."""
     client = _client()
-    cid = CFG.customer_id
     name_lc = campaign_name.lower()
-    camps = gaql.stream_to_dicts(client, cid, diagnostics.Q_CAMPAIGNS)
+    camps = gaql.stream_to_dicts(client, CFG, diagnostics.Q_CAMPAIGNS)
     match = [
         c for c in camps if name_lc in (c.get("campaign", {}).get("name") or "").lower()
     ]
@@ -221,7 +221,7 @@ def google_ads_campaign_diagnostics(
     camp_id = camp["campaign"]["id"]
     asset_groups = gaql.stream_to_dicts(
         client,
-        cid,
+        CFG,
         f"""
         SELECT asset_group.id, asset_group.name, asset_group.status, asset_group.final_urls
         FROM asset_group WHERE campaign.id = {int(camp_id)}
@@ -229,7 +229,7 @@ def google_ads_campaign_diagnostics(
     )
     signals = gaql.stream_to_dicts(
         client,
-        cid,
+        CFG,
         f"""
         SELECT asset_group.id, asset_group_signal.search_theme.text, asset_group_signal.audience.audience
         FROM asset_group_signal WHERE campaign.id = {int(camp_id)}
@@ -237,18 +237,18 @@ def google_ads_campaign_diagnostics(
     )
     locs = gaql.stream_to_dicts(
         client,
-        cid,
+        CFG,
         f"""
         SELECT campaign_criterion.location.geo_target_constant, campaign_criterion.negative
         FROM campaign_criterion WHERE campaign.id = {int(camp_id)} AND campaign_criterion.type = 'LOCATION'
     """,
     )
-    actions = gaql.stream_to_dicts(client, cid, diagnostics.Q_CONVERSION_ACTIONS)
+    actions = gaql.stream_to_dicts(client, CFG, diagnostics.Q_CONVERSION_ACTIONS)
     customer_goals = gaql.stream_to_dicts(
-        client, cid, diagnostics.Q_CUSTOMER_CONV_GOALS
+        client, CFG, diagnostics.Q_CUSTOMER_CONV_GOALS
     )
     campaign_goals = gaql.stream_to_dicts(
-        client, cid, diagnostics.Q_CAMPAIGN_CONV_GOALS
+        client, CFG, diagnostics.Q_CAMPAIGN_CONV_GOALS
     )
     notes = diagnostics.diagnose_conversion_tracking(actions, customer_goals)
     return {
@@ -276,7 +276,7 @@ def google_ads_campaign_diagnostics(
 @mcp.tool()
 def google_ads_conversion_actions() -> list[dict]:
     return gaql.stream_to_dicts(
-        _client(), CFG.customer_id, diagnostics.Q_CONVERSION_ACTIONS
+        _client(), CFG, diagnostics.Q_CONVERSION_ACTIONS
     )
 
 
@@ -285,10 +285,10 @@ def google_ads_conversion_goals() -> dict:
     client = _client()
     return {
         "customer": gaql.stream_to_dicts(
-            client, CFG.customer_id, diagnostics.Q_CUSTOMER_CONV_GOALS
+            client, CFG, diagnostics.Q_CUSTOMER_CONV_GOALS
         ),
         "campaign": gaql.stream_to_dicts(
-            client, CFG.customer_id, diagnostics.Q_CAMPAIGN_CONV_GOALS
+            client, CFG, diagnostics.Q_CAMPAIGN_CONV_GOALS
         ),
     }
 
@@ -296,7 +296,7 @@ def google_ads_conversion_goals() -> dict:
 @mcp.tool()
 def google_ads_pmax_asset_groups() -> list[dict]:
     return gaql.stream_to_dicts(
-        _client(), CFG.customer_id, diagnostics.Q_ASSET_GROUP_ASSETS
+        _client(), CFG, diagnostics.Q_ASSET_GROUP_ASSETS
     )
 
 
@@ -310,12 +310,12 @@ def google_ads_assets() -> list[dict]:
                asset.youtube_video_asset.youtube_video_title
         FROM asset
     """
-    return gaql.stream_to_dicts(_client(), CFG.customer_id, q)
+    return gaql.stream_to_dicts(_client(), CFG, q)
 
 
 @mcp.tool()
 def google_ads_locations() -> list[dict]:
-    return gaql.stream_to_dicts(_client(), CFG.customer_id, diagnostics.Q_LOCATIONS)
+    return gaql.stream_to_dicts(_client(), CFG, diagnostics.Q_LOCATIONS)
 
 
 @mcp.tool()
@@ -375,15 +375,14 @@ def google_ads_keyword_historical_metrics(
     if not cleaned_keywords:
         raise ValueError("keywords must include at least one non-empty value")
 
+    cid = cfg_mod.read_customer_id(CFG, customer_id)
     client = _client()
-    cid = (customer_id or CFG.customer_id).replace("-", "")
     geo_rns = [
         _as_geo_target_constant_rn(client, geo) for geo in (geo_target_constants or [])
     ]
 
     rows = _run_keyword_historical_metrics(
         client=client,
-        customer_id=cid,
         keywords=cleaned_keywords,
         geo_target_constants=geo_rns,
         language_id=language_id,
@@ -396,7 +395,6 @@ def google_ads_keyword_historical_metrics(
         for geo_rn in geo_rns:
             geo_rows = _run_keyword_historical_metrics(
                 client=client,
-                customer_id=cid,
                 keywords=cleaned_keywords,
                 geo_target_constants=[geo_rn],
                 language_id=language_id,
@@ -428,10 +426,9 @@ def google_ads_keyword_historical_metrics(
 @mcp.tool()
 def google_ads_keywords_and_negatives() -> dict:
     client = _client()
-    cid = CFG.customer_id
     kw = gaql.stream_to_dicts(
         client,
-        cid,
+        CFG,
         """
         SELECT ad_group.id, ad_group.name, ad_group_criterion.criterion_id,
                ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
@@ -441,7 +438,7 @@ def google_ads_keywords_and_negatives() -> dict:
     )
     neg = gaql.stream_to_dicts(
         client,
-        cid,
+        CFG,
         """
         SELECT campaign.id, campaign.name,
                campaign_criterion.keyword.text, campaign_criterion.keyword.match_type,
@@ -456,8 +453,10 @@ def google_ads_keywords_and_negatives() -> dict:
 def google_ads_change_history() -> list[dict]:
     try:
         return gaql.stream_to_dicts(
-            _client(), CFG.customer_id, diagnostics.Q_CHANGE_EVENTS
+            _client(), CFG, diagnostics.Q_CHANGE_EVENTS
         )
+    except cfg_mod.CustomerScopeError:
+        raise
     except Exception as exc:
         return [{"error": str(exc)}]
 
@@ -742,7 +741,7 @@ def google_ads_update_conversion_action(payload: dict) -> dict:
     rn = f"customers/{CFG.customer_id}/conversionActions/{inp.conversion_action_id}"
     before_rows = gaql.stream_to_dicts(
         client,
-        CFG.customer_id,
+        CFG,
         f"""
         SELECT conversion_action.id, conversion_action.name, conversion_action.status,
                conversion_action.category, conversion_action.type, conversion_action.origin,
@@ -824,7 +823,7 @@ def google_ads_update_customer_conversion_goal(payload: dict) -> dict:
     client = _client()
     rn = f"customers/{CFG.customer_id}/customerConversionGoals/{inp.category}~{inp.origin}"
     before = gaql.stream_to_dicts(
-        client, CFG.customer_id, diagnostics.Q_CUSTOMER_CONV_GOALS
+        client, CFG, diagnostics.Q_CUSTOMER_CONV_GOALS
     )
     with mutations.with_safety(
         CFG,
@@ -876,7 +875,7 @@ def google_ads_update_campaign_conversion_goals(payload: dict) -> dict:
     camp = _resolve_campaign(client, inp.campaign_name_or_id)
     camp_id = camp["campaign"]["id"]
     before = gaql.stream_to_dicts(
-        client, CFG.customer_id, diagnostics.Q_CAMPAIGN_CONV_GOALS
+        client, CFG, diagnostics.Q_CAMPAIGN_CONV_GOALS
     )
     with mutations.with_safety(
         CFG,
@@ -1004,7 +1003,7 @@ def google_ads_create_search_campaign(payload: dict) -> dict:
         budget_name = f"Budget for {inp.name}"
         existing_budgets = gaql.stream_to_dicts(
             client,
-            CFG.customer_id,
+            CFG,
             f"SELECT campaign_budget.resource_name, campaign_budget.name "
             f"FROM campaign_budget "
             f"WHERE campaign_budget.name = '{budget_name}' "
@@ -1291,7 +1290,7 @@ def google_ads_update_locations(payload: dict) -> dict:
     camp_rn = f"customers/{CFG.customer_id}/campaigns/{camp_id}"
     before = gaql.stream_to_dicts(
         client,
-        CFG.customer_id,
+        CFG,
         f"""
         SELECT campaign_criterion.resource_name, campaign_criterion.location.geo_target_constant
         FROM campaign_criterion WHERE campaign.id = {int(camp_id)} AND campaign_criterion.type = 'LOCATION'

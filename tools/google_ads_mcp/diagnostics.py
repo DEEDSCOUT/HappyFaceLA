@@ -343,20 +343,19 @@ def build_report(cfg: Config, data: dict[str, list[dict]]) -> str:
 
 
 def fetch_all(client, cfg: Config) -> dict[str, list[dict]]:
-    cid = cfg.customer_id
     data: dict[str, list[dict]] = {
-        "customer": stream_to_dicts(client, cid, Q_CUSTOMER),
-        "campaigns": stream_to_dicts(client, cid, Q_CAMPAIGNS),
-        "conversion_actions": stream_to_dicts(client, cid, Q_CONVERSION_ACTIONS),
-        "customer_goals": stream_to_dicts(client, cid, Q_CUSTOMER_CONV_GOALS),
-        "campaign_goals": stream_to_dicts(client, cid, Q_CAMPAIGN_CONV_GOALS),
-        "asset_group_assets": stream_to_dicts(client, cid, Q_ASSET_GROUP_ASSETS),
-        "signals": stream_to_dicts(client, cid, Q_ASSET_GROUP_SIGNALS),
-        "locations": stream_to_dicts(client, cid, Q_LOCATIONS),
+        "customer": stream_to_dicts(client, cfg, Q_CUSTOMER),
+        "campaigns": stream_to_dicts(client, cfg, Q_CAMPAIGNS),
+        "conversion_actions": stream_to_dicts(client, cfg, Q_CONVERSION_ACTIONS),
+        "customer_goals": stream_to_dicts(client, cfg, Q_CUSTOMER_CONV_GOALS),
+        "campaign_goals": stream_to_dicts(client, cfg, Q_CAMPAIGN_CONV_GOALS),
+        "asset_group_assets": stream_to_dicts(client, cfg, Q_ASSET_GROUP_ASSETS),
+        "signals": stream_to_dicts(client, cfg, Q_ASSET_GROUP_SIGNALS),
+        "locations": stream_to_dicts(client, cfg, Q_LOCATIONS),
         "changes": [],
     }
     try:
-        data["changes"] = stream_to_dicts(client, cid, Q_CHANGE_EVENTS)
+        data["changes"] = stream_to_dicts(client, cfg, Q_CHANGE_EVENTS)
     except Exception:  # change_event requires special perms sometimes
         data["changes"] = []
     return data

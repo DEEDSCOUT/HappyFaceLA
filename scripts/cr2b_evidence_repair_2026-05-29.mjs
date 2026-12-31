@@ -462,4 +462,24 @@ function main() {
   console.log(`Summary written to ${summaryPath}`);
 }
 
-main();
+// A preview cannot evaluate the formulas without changing the test sheet.
+// Keep all Workspace calls and local file writes inside the approved path.
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (!args.length || (args.length === 1 && args[0] === '--dry-run')) {
+    console.log([
+      'DRY-RUN (offline) — no spreadsheet access or file writes.',
+      `Read 72 cases from ${evidenceTab}!A2:R73.`,
+      `For each case, update ${testTab}!W6:W17, Y8, Y9 and W19 and read formula results.`,
+      `Write results to ${evidenceTab}!S2:AN73 in 8-row batches and set C61:C67 to Yes.`,
+      'Reset the test inputs to baseline and check S2:T73 and AK2:AK73.',
+      'Write the local summary cr2b_fix_2026-05-29_summary.json.',
+      'Only with written owner approval, use --apply --owner-approved.'
+    ].join('\n'));
+  } else if (args.length === 2 && args.includes('--apply') && args.includes('--owner-approved')) {
+    main();
+  } else {
+    console.error('Invalid arguments. Use --dry-run or, with written approval, --apply --owner-approved.');
+    process.exitCode = 2;
+  }
+}

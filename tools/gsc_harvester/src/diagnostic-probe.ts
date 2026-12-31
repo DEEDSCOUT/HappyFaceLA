@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { resolveMcpRuntime } from "./runtime-config.js";
+import { basename } from "node:path";
+import { createMcpTransport, resolveMcpRuntime } from "./runtime-config.js";
 import { normalizeSitemapStatus } from "./transform.js";
 
 type JsonMap = Record<string, unknown>;
@@ -221,7 +221,7 @@ async function main(): Promise<void> {
     }
   );
 
-  const transport = new StdioClientTransport({
+  const transport = createMcpTransport({
     command: args.mcpCommand,
     args: args.mcpArgs,
     env: {
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
 
     const output = {
       baselineCommand: {
-        command: args.mcpCommand,
+        command: basename(args.mcpCommand),
         args: args.mcpArgs
       },
       server: {
@@ -302,7 +302,7 @@ async function main(): Promise<void> {
     const err = error instanceof Error ? error : new Error(String(error));
     const output = {
       baselineCommand: {
-        command: args.mcpCommand,
+        command: basename(args.mcpCommand),
         args: args.mcpArgs
       },
       server: {

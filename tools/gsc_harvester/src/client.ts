@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { createMcpTransport } from "./runtime-config.js";
 
 import { logger } from "./logger.js";
 import type {
@@ -54,21 +54,9 @@ export class GscMcpClient {
       }
     );
 
-    const transport = new StdioClientTransport(
-      this.connection.env
-        ? {
-            command: this.connection.command,
-            args: this.connection.args,
-            env: this.connection.env
-          }
-        : {
-            command: this.connection.command,
-            args: this.connection.args
-          }
-    );
-
+    const transport = createMcpTransport(this.connection);
     await this.client.connect(transport);
-    logger.info({ command: this.connection.command, args: this.connection.args }, "Connected to MCP server");
+    logger.info("Connected to MCP server");
   }
 
   public async listTools(): Promise<ToolSchemaInfo[]> {

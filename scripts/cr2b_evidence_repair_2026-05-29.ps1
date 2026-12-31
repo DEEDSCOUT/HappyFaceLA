@@ -1,11 +1,28 @@
 $ErrorActionPreference = 'Stop'
 
+# Check literal arguments before configuring Workspace or running any repair.
+# Parameter binding would also accept abbreviated switch names.
+if ($args.Count -eq 0 -or ($args.Count -eq 1 -and [string]::Equals($args[0], '--dry-run'))) {
+    Write-Output 'DRY-RUN (offline) - no spreadsheet access or file writes.'
+    Write-Output 'Read 72 cases from CR2B_REGRESSION_EVIDENCE!A2:R73.'
+    Write-Output 'For each case, replace 03_INTERNAL_QUOTE_TRAVEL_TEST_CR2B!W6:Y19 and read formula results.'
+    Write-Output 'Write results to CR2B_REGRESSION_EVIDENCE!S2:AN73 and set C61:C67 to Yes in one batch.'
+    Write-Output 'Reset the test inputs to baseline and check S2:T73 and AK2:AK73.'
+    Write-Output 'Write the local summary cr2b_fix_2026-05-29_summary.json.'
+    Write-Output 'Only with written owner approval, use --apply --owner-approved.'
+    return
+}
+if ($args.Count -ne 2 -or $args[0] -isnot [string] -or $args[1] -isnot [string] -or
+    -not (($args[0].Equals('--apply') -and $args[1].Equals('--owner-approved')) -or
+          ($args[1].Equals('--apply') -and $args[0].Equals('--owner-approved')))) {
+    throw 'Invalid arguments. Use --dry-run or, with written approval, --apply --owner-approved.'
+}
+
 $spreadsheetId = '1RVCOE7mkGxu4YS18TmJhu3btxUQ1S26zFPDHs52kw9Q'
 $testTab = '03_INTERNAL_QUOTE_TRAVEL_TEST_CR2B'
 $evidenceTab = 'CR2B_REGRESSION_EVIDENCE'
 $timestampValue = '2026-05-29'
 $gwsRunJs = 'C:\Users\shawn\AppData\Roaming\npm\node_modules\@googleworkspace\cli\run.js'
-$env:GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE = 'C:\Users\shawn\.local\share\google-workspace-mcp\credentials\info_at_happyfacesla_dot_com.json'
 
 function Invoke-GwsJson {
     param(
@@ -13,9 +30,15 @@ function Invoke-GwsJson {
     )
 
     $previousErrorActionPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $raw = & node $gwsRunJs @GwsArgs --format json 2>&1
-    $ErrorActionPreference = $previousErrorActionPreference
+    $previousCredentialsFile = $env:GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE
+    try {
+        $env:GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE = 'C:\Users\shawn\.local\share\google-workspace-mcp\credentials\info_at_happyfacesla_dot_com.json'
+        $ErrorActionPreference = 'Continue'
+        $raw = & node $gwsRunJs @GwsArgs --format json 2>&1
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+        $env:GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE = $previousCredentialsFile
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "gws failed ($LASTEXITCODE): $($GwsArgs -join ' ')`n$raw"
     }

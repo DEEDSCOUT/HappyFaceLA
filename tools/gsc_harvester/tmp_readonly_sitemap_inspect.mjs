@@ -1,10 +1,11 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { tsImport } from "tsx/esm/api";
+
+const { createMcpTransport, resolveMcpRuntime } = await tsImport("./src/runtime-config.ts", import.meta.url);
 
 const client = new Client({ name: "readonly-sitemap-inspect", version: "1.0.0" }, { capabilities: {} });
-const transport = new StdioClientTransport({
-  command: "uvx",
-  args: ["--from", "mcp-search-console==0.3.2", "mcp-search-console"],
+const transport = createMcpTransport({
+  ...resolveMcpRuntime(process.env.GSC_MCP_COMMAND, process.env.GSC_MCP_ARGS_JSON),
   env: process.env
 });
 

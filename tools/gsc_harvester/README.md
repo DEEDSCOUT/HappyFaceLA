@@ -27,25 +27,26 @@ cd tools/gsc_harvester
 npm install
 ```
 
-1. Copy `.env.example` to `.env` and update values.
+When preparing local configuration from `.env.example`, omit the legacy
+`GSC_MCP_COMMAND=uvx` assignment. The launcher resolves its trusted default directly.
 
 ## Approved MCP Runtime (Operational)
 
-The approved Happy Faces LA operational MCP server invocation is pinned to a fixed release:
+Install the native `uvx` executable in the OS account's `.local/bin` directory
+(`uvx.exe` on Windows). Use a direct installation without symlinks or directory junctions.
+Leave `GSC_MCP_COMMAND` and `--mcpCommand` unset, or supply that exact canonical absolute path.
+Bare names and PATH lookups are disabled.
 
-```bash
-uvx --from "mcp-search-console==0.3.2" mcp-search-console
-```
-
-`harvest` enforces this pin by default. Unpinned `mcp-search-console` invocations are rejected unless
-`GSC_ALLOW_UNPINNED_MCP_FOR_DIAGNOSTIC=true` is explicitly set for diagnostic/development-only use.
+All launches use the argument array `["--from", "mcp-search-console==0.3.2", "mcp-search-console"]`
+with the shell disabled. The diagnostic version check accepts a legacy override, but every launch
+still requires this exact package pin and executable.
 
 ## Step 1 - Discover Exact MCP Tool Schemas
 
 Run:
 
 ```bash
-npm run discover -- --mcpCommand=uvx --mcpArgsJson='["--from","mcp-search-console==0.3.2","mcp-search-console"]'
+npm run discover
 ```
 
 This prints matching tool names and input schemas so you can set:
@@ -57,7 +58,7 @@ This prints matching tool names and input schemas so you can set:
 ## Step 2 - Run Harvester Pipeline
 
 ```bash
-npm run harvest -- --siteUrl=sc-domain:happyfacesla.com --mcpCommand=uvx --mcpArgsJson='["--from","mcp-search-console==0.3.2","mcp-search-console"]'
+npm run harvest -- --siteUrl=sc-domain:happyfacesla.com
 ```
 
 Read-only safety note:
