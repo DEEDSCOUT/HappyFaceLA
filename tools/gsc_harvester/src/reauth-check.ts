@@ -1,6 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { resolveMcpRuntime } from "./runtime-config.js";
+import { createMcpTransport, resolveMcpRuntime } from "./runtime-config.js";
 
 type JsonMap = Record<string, unknown>;
 
@@ -55,7 +54,7 @@ async function main(): Promise<void> {
   );
 
   await client.connect(
-    new StdioClientTransport({
+    createMcpTransport({
       command: cfg.command,
       args: cfg.args,
       env: {

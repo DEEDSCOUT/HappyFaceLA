@@ -12,7 +12,7 @@ Local MCP server exposing the Google Ads API to GitHub Copilot in VS Code.
 |---|---|
 | `server.py` | FastMCP entry point with all read/write tools |
 | `config.py` | Loads `.env.local`; exposes secret redactor |
-| `auth.py` | Health check (`list_accessible_customers`) |
+| `auth.py` | Health check for the configured customer |
 | `google_ads_client.py` | SDK client builder |
 | `gaql.py` | GAQL read-only guard + stream helper |
 | `diagnostics.py` | GAQL queries + Markdown report generator |
@@ -81,6 +81,15 @@ and create a fresh Desktop app client before running this script.
 2. Ask Copilot to call `google_ads_health_check` first.
 
 ## Read tools
+
+Only `GOOGLE_ADS_CUSTOMER_ID` authorizes reads. Use ten ASCII digits or the
+`XXX-XXX-XXXX` display format. Omit the optional customer ID on GAQL and keyword
+requests or supply that same ID. An empty string is invalid.
+`GOOGLE_ADS_LOGIN_CUSTOMER_ID` identifies a manager for authentication only.
+The health check queries the configured customer directly. It does not list
+accessible accounts. GAQL account hierarchy queries are disabled.
+In GAQL filters, use `customer.id` with `=` or a single-value `IN` list
+containing the configured ten-digit ID.
 
 `google_ads_health_check`, `google_ads_gaql_query`, `google_ads_account_summary`,
 `google_ads_campaigns`, `google_ads_campaign_diagnostics`,

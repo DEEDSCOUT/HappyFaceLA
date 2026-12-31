@@ -1,6 +1,5 @@
 // Stripe Product/Price/Payment Link Setup
-// Reads STRIPE_SECRET_KEY from .env.local silently.
-// Does NOT print, reveal, or log the key value.
+// Default to an offline plan. Only an approved run may load the local key or SDK.
 
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
@@ -28,23 +27,6 @@ function loadEnvLocal() {
   return env;
 }
 
-const env = loadEnvLocal();
-const STRIPE_SECRET_KEY = env.STRIPE_SECRET_KEY;
-
-if (!STRIPE_SECRET_KEY) {
-  console.error("❌ STRIPE_SECRET_KEY not found in .env.local");
-  process.exit(1);
-}
-
-// Verify key prefix only, never print full key
-const keyPrefix = STRIPE_SECRET_KEY.slice(0, 7);
-console.log(`🔑 Stripe mode: live`);
-
-import Stripe from "stripe";
-const stripe = new Stripe(STRIPE_SECRET_KEY, {
-  apiVersion: "2026-05-27.dahlia",
-});
-
 const PRODUCT_NAME = "Happy Faces LA Booking Deposit";
 const DEPOSIT_AMOUNT = 5000; // $50.00 USD in cents
 const PRODUCT_METADATA = {
@@ -56,7 +38,7 @@ const PRODUCT_METADATA = {
 
 // ── Step 4: Create or verify product ──────────────────────────────────────
 
-async function findOrCreateProduct() {
+async function findOrCreateProduct(stripe) {
   // Search for existing product by metadata
   const existing = await stripe.products.search({
     query: `active:\"true\" AND metadata[\"payment_type\"]:\"booking_deposit\"`,
@@ -82,7 +64,7 @@ async function findOrCreateProduct() {
 
 // ── Step 4: Create or verify price ────────────────────────────────────────
 
-async function findOrCreatePrice(productId) {
+async function findOrCreatePrice(stripe, productId) {
   // Search for existing price on this product
   const prices = await stripe.prices.list({
     product: productId,
@@ -114,7 +96,7 @@ async function findOrCreatePrice(productId) {
 
 // ── Step 5: Create or verify reusable payment link ────────────────────────
 
-async function findOrCreatePaymentLink(priceId) {
+async function findOrCreatePaymentLink(stripe, priceId) {
   // Search for existing payment link for this price
   const links = await stripe.paymentLinks.list({
     active: true,
@@ -130,11 +112,8 @@ async function findOrCreatePaymentLink(priceId) {
     );
     if (matches) {
       console.log(`🔗 Payment link exists`);
-      console.log(`   Live mode: YES`);
       console.log(`   Reusable: ${link.after_completion?.type === "redirect" ? "YES" : "check metadata"}`);
       console.log(`   Amount: $${(DEPOSIT_AMOUNT / 100).toFixed(2)} USD`);
-      console.log(`   URL: https://buy.stripe.com/***`);
-      // Only print masked URL, never full
       return link;
     }
   }
@@ -157,65 +136,53 @@ async function findOrCreatePaymentLink(priceId) {
   });
 
   console.log(`🔗 Payment link created`);
-  console.log(`   Live mode: YES`);
   console.log(`   Reusable: YES`);
   console.log(`   Amount: $${(DEPOSIT_AMOUNT / 100).toFixed(2)} USD`);
-  console.log(`   URL: https://buy.stripe.com/***`);
   return paymentLink;
 }
 
 // ── Run ────────────────────────────────────────────────────────────────────
 
-async function main() {
-  console.log("🔍 Stripe mode: live");
-  console.log("");
-
-  try {
-    // Verify API connectivity via product search (restricted key compatible)
-    console.log("✅ Verifying API connectivity...");
-
-    // Step 4: Product
-    const product = await findOrCreateProduct();
-    console.log(`   Product exists: YES`);
-    console.log("");
-
-    // Step 4: Price
-    const price = await findOrCreatePrice(product.id);
-    console.log(`   Price exists: YES`);
-    console.log("");
-
-    // Step 5: Payment Link
-    const link = await findOrCreatePaymentLink(price.id);
-    console.log(`   Payment Link exists: YES`);
-    console.log("");
-
-    // ── Summary ──
-    console.log("═══════════════════════════════════════");
-    console.log("📋 SUMMARY");
-    console.log("═══════════════════════════════════════");
-    console.log(`Stripe mode: live`);
-    console.log(`Product exists: YES`);
-    console.log(`Price exists: YES`);
-    console.log(`Payment Link exists: YES`);
-    console.log(`Webhook configured locally: ${env.STRIPE_WEBHOOK_SECRET ? "YES" : "NO"}`);
-    console.log(`Amount: $50.00 USD`);
-    console.log(`URL: https://buy.stripe.com/***`);
-    console.log("═══════════════════════════════════════");
-    console.log("");
-    console.log("✅ Setup complete. No live charges created. No payouts triggered. No refunds issued.");
-  } catch (err) {
-    console.error("❌ Stripe API error:", err.message);
-    if (err.type) {
-      console.error(`   Error type: ${err.type}`);
-    }
-    if (err.code) {
-      console.error(`   Error code: ${err.code}`);
-    }
-    if (err.statusCode) {
-      console.error(`   HTTP status: ${err.statusCode}`);
-    }
-    process.exit(1);
-  }
+async function createStripeClient(key) {
+  const { default: Stripe } = await import("stripe");
+  return new Stripe(key, { apiVersion: "2026-05-27.dahlia" });
 }
 
-main();
+export async function runSetup(args, readConfig = loadEnvLocal, createClient = createStripeClient) {
+  if (args.length === 0 || (args.length === 1 && args[0] === "--dry-run")) {
+    console.log("Dry run. No credentials loaded or Stripe API calls made.");
+    console.log("Plan to reuse or create the booking deposit product, a one-time USD 50 price and a reusable card payment link.");
+    console.log("Apply requires --apply --owner-approved. A live key also requires --live.");
+    return;
+  }
+
+  const flags = new Set(args);
+  if (flags.size !== args.length || !flags.has("--apply") || !flags.has("--owner-approved") ||
+      args.some((arg) => !["--apply", "--owner-approved", "--live"].includes(arg))) {
+    throw new Error("Refusing Stripe setup. Use --dry-run or --apply --owner-approved [--live].");
+  }
+
+  const key = readConfig().STRIPE_SECRET_KEY;
+  const mode = typeof key === "string" && /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.exec(key)?.[1];
+  if (!mode || (mode === "live") !== flags.has("--live")) {
+    throw new Error("Refusing Stripe setup. A valid key matching the approved mode is required.");
+  }
+
+  const stripe = await createClient(key);
+  console.log("Approved Stripe setup in " + mode + " mode.");
+  const product = await findOrCreateProduct(stripe);
+  const price = await findOrCreatePrice(stripe, product.id);
+  await findOrCreatePaymentLink(stripe, price.id);
+  console.log("Setup complete. No charges, payouts or refunds requested.");
+}
+
+if (import.meta.main) {
+  runSetup(process.argv.slice(2)).catch((error) => {
+    // Do not echo raw SDK responses, configuration or secret values.
+    const reason = error instanceof Error && error.message.startsWith("Refusing Stripe setup.")
+      ? error.message
+      : "Stripe setup failed. Check local configuration and reconcile any partial setup before retrying.";
+    console.error(reason);
+    process.exitCode = 1;
+  });
+}
