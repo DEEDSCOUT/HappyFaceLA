@@ -167,7 +167,7 @@ export const onRequest = async (context: any): Promise<Response> => {
         const parsed: unknown = JSON.parse(text);
         // Consent must have exactly one meaning before any fields are used.
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
-            ("honeypot" in parsed && typeof parsed.honeypot !== "string") || hasDuplicateKeys(text, parsed)) {
+            !("honeypot" in parsed) || typeof parsed.honeypot !== "string" || hasDuplicateKeys(text, parsed)) {
             return json({ ok: false, error: "Invalid JSON payload" }, 400);
         }
         input = parsed as Record<string, unknown>;
@@ -178,8 +178,9 @@ export const onRequest = async (context: any): Promise<Response> => {
         return json({ ok: false, error: message }, status);
     }
 
-    // Honeypot — silently succeed so bots don't know they were caught
-    if (normalizeString(input.honeypot)) {
+    // The form always sends the raw empty field. Silently discard any fill,
+    // including whitespace, before forwarding a notification.
+    if (input.honeypot !== "") {
         return json({ ok: true, submissionId: crypto.randomUUID() });
     }
 
