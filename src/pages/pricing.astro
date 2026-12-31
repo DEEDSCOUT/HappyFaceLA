@@ -3,26 +3,9 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import PageIntro from "../components/sections/PageIntro.astro";
 import QuoteForm from "../components/conversion/QuoteForm.astro";
-import { serviceJsonLd, faqJsonLd } from "../utils/schema";
+import { serviceJsonLd } from "../utils/schema";
 
 const canonicalPath = "/pricing/";
-const pricingFaqs = [
-  {
-    question: "Do you publish exact pricing online?",
-    answer:
-      "Pricing is provided in your personalized quote based on your event date, location, guest count, service mix, and number of artists needed. Package and add-on prices are confirmed by quote.",
-  },
-  {
-    question: "What affects event pricing?",
-    answer:
-      "Date demand, travel, duration, add-ons, and staffing all affect final quote totals.",
-  },
-  {
-    question: "How do retainers work?",
-    answer:
-      "No payment is required when you submit a quote request. Happy Faces LA will confirm availability and send your official quote. If an Availability Hold is offered, a 20% retainer may be authorized only after quote review. Your booking is not confirmed until Happy Faces LA confirms artist availability and sends confirmation.",
-  },
-];
 ---
 
 <BaseLayout
@@ -34,7 +17,6 @@ const pricingFaqs = [
       "Party Entertainment Pricing",
       `https://happyfacesla.com${canonicalPath}`,
     ),
-    faqJsonLd(pricingFaqs),
   ]}
 >
   <Breadcrumbs
