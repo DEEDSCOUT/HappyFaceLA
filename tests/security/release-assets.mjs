@@ -12,6 +12,14 @@ const preview = Object.freeze({
 });
 test('only the named isolated Pages review branch selects the real five-step planner', () => {
   assert.equal(releaseEnvironment(preview).HFLA_INTAKE_V2_ENABLED, 'true');
+  const enabled = { ...preview, HFLA_INTAKE_V2_ENABLED: 'true' };
+  assert.deepEqual(releaseEnvironment(enabled), enabled);
+  for (const flag of ['false', 'TRUE', '', ' true ', true, undefined]) {
+    assert.throws(() => releaseEnvironment({ ...preview, HFLA_INTAKE_V2_ENABLED: flag }), /review build/);
+  }
+  assert.throws(() => releaseEnvironment({ ...enabled, HFLA_LOCAL_DEMO: '1' }), /review build/);
+  assert.throws(() => releaseEnvironment({ ...enabled, PUBLIC_TURNSTILE_SITE_KEY: '' }), /review build/);
+  assert.throws(() => releaseEnvironment({ ...enabled, CF_PAGES_BRANCH: 'main', HFLA_PRE_CARRIER: '1' }), /historical/i);
   for (const branch of ['main', 'review', preview.CF_PAGES_BRANCH + '-untrusted']) {
     const env = {...preview, CF_PAGES_BRANCH:branch};
     assert.deepEqual(releaseEnvironment(env), env);

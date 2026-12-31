@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { checkTap, childEnvironment } from './verify-release-checks.mjs';
 
 const versions = {
@@ -26,7 +26,11 @@ const run = (bin, args, flags = {}) => execFileSync(bin, args, {
 const git = (...args) => run('git', args).trim();
 const node = (args, flags) => run(process.execPath, args, flags);
 const read = path => readFileSync(join(cwd, path));
-const npm = (args, flags) => node([process.env.npm_execpath, '--silent', ...args], flags);
+// Direct node invocations have no npm_execpath. Use the CLI bundled with
+// this Node installation, keeping the same executable and offline policy.
+const npmCli = process.env.npm_execpath || join(dirname(process.execPath),
+  process.platform === 'win32' ? '.' : '../lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+const npm = (args, flags) => node([npmCli, '--silent', ...args], flags);
 const test = (path, flags) => checkTap(node(['--test', '--test-reporter=tap', path], flags), 1);
 const build = flags => {
   npm(['run', 'build'], flags);

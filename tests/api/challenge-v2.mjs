@@ -38,6 +38,49 @@ test('missing bindings, invalid tokens and unpinned request hosts fail before eg
   assert.equal(blocked.mock.callCount(), 0);
 });
 
+const alwaysPass = '1x' + '0'.repeat(31) + 'AA';
+const previewHost = 'test-branch.happyfacesla.pages.dev';
+const previewEnv = {
+  TURNSTILE_HOSTNAME: previewHost, TURNSTILE_SECRET_KEY: alwaysPass,
+  CF_PAGES: '1', CF_PAGES_BRANCH: 'event-platform/release-candidate-1230',
+};
+const previewRequest = new Request('https://' + previewHost + '/api/lead');
+
+test('Production and unverified previews reject dummy bindings with 503 before egress', async t => {
+  const blocked = t.mock.method(globalThis, 'fetch', async () => { throw Error('Offline'); });
+  for (const overrides of [
+    { CF_PAGES_BRANCH: 'main', TURNSTILE_HOSTNAME: 'happyfacesla.com' },
+    { CF_PAGES_BRANCH: 'main' }, { CF_PAGES_BRANCH: 'production' }, { CF_PAGES_BRANCH: 'local' },
+    { CF_PAGES_BRANCH: undefined }, { CF_PAGES_BRANCH: '' }, { CF_PAGES: undefined },
+    { TURNSTILE_HOSTNAME: 'happyfacesla.com' }, { TURNSTILE_HOSTNAME: 'happyfacesla.pages.dev' },
+    { TURNSTILE_HOSTNAME: 'test-branch.happyfacesla.pages.dev.example.test' },
+    { TURNSTILE_HOSTNAME: 'test-branch.other.pages.dev' },
+    ...['2', '3'].map(prefix => ({ TURNSTILE_SECRET_KEY: prefix + alwaysPass.slice(1) })),
+    { TURNSTILE_SECRET_KEY: '1x00AA' },
+  ]) {
+    const config = { ...previewEnv, ...overrides };
+    const req = new Request('https://' + config.TURNSTILE_HOSTNAME + '/api/lead');
+    await expectFailure(await verifyV2Challenge(req, config, payload), 503);
+  }
+  await expectFailure(await verifyV2Challenge(new Request('https://happyfacesla.com/api/lead',
+    { headers: { host: previewHost } }), previewEnv, payload), 503);
+  assert.equal(blocked.mock.callCount(), 0);
+});
+
+test('pinned Pages Preview accepts only the official always-pass binding and still verifies the token', async t => {
+  let reply = { ...valid, hostname: previewHost };
+  const post = t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+  await expectFailure(await verifyV2Challenge(previewRequest, previewEnv, {}), 403);
+  assert.equal(post.mock.callCount(), 0);
+  assert.equal(await verifyV2Challenge(previewRequest, previewEnv, payload), null);
+  assert.equal(post.mock.calls[0].arguments[1].body.get('secret'), alwaysPass);
+  for (const override of [{ hostname }, { action: 'other' }, { success: false }]) {
+    reply = { ...valid, hostname: previewHost, ...override };
+    await expectFailure(await verifyV2Challenge(previewRequest, previewEnv, payload), 403);
+  }
+  assert.equal(post.mock.callCount(), 4);
+});
+
 test('sends only the required fields to Siteverify and honors provider replay denial', async t => {
   let redeemed = false;
   const post = t.mock.method(globalThis, 'fetch', async () => {

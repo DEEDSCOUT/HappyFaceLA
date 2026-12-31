@@ -1,7 +1,21 @@
 export type V2ChallengeEnv = {
   TURNSTILE_SECRET_KEY?: string;
   TURNSTILE_HOSTNAME?: string;
+  CF_PAGES?: string;
+  CF_PAGES_BRANCH?: string;
 };
+
+const alwaysPass = '1x' + '0'.repeat(31) + 'AA';
+
+function isPagesPreview(url: URL, env: V2ChallengeEnv, hostname: string): boolean {
+  // Require deployment bindings as well as the exact pinned project alias.
+  // The project's bare pages.dev domain can serve Production.
+  const branch = env.CF_PAGES_BRANCH;
+  return env.CF_PAGES === '1' && typeof branch === 'string' && /^[a-z0-9][a-z0-9._/-]*$/i.test(branch) &&
+    !/^(main|master|production|prod|local)$/i.test(branch) &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.happyfacesla\.pages\.dev$/.test(hostname) &&
+    url.origin === 'https://' + hostname;
+}
 
 function failure(status: 403 | 503): Response {
   return Response.json({
@@ -22,12 +36,14 @@ export async function verifyV2Challenge(
   const secret = env.TURNSTILE_SECRET_KEY;
   const hostname = env.TURNSTILE_HOSTNAME;
   // A deployment pins one exact host. Never default to a request-controlled value.
-  if (typeof secret !== 'string' || !secret || /\s/.test(secret) || /^[123]x0+AA$/.test(secret) ||
-      typeof hostname !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(hostname)) {
+  const url = new URL(request.url);
+  if (typeof secret !== 'string' || !secret || /\s/.test(secret) ||
+      typeof hostname !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(hostname) ||
+      (/^[123]x0+AA$/.test(secret) && (secret !== alwaysPass || !isPagesPreview(url, env, hostname)))) {
     return failure(503);
   }
   const token = raw['cf-turnstile-response'];
-  if (new URL(request.url).hostname !== hostname ||
+  if (url.hostname !== hostname ||
       typeof token !== 'string' || !token || token.length > 2048 || /\s/.test(token)) {
     return failure(403);
   }

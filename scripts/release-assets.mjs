@@ -14,9 +14,11 @@ const pathAllowed = path => /^\/_astro\/[\w.-]+\.(?:js|css|png|webp)$/.test(path
 export function releaseEnvironment(env) {
   if (env.CF_PAGES !== '1') return env;
   if (env.CF_PAGES_BRANCH === 'event-platform/release-candidate-1230') {
-    const forbidden = ['HFLA_LOCAL_DEMO','HFLA_VISUAL_PREVIEW','HFLA_INTAKE_V2_ENABLED',
+    const forbidden = ['HFLA_LOCAL_DEMO','HFLA_VISUAL_PREVIEW',
       'HFLA_PRE_CARRIER','HFLA_QUOTE_UI','HFLA_CPF_PRODUCTION_GOOGLE','HFLA_CPF_PREVIEW_ORIGIN'];
-    assert(env.PUBLIC_TURNSTILE_SITE_KEY?.trim() && !forbidden.some(name=>Object.hasOwn(env,name)),
+    const explicitV2 = Object.hasOwn(env, 'HFLA_INTAKE_V2_ENABLED');
+    assert((!explicitV2 || env.HFLA_INTAKE_V2_ENABLED === 'true') &&
+      env.PUBLIC_TURNSTILE_SITE_KEY?.trim() && !forbidden.some(name=>Object.hasOwn(env,name)),
       'Unexpected configuration for isolated review build');
     return {...env,HFLA_INTAKE_V2_ENABLED:'true'};
   }
