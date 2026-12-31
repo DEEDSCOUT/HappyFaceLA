@@ -294,7 +294,11 @@ type Reopened = {
   dispatch_state: string; effects: number; projected: number; capacity: number;
 };
 
-export async function verifiedReceipt(db: D1Database, copy: Copy, ticket: string) {
+type Readback = Pick<Copy,'route'|'canonical'> & {
+  identity: Pick<Prepared,'key'|'currentHash'|'contentHash'>;
+};
+
+export async function verifiedReceipt(db: D1Database, copy: Readback, ticket: string) {
   const row = await db.prepare(
     "SELECT i.website_lead_id,i.idempotency_key,i.request_fingerprint,i.route,i.source_page,i.received_at," +
     "i.canonical_payload_json,i.dispatch_state," +
