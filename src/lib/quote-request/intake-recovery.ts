@@ -2,7 +2,7 @@
 // adapter or fallback to the original fan-out. A transport ACK is never proof.
 import type { D1Database } from '../booking/availability-types.ts';
 import { validateLeadNotificationPayload, type CanonicalPlanMyPartyLead } from './canonical-lead.ts';
-import { privatePair, validatedRecovery, type PrivateStores } from './intake-continuity.ts';
+import { privatePair, validatedRecovery, verifiedReceipt, type PrivateStores } from './intake-continuity.ts';
 import { makeCandidate, reconcileEffect, retryEffect } from './intake-effects.ts';
 
 type Target = Parameters<typeof retryEffect>[1];
@@ -50,6 +50,18 @@ type RecoveryEnv = PrivateStores & { PHASE2A_DISPATCH_ENABLED?: string };
 type RepairGrant = Target & { action: 'repair'; address: string; reference: string };
 type Resumed = { env: RecoveryEnv; grant?: RepairGrant };
 
+// Two bindings can point at the same database. Neither private journal may
+// contain the receiver, and only the primary can have the restoration marker.
+// Compare every non-contact field on the two independently settled tickets.
+function journal(db: D1Database, ticket: string) {
+  return db.prepare(
+    "SELECT EXISTS(SELECT 1 FROM intake_continuity_v1 WHERE ticket='restored.'||?) AS restored, " +
+    "json_array(owner_hash,intent_hash,scope_hash,requested,route,payload_hash) AS identity " +
+    "FROM intake_continuity_v1 WHERE ticket=? AND status='settled' AND payload IS NULL " +
+    "AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='website_intake')",
+  ).bind(ticket, ticket).first<{ restored: number; identity: string }>();
+}
+
 // Internal resume deliberately suppresses fan-out. A normal disabled receipt,
 // even with identical customer fields, has no settled private recovery proof.
 // Revalidate after an independent read and again inside the single-effect claim.
@@ -72,6 +84,18 @@ async function stillResumed(db: D1Database, env: RecoveryEnv, row: Stored,
   const route = canonical.endpoint === 'lead-adapter' ? '/api/lead' : '/api/quote-request';
   const kind = row.idempotency_key === 'content_' + canonical.leadId ? 'content' : 'client';
   if (kind === 'client' && !/^request_[a-f0-9]{64}$/.test(row.idempotency_key)) return false;
+  const [primary, rescue] = await Promise.all([
+    journal(pair.first, target.websiteLeadId), journal(pair.rescue, target.websiteLeadId),
+  ]);
+  if (primary?.restored !== 1 || rescue?.restored !== 0 || primary.identity !== rescue.identity) return false;
+  const identity = {
+    key: row.idempotency_key,
+    currentHash: kind === 'client' ? row.request_fingerprint : '',
+    contentHash: kind === 'content' ? row.request_fingerprint : '',
+  };
+  // Reopen the capacity, quote and complete effect set before trusting a
+  // previously valid marker. No missing projection can authorize a repair.
+  if (!await verifiedReceipt(db, { canonical, route, identity }, target.websiteLeadId)) return false;
   return Boolean(await db.prepare(
     "SELECT 1 FROM website_intake JOIN website_intake_effects USING(website_lead_id) " +
     "WHERE website_lead_id=? AND dispatch_state='disabled' " +
