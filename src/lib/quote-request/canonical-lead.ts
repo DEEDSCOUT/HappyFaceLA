@@ -636,6 +636,9 @@ export function buildCanonicalNotificationPayload(receipt: CanonicalPlanMyPartyL
   // changing the stored request, price or regional review decision.
   const zip = receipt.intakeV2?.inquiryType === 'quote' && zipTravel(receipt.intakeV2.event.zip);
   const lead = zip ? { ...receipt, ...zip } : receipt;
+  const event = lead.intakeV2?.inquiryType === 'quote' ? lead.intakeV2.event : null;
+  // The V2 event retains exact counts beyond the legacy quote column's range.
+  const exactCount = event?.countMode === 'exact' ? event.children : lead.childCountActual;
   return {
     lead_id: lead.leadId,
     leadId: lead.leadId,
@@ -670,7 +673,7 @@ export function buildCanonicalNotificationPayload(receipt: CanonicalPlanMyPartyL
 
     // Children — never blank
     child_range: lead.childCountBucket,
-    exact_child_count: lead.childCountActual !== null ? lead.childCountActual : 'Not provided',
+    exact_child_count: exactCount ?? 'Not provided',
     child_count_confidence: lead.childCountConfidence,
     child_count_confidence_label: CHILD_CONFIDENCE_LABEL[lead.childCountConfidence],
 

@@ -145,6 +145,11 @@ function buildReceipt(input: Record<string, unknown>, context: VerifiedContext, 
     customerBudgetRaw: null,
   });
   if (event && projection) {
+    // The existing quote trigger copies childCountActual into a nullable
+    // 1–200 column. Keep the exact V2 event and its already derived confidence.
+    if (endpoint === 'quote-request' && canonical.childCountActual !== null && canonical.childCountActual > 200) {
+      canonical.childCountActual = null;
+    }
     canonical.intakeV2 = { version: '2', inquiryType: 'quote', event, projection, coverageChoice, gallerySlugs,
       ...(multiple ? { coverageChoices: selections } : {}) };
     if (projection.reviewReason) canonical.manualReviewReasons.push(projection.reviewReason);

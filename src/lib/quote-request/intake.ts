@@ -1,7 +1,7 @@
 import type { D1Database } from '../booking/availability-types.ts';
 import { attributionPathOnly } from '../outcome-measurement/attribution-store.ts';
 import { adsAllowed } from '../outcome-measurement/submission-attribution.ts';
-import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
+import { protectedReceipts, type ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { publicSlugs } from '../forms/gallery-slugs.ts';
 import {
@@ -188,7 +188,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       (typeof clientKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(clientKey))) {
     return intakeFailure(400);
   }
-  const protectedV2 = env.HFLA_CAPTURE_CUTOVER === '2' && canonical.intakeV2?.version === '2';
+  const protectedV2 = protectedReceipts(env) && canonical.intakeV2?.version === '2';
   // The admission service is a private, independently provisioned pair.
   // No request header or submitted field can enable it. A partial binding
   // never silently falls through to direct receipt or transport.
@@ -314,7 +314,7 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
   try {
     const rawKey = typeof clientKey === 'string' ? clientKey : '';
     const keyed = prepared ? prepared.key.startsWith('request_') : rawKey.length > 0;
-    const protectedV2 = env.HFLA_CAPTURE_CUTOVER === '2' && canonical.intakeV2?.version === '2';
+    const protectedV2 = protectedReceipts(env) && canonical.intakeV2?.version === '2';
     const currentHash = prepared?.currentHash ?? await fingerprint(input);
     // A stale JSON handler falls back to a content SELECT even if its INSERT
     // never ran. Newly protected keyless receipts must not match that SELECT.

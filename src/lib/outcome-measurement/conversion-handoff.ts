@@ -1,7 +1,11 @@
 import type { D1Database } from '../booking/availability-types.ts';
 import { sha256Hex } from './attribution-store.ts';
 
+export const PAGES_CAPTURE_PROTOCOL = '2';
+const pagesRequest = Symbol('protected Pages request');
+
 export type ConversionHandoffEnv = {
+  [pagesRequest]?: true;
   HFLA_CAPTURE_CUTOVER?: string;
   QUOTE_REQUESTS_D1?: D1Database;
   AVAILABILITY_D1?: D1Database;
@@ -12,26 +16,39 @@ export type ConversionHandoffEnv = {
 
 const stage = 'web-lead-received';
 
-// Only the three Pages adapters consume this request-scoped deployment
-// selection. Direct callers can run the original contract or select a profile.
+// Pages provides a fresh data object for each chain. The marker authenticates
+// the middleware version only. Activation comes exclusively from server env.
 export function captureBindings<T extends ConversionHandoffEnv>(context: {
   env: T; data?: { hflaCaptureCutover?: string };
 }): T {
-  if (context.data === undefined) return context.env;
-  return { ...context.env, HFLA_CAPTURE_CUTOVER: context.data.hflaCaptureCutover ?? 'unknown' };
+  const configured = context.env.HFLA_CAPTURE_CUTOVER;
+  const flag = configured === '' ? undefined : configured;
+  if (context.data === undefined) {
+    return configured === flag ? context.env : { ...context.env, HFLA_CAPTURE_CUTOVER: flag };
+  }
+  const trusted = context.data.hflaCaptureCutover === PAGES_CAPTURE_PROTOCOL;
+  return { ...context.env, [pagesRequest]: true, HFLA_CAPTURE_CUTOVER: trusted ? flag : 'unknown' };
+}
+
+// Expand and rollback must retain the same protections against stale writers,
+// private receipt disclosure and duplicate dispatch as the active receiver.
+export function protectedReceipts(env: ConversionHandoffEnv) {
+  return env[pagesRequest] === true || env.HFLA_CAPTURE_CUTOVER === '2';
 }
 
 // Compatibility can withhold optional evidence. It cannot replace consent,
 // a valid snapshot, the receipt, or possession of the single-use permit.
 export function captureCompatible(request: Request, env: ConversionHandoffEnv) {
-  return env.HFLA_CAPTURE_CUTOVER === undefined || (env.HFLA_CAPTURE_CUTOVER === '2' &&
-    request.headers.get('content-type') === 'application/json; hfla-capture=2');
+  if (env.HFLA_CAPTURE_CUTOVER !== undefined && env.HFLA_CAPTURE_CUTOVER !== '2') return false;
+  return !protectedReceipts(env) || request.headers.get('content-type') === 'application/json; hfla-capture=2';
 }
 
-// A current header on an old permit must not upgrade it. Keep pre-cutover
-// digests and rows unchanged, including when an application rolls back.
+// The expansion deployment must accept neither legacy nor activated permits.
+// Both issuance and redemption use the same server-selected domain. A switch
+// never mutates existing receipts or consumes a permit from another phase.
 function permitDigest(env: ConversionHandoffEnv, permit: string) {
-  return sha256Hex(env.HFLA_CAPTURE_CUTOVER === '2' ? 'hfla:web-lead-received:v2:' + permit : permit);
+  if (env.HFLA_CAPTURE_CUTOVER === '2') return sha256Hex('hfla:web-lead-received:v2:' + permit);
+  return sha256Hex(env[pagesRequest] ? 'hfla:web-lead-received:expand:' + permit : permit);
 }
 
 const origins = new Set(['https://happyfacesla.com', 'https://www.happyfacesla.com']);

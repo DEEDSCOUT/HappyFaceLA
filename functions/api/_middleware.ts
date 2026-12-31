@@ -1,6 +1,8 @@
-// Pages gives every handler a new Request and shares only data within the
-// chain. Keep deployment provenance out of headers and shared bindings.
+import { PAGES_CAPTURE_PROTOCOL } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+
+// This request-local marker proves which Pages middleware ran. It never
+// selects the deployment flag, including on an already open browser tab.
 export function onRequestPost(context: { data: Record<string, unknown>; next: () => Promise<Response> }) {
-  context.data.hflaCaptureCutover = '2';
+  context.data.hflaCaptureCutover = PAGES_CAPTURE_PROTOCOL;
   return context.next();
 }

@@ -19,10 +19,10 @@ import { business } from "../../data/business";
     @media (width < 48rem) {
       /* Let the longer label grow with text size without squeezing Text
          or doubling the row height above the logo on wider system fonts. */
-      body[data-intake-page] > [data-mobile-actions] > div {
+      body > [data-mobile-actions]:has(~ header) > div.grid {
         grid-template-columns: minmax(min-content, 1fr) minmax(0, max(50% - 4px, 7.5rem));
       }
-      body[data-intake-page] > [data-mobile-actions] a {
+      body > [data-mobile-actions]:has(~ header) a[href] {
         padding: 4px 6px;
       }
     }
