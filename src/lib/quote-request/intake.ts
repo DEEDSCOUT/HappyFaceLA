@@ -5,7 +5,7 @@ import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-han
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { publicSlugs } from '../forms/gallery-slugs.ts';
 import {
-  admitPrivate, finishPrivate, privatePair, recoverPrivate,
+  admitPrivate, finishPrivate, privatePair, recoverPrivate, markRestored, verifiedReceipt,
   type Copy, type Prepared, type PrivateStores,
 } from './intake-continuity.ts';
 import { makeCandidate } from './intake-effects.ts';
@@ -212,6 +212,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
         contentHash: await digest('hfla:private-intake-content:v2:' + currentHash),
         key: keyed ? 'request_' + await digest(clientKey) : 'content_' + canonical.leadId,
         review: keyed && !separate, legacyClear,
+        enabled: env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true',
         auditId: keyed && !separate ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + clientKey) : null,
       };
       const admission = await admitPrivate(env, db, { route, identity, canonical });
@@ -222,19 +223,29 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       if (!copy.identity.legacyClear) return intakeFailure();
       const replay: IntakeRequest = { canonical: copy.canonical, route: copy.route, raw: {}, clientKey: null };
       const result = await storeIntake(env, admission.retry ? replay : input, copy.identity);
-      await finalize(env, db, copy, result);
+      const receipt = await finalize(env, db, copy, result);
+      if (receipt?.dispatch_state === 'disabled') {
+        const body = await result.clone().json() as Record<string,unknown>;
+        return response({ ...body, ownerNotificationQueued: false });
+      }
       return result;
     } catch { return intakeFailure(); }
   }
   return storeIntake(env, input);
 }
 
-async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Response) {
+async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Response, restoring = false) {
   const pair = privatePair(env, db);
   if (!pair) throw Error('Missing continuity pair');
   const ticket = copy.canonical.leadId;
   if (response.status === 200) {
+    const data = await response.clone().json() as {lead_id?:string};
+    if (!data.lead_id) throw Error('Missing owner receipt');
+    const row = await verifiedReceipt(db, copy, data.lead_id);
+    if (!row) throw Error('Missing operational record');
+    if (restoring) await markRestored(pair,copy,row);
     await finishPrivate(pair, ticket, 'settled');
+    return row;
   } else if (response.status === 409) {
     const result = await response.clone().json() as { error?: string };
     await finishPrivate(pair, ticket, result.error === 'check_request' ? 'refused' : 'held');
@@ -261,13 +272,9 @@ Promise<'review' | 'settled' | 'stored' | 'pending'> {
     if (!identity.legacyClear || !validateLeadNotificationPayload(makeCandidate(canonical)).ok) return 'review';
     // An interrupted commit might already have an owner. Read it by the
     // server's original ticket before resuming, especially for keyless forms.
-    const prior = await db.prepare(
-      'SELECT idempotency_key,request_fingerprint FROM website_intake WHERE website_lead_id=?',
-    ).bind(ticket).first<{idempotency_key:string;request_fingerprint:string}>();
+    const prior = await verifiedReceipt(db,copy,ticket);
     if (prior) {
-      const content = identity.key.startsWith('content_');
-      if (prior.idempotency_key !== identity.key ||
-          prior.request_fingerprint !== (content ? identity.contentHash : identity.currentHash)) return 'review';
+      await markRestored(pair,copy,prior);
       await finishPrivate(pair, ticket, 'settled');
       return 'settled';
     }
@@ -276,7 +283,7 @@ Promise<'review' | 'settled' | 'stored' | 'pending'> {
     if (result.status === 200) {
       const receipt = await result.clone().json() as { lead_id?: string; duplicate?: boolean };
       if (!receipt.lead_id) return 'review';
-      await finalize(env, db, copy, result);
+      await finalize(env, db, copy, result, true);
       return receipt.duplicate ? 'settled' : 'stored';
     }
     if (result.status === 409) {
@@ -340,7 +347,12 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
     // Release qualification requires the audit table and atomic D1 batches.
     const auditId = prepared ? prepared.auditId : tables?.audit ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + rawKey) : null;
     const rejected = "SELECT 1 FROM slot_audit_log WHERE audit_id=?";
-    const uncertain = protectedV2 ? recentInquirySql :
+    // An explicit independent booking recorded while its sibling was still
+    // pending does not veto recovery of that one specific older ticket.
+    const independent = prepared && (review || privateContent);
+    if (independent) comparison.push(id);
+    const uncertain = protectedV2 ? recentInquirySql + (independent
+      ? " AND coalesce(json_extract(earlier.canonical_payload_json,'$.separateFromPending'),'')<>?" : '') :
       "SELECT 1 FROM website_intake AS earlier WHERE earlier.key_kind='client' " +
       "AND earlier.received_at>=? AND earlier.request_fingerprint IN (?,?) " +
       (tables?.ledger ? "AND NOT EXISTS (SELECT 1 FROM web_conversion_handoffs_v1 AS proof " +
@@ -360,7 +372,9 @@ async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prep
     // This non-secret marker excludes receipts predating callback support.
     // Neither the key nor the delivery capabilities belong in storage.
     if (enabled) proofs = await dispatchProofs(env, id, {received_at: canonical.createdAt, request_fingerprint: hash});
-    const stored = proofs ? { ...canonical, callbackVersion: 1 } : canonical;
+    const operational = prepared?.separateFrom
+      ? { ...canonical, separateFromPending: prepared.separateFrom } : canonical;
+    const stored = proofs ? { ...operational, callbackVersion: 1 } : operational;
     // Fail closed if the UI flag precedes the additive migration. Check in the
     // actual write so a missing trigger cannot create an unprojected receipt.
     const requiresCapacity = canonical.intakeV2?.inquiryType === 'quote';
