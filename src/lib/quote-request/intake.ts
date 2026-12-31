@@ -4,6 +4,10 @@ import { adsAllowed } from '../outcome-measurement/submission-attribution.ts';
 import type { ConversionHandoffEnv } from '../outcome-measurement/conversion-handoff.ts';
 import type { V2ChallengeEnv } from '../forms/challenge-v2.ts';
 import { publicSlugs } from '../forms/gallery-slugs.ts';
+import {
+  admitPrivate, finishPrivate, privatePair, recoverPrivate,
+  type Copy, type Prepared, type PrivateStores,
+} from './intake-continuity.ts';
 import { makeCandidate } from './intake-effects.ts';
 import { protectedBatch, recentInquirySql, recentInquiryValues } from './cutover-admission.ts';
 import { dispatchProofs, type DispatchProofs } from './intake-callback.ts';
@@ -12,7 +16,7 @@ import {
   type CanonicalPlanMyPartyLead,
 } from './canonical-lead.ts';
 
-export type IntakeEnv = ConversionHandoffEnv & V2ChallengeEnv & {
+export type IntakeEnv = ConversionHandoffEnv & V2ChallengeEnv & PrivateStores & {
   HFLA_INTAKE_V2_ENABLED?: string;
   HFLA_CAPTURE_CUTOVER?: string;
   AVAILABILITY_D1?: D1Database;
@@ -177,7 +181,6 @@ function checkRequest(): Response {
 
 export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promise<Response> {
   const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
-  if (!db) return intakeFailure();
   const { canonical, clientKey, route } = input;
   const candidate = makeCandidate(canonical);
   if (!validateLeadNotificationPayload(candidate).ok) return intakeFailure(400);
@@ -185,16 +188,121 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       (typeof clientKey !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(clientKey))) {
     return intakeFailure(400);
   }
+  const protectedV2 = env.HFLA_CAPTURE_CUTOVER === '2' && canonical.intakeV2?.version === '2';
+  // The admission service is a private, independently provisioned pair.
+  // No request header or submitted field can enable it. A partial binding
+  // never silently falls through to direct receipt or transport.
+  if (!input.canary && (env.INTAKE_CONTINUITY_D1 !== undefined || env.INTAKE_RESCUE_D1 !== undefined)) {
+    if (!protectedV2) return intakeFailure();
+    try {
+      const keyed = typeof clientKey === 'string' && clientKey.length > 0;
+      const currentHash = await fingerprint(input);
+      const separate = keyed && /^qrq_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(clientKey);
+      let legacyClear = !keyed || route !== '/api/quote-request';
+      if (!legacyClear && db && typeof clientKey === 'string') {
+        // Never retain the original capability to do this lookup later.
+        // An unverified pre-migration key requires private reconciliation.
+        try {
+          legacyClear = !await db.prepare('SELECT 1 FROM quote_requests WHERE idempotency_key = ?')
+            .bind(clientKey).first();
+        } catch { /* retain the copy but withhold recovery */ }
+      }
+      const identity: Prepared = {
+        currentHash, historical: await fingerprint(input, true),
+        contentHash: await digest('hfla:private-intake-content:v2:' + currentHash),
+        key: keyed ? 'request_' + await digest(clientKey) : 'content_' + canonical.leadId,
+        review: keyed && !separate, legacyClear,
+        auditId: keyed && !separate ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + clientKey) : null,
+      };
+      const admission = await admitPrivate(env, db, { route, identity, canonical });
+      if (admission.kind === 'refused') return checkRequest();
+      if (admission.kind === 'held') return intakeFailure(409);
+      if (admission.kind !== 'receive' || !db) return intakeFailure();
+      const copy = admission.record;
+      if (!copy.identity.legacyClear) return intakeFailure();
+      const replay: IntakeRequest = { canonical: copy.canonical, route: copy.route, raw: {}, clientKey: null };
+      const result = await storeIntake(env, admission.retry ? replay : input, copy.identity);
+      await finalize(env, db, copy, result);
+      return result;
+    } catch { return intakeFailure(); }
+  }
+  return storeIntake(env, input);
+}
+
+async function finalize(env: IntakeEnv, db: D1Database, copy: Copy, response: Response) {
+  const pair = privatePair(env, db);
+  if (!pair) throw Error('Missing continuity pair');
+  const ticket = copy.canonical.leadId;
+  if (response.status === 200) {
+    await finishPrivate(pair, ticket, 'settled');
+  } else if (response.status === 409) {
+    const result = await response.clone().json() as { error?: string };
+    await finishPrivate(pair, ticket, result.error === 'check_request' ? 'refused' : 'held');
+  }
+}
+
+// Internal operation by exact server ticket. No public route, customer
+// credential, owner notification, optional measurement or automatic retry.
+// A pending effect still needs independent destination reconciliation.
+export async function resumePrivateIntake(env: IntakeEnv, ticket: string):
+Promise<'review' | 'settled' | 'stored' | 'pending'> {
+  const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
+  const pair = privatePair(env, db);
+  if (!db || !pair || typeof ticket !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(ticket)) return 'review';
+  try {
+    const check = await recoverPrivate(pair, ticket);
+    if (check.kind === 'settled') {
+      await finishPrivate(pair, ticket, 'settled');
+      return 'settled';
+    }
+    if (check.kind !== 'receive') return 'review';
+    const copy = check.record;
+    const { identity, canonical, route } = copy;
+    if (!identity.legacyClear || !validateLeadNotificationPayload(makeCandidate(canonical)).ok) return 'review';
+    // An interrupted commit might already have an owner. Read it by the
+    // server's original ticket before resuming, especially for keyless forms.
+    const prior = await db.prepare(
+      'SELECT idempotency_key,request_fingerprint FROM website_intake WHERE website_lead_id=?',
+    ).bind(ticket).first<{idempotency_key:string;request_fingerprint:string}>();
+    if (prior) {
+      const content = identity.key.startsWith('content_');
+      if (prior.idempotency_key !== identity.key ||
+          prior.request_fingerprint !== (content ? identity.contentHash : identity.currentHash)) return 'review';
+      await finishPrivate(pair, ticket, 'settled');
+      return 'settled';
+    }
+    const isolated: IntakeEnv = { AVAILABILITY_D1: db, HFLA_CAPTURE_CUTOVER: '2' };
+    const result = await storeIntake(isolated, { route, canonical, raw: {}, clientKey: null }, identity);
+    if (result.status === 200) {
+      const receipt = await result.clone().json() as { lead_id?: string; duplicate?: boolean };
+      if (!receipt.lead_id) return 'review';
+      await finalize(env, db, copy, result);
+      return receipt.duplicate ? 'settled' : 'stored';
+    }
+    if (result.status === 409) {
+      await finalize(env, db, copy, result);
+      return 'review';
+    }
+    return 'pending';
+  } catch { return 'review'; }
+}
+
+async function storeIntake(env: IntakeEnv, input: IntakeRequest, prepared?: Prepared): Promise<Response> {
+  const db = env.QUOTE_REQUESTS_D1 ?? env.AVAILABILITY_D1;
+  if (!db) return intakeFailure();
+  const { canonical, clientKey, route } = input;
+  const candidate = makeCandidate(canonical);
   const id = canonical.leadId;
   const enabled = env.PHASE2A_DISPATCH_ENABLED === 'native' || env.PHASE2A_DISPATCH_ENABLED === 'true';
   let proofs: DispatchProofs;
   try {
-    const keyed = typeof clientKey === 'string' && clientKey.length > 0;
+    const rawKey = typeof clientKey === 'string' ? clientKey : '';
+    const keyed = prepared ? prepared.key.startsWith('request_') : rawKey.length > 0;
     const protectedV2 = env.HFLA_CAPTURE_CUTOVER === '2' && canonical.intakeV2?.version === '2';
-    const currentHash = await fingerprint(input);
+    const currentHash = prepared?.currentHash ?? await fingerprint(input);
     // A stale JSON handler falls back to a content SELECT even if its INSERT
     // never ran. Newly protected keyless receipts must not match that SELECT.
-    const contentHash = protectedV2 ? await digest('hfla:private-intake-content:v2:' + currentHash) : currentHash;
+    const contentHash = prepared?.contentHash ?? (protectedV2 ? await digest('hfla:private-intake-content:v2:' + currentHash) : currentHash);
     const hash = keyed ? currentHash : contentHash;
     // A private request capability never comes from a field or a forwarded header.
     // One unique receipt per run, across isolates. Check expiry inside the write as
@@ -202,17 +310,17 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     const permit = input.canary;
     if (permit && (keyed || route !== '/api/lead' || !canonical.isInternalTest ||
         !/^[a-f0-9]{24}$/.test(permit.run) || !Number.isSafeInteger(permit.expires))) return intakeFailure();
-    const key = permit ? 'canary_' + permit.run : keyed ? 'request_' + await digest(clientKey) : 'content_' + id;
+    const key = prepared?.key ?? (permit ? 'canary_' + permit.run : keyed ? 'request_' + await digest(rawKey) : 'content_' + id);
     const cutoff = new Date(Date.parse(canonical.createdAt) - DAY).toISOString();
     // The old form generated UUIDv4 or 16 random bytes independently per tab.
     // A different key never owns the first receipt. A matching inquiry can
     // only stop a second write and ask for review. Our UUIDv8 namespace marks
     // a deliberate separate inquiry, never authority to read a prior result.
-    const review = keyed && canonical.intakeV2?.version === '2' &&
-      (protectedV2 || /^qrq_(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(clientKey)) &&
-      !/^qrq_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(clientKey);
+    const review = prepared ? prepared.review : keyed && canonical.intakeV2?.version === '2' &&
+      (protectedV2 || /^qrq_(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(rawKey)) &&
+      !/^qrq_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/.test(rawKey);
     const privateContent = protectedV2 && !keyed;
-    const historical = review || privateContent ? await fingerprint(input, true) : '';
+    const historical = prepared?.historical ?? (review || privateContent ? await fingerprint(input, true) : '');
     const comparison = protectedV2 && (review || privateContent)
       ? recentInquiryValues(canonical, route, cutoff, currentHash, historical, contentHash)
       : review ? [cutoff, hash, historical] : [];
@@ -230,7 +338,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
     // key. It identifies a rejection, never a customer or a prior receipt.
     // Standalone stores without 0001 retain the old single-write behavior.
     // Release qualification requires the audit table and atomic D1 batches.
-    const auditId = tables?.audit ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + clientKey) : null;
+    const auditId = prepared ? prepared.auditId : tables?.audit ? 'audit_' + await digest('hfla:intake-retry-rejected:v1:' + rawKey) : null;
     const rejected = "SELECT 1 FROM slot_audit_log WHERE audit_id=?";
     const uncertain = protectedV2 ? recentInquirySql :
       "SELECT 1 FROM website_intake AS earlier WHERE earlier.key_kind='client' " +
@@ -238,11 +346,11 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       (tables?.ledger ? "AND NOT EXISTS (SELECT 1 FROM web_conversion_handoffs_v1 AS proof " +
         "WHERE proof.immutable_lead_id=earlier.website_lead_id AND proof.conversion_stage='web-lead-received' " +
         "AND proof.accepted_at IS NOT NULL AND proof.permit_sha256 IS NULL)" : "");
-    if (keyed && route === '/api/quote-request') {
+    if (!prepared && keyed && route === '/api/quote-request') {
       // A pre-migration receipt lacks a request fingerprint. Do not resend it
       // or claim a content match that cannot be proved.
       const legacy = await db.prepare('SELECT 1 FROM quote_requests WHERE idempotency_key = ?')
-        .bind(clientKey).first();
+        .bind(rawKey).first();
       if (legacy) return intakeFailure(409);
     }
 
@@ -344,7 +452,7 @@ export async function persistIntake(env: IntakeEnv, input: IntakeRequest): Promi
       // A pre-upgrade keyed receipt may include additional properties.
       // Accept an exact match against its original fingerprint only.
       if (prior.request_fingerprint !== hash && !(keyed && canonical.intakeV2 &&
-          prior.request_fingerprint === await fingerprint(input, true))) return intakeFailure(409);
+          prior.request_fingerprint === (prepared?.historical ?? await fingerprint(input, true)))) return intakeFailure(409);
       return await duplicateReceipt(db, prior.website_lead_id);
     }
     if (inserted.website_lead_id !== id || inserted.request_fingerprint !== hash) return intakeFailure();
