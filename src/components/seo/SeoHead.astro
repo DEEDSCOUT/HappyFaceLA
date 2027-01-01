@@ -20,20 +20,22 @@ const {
   jsonLd = [],
 } = Astro.props;
 
-const canonical = new URL(canonicalPath, business.url).toString();
+// The same 404 template serves many missing URLs and has no canonical destination.
+const canonical = canonicalPath === "/404/" ? null : new URL(canonicalPath, business.url).toString();
+const robots = noindex ? (canonical ? "noindex,nofollow" : "noindex,follow") : "index,follow";
 const ogImage = new URL(image, business.url).toString();
 ---
 
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="description" content={description} />
-<meta name="robots" content={noindex ? "noindex,nofollow" : "index,follow"} />
+<meta name="robots" content={robots} />
 <meta name="generator" content={Astro.generator} />
 <link rel="icon" type="image/png" sizes="512x512" href="/favicon.png" />
 <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
 <link rel="apple-touch-icon" sizes="192x192" href="/favicon-192.png" />
 <link rel="icon" href="/favicon.ico" />
-<link rel="canonical" href={canonical} />
+{canonical && <link rel="canonical" href={canonical} />}
 
 <title>{title}</title>
 
@@ -41,7 +43,7 @@ const ogImage = new URL(image, business.url).toString();
 <meta property="og:site_name" content={business.name} />
 <meta property="og:title" content={title} />
 <meta property="og:description" content={description} />
-<meta property="og:url" content={canonical} />
+{canonical && <meta property="og:url" content={canonical} />}
 <meta property="og:image" content={ogImage} />
 
 <meta name="twitter:card" content="summary_large_image" />

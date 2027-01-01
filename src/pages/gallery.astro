@@ -2,6 +2,8 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Breadcrumbs from "../components/seo/Breadcrumbs.astro";
 import PartyLookbook from "../components/content/PartyLookbook.astro";
+import { business } from "../data/business";
+import { breadcrumbJsonLd } from "../utils/schema";
 import {
   lookbookCategoryFilters,
   lookbookHero,
@@ -11,19 +13,22 @@ import {
 } from "../data/lookbook";
 
 const canonicalPath = "/gallery/";
+const breadcrumbs = [
+  { label: "Home", href: "/" },
+  { label: "Gallery", href: canonicalPath },
+];
+const breadcrumbSchema = breadcrumbJsonLd(
+  breadcrumbs.map(({ label, href }) => ({ name: label, url: new URL(href, business.url).href })),
+);
 ---
 
 <BaseLayout
-  title="Face Painting, Balloon Twisting & Glitter Tattoo Gallery | Happy Faces LA"
-  description="Browse face painting, balloon twisting, glitter tattoo, and face gem event photos from Happy Faces LA in Los Angeles."
+  title="Face Painting, Balloon Twisting & Face Gems Gallery | Happy Faces LA"
+  description="Browse face painting, balloon twisting, and face gems in the Happy Faces LA Lookbook. Find a design you love for your next Los Angeles party."
   canonicalPath={canonicalPath}
+  jsonLd={[breadcrumbSchema]}
 >
-  <Breadcrumbs
-    items={[
-      { label: "Home", href: "/" },
-      { label: "Gallery", href: canonicalPath },
-    ]}
-  />
+  <Breadcrumbs items={breadcrumbs} />
   <PartyLookbook
     items={lookbookItems}
     serviceFilters={lookbookServiceFilters}
