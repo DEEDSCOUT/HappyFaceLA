@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { checkTap, childEnvironment } from './verify-release-checks.mjs';
 
 const versions = {
@@ -32,8 +33,70 @@ const npmCli = process.env.npm_execpath || join(dirname(process.execPath),
   process.platform === 'win32' ? '.' : '../lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const npm = (args, flags) => node([npmCli, '--silent', ...args], flags);
 const test = (path, flags) => checkTap(node(['--test', '--test-reporter=tap', path], flags), 1);
+const preload = join(scratch, 'retained-clock.mjs');
+const receipt = join(scratch, 'retained-clock.used');
+
+// The retained bridge rebuilds two archives with a fresh environment. Only the
+// prior compiler needs its commit instant to reproduce the frozen HTML bytes.
+function prepareRetainedClock() {
+  writeFileSync(preload, `
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { closeSync, openSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, dirname, join } from 'node:path';
+import { isMainThread } from 'node:worker_threads';
+
+const root = join(import.meta.dirname, 'repo');
+const astro = join(root, 'node_modules/astro/bin/astro.mjs');
+const prior = '${versions.c9}';
+if (isMainThread && process.argv[1] === join(root, 'scripts/build-paired.mjs')) {
+  const { execFileSync } = childProcess;
+  childProcess.execFileSync = (bin, args, options) => {
+    if (bin === process.execPath && options?.cwd) {
+      const archive = dirname(options.cwd);
+      assert.equal(dirname(archive), join(root, '.astro'));
+      assert.match(basename(archive), /^baseline-[a-zA-Z0-9]{6}$/);
+      assert.equal(options.cwd, join(archive, 'source'));
+      assert.deepEqual(args, [astro, 'build', '--silent']);
+      const fd = openSync(join(archive, 'source.tar'), 'r');
+      let commit;
+      try {
+        commit = execFileSync('git', ['get-tar-commit-id'], {
+          stdio: [fd, 'pipe', 'pipe'], encoding: 'utf8',
+        }).trim();
+      } finally {
+        closeSync(fd);
+      }
+      if (commit === prior) args = ['--import', import.meta.url + '?prior', ...args];
+      else assert.equal(commit, '6c5aac53556ba6b35e97ed3e165a29571f1f7e87');
+    }
+    return execFileSync(bin, args, options);
+  };
+  syncBuiltinESMExports();
+} else if (isMainThread && import.meta.url.endsWith('?prior')) {
+  assert.deepEqual(process.argv.slice(1), [astro, 'build', '--silent']);
+  const instant = '2026-12-23T19:24:31.000Z';
+  globalThis.Date = new Proxy(Date, {
+    construct(target, args, receiver) {
+      return Reflect.construct(target, args.length ? args : [instant], receiver);
+    },
+  });
+  assert.equal(new Date().toISOString(), instant);
+  writeFileSync(join(import.meta.dirname, 'retained-clock.used'), prior, { flag: 'wx' });
+}
+`, { flag: 'wx' });
+}
+
 const build = flags => {
-  npm(['run', 'build'], flags);
+  if (mode === 'retained') {
+    npm(['run', 'build'], { ...flags, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href });
+    // Require exactly one verified prior compiler per variant, even in 2026.
+    assert.equal(readFileSync(receipt, 'utf8'), versions.c9);
+    rmSync(receipt);
+  } else {
+    npm(['run', 'build'], flags);
+  }
   assert.equal(JSON.parse(read('dist/build-manifest.json')).gitCommit, revision);
 };
 try {
@@ -66,7 +129,8 @@ try {
     assert(report.ok && report.cases.every(c => c.phase === 'passed'));
     counts.consent = report.cases.length;
     assert.equal(counts.consent, 12);
-  } else {
+  } else if (mode === 'retained') {
+    prepareRetainedClock();
     const [manifest, continuity, monitors, widget] = suites;
     const keyed = { HFLA_INTAKE_V2_ENABLED: 'true', PUBLIC_TURNSTILE_SITE_KEY: 'test-qualification' };
     const consent = { ...keyed, HFLA_CPF_PRODUCTION_GOOGLE: 'approved' };
