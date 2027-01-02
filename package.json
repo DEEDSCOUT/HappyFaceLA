@@ -21,7 +21,8 @@
     "verify:release": "node scripts/verify-release.mjs",
     "lint": "node scripts/verify-release-source.mjs lint",
     "typecheck": "node scripts/verify-release-source.mjs typecheck",
-    "qa:postbuild": "node scripts/qa-postbuild.mjs",
+    "qa:postbuild": "node scripts/qa-postbuild.mjs && npm run test:seo-consistency",
+    "test:seo-consistency": "node --test tests/seo-consistency.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },
