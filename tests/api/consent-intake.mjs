@@ -148,8 +148,8 @@ test('only a current, consented, unambiguous latest click can enter the offline 
   assert.equal(eligible(saved), true);
   for (const wave4 of [
     undefined, { ...saved.wave4, consent: {} },
-    { ...saved.wave4, latest: touch({ wbraid: 'TEST-LATEST' }, TOUCH_TTL_MS) },
-    { ...saved.wave4, latest: touch({ wbraid: 'TEST-LATEST' }, -60000) },
+    { ...saved.wave4, latest: { ...saved.wave4.latest, at: Date.parse(saved.createdAt) - TOUCH_TTL_MS } },
+    { ...saved.wave4, latest: { ...saved.wave4.latest, at: Date.parse(saved.createdAt) + 60000 } },
     { ...saved.wave4, latest: touch({ gclid: 'TEST-UNEXPECTED', wbraid: 'TEST-LATEST' }) },
     { ...saved.wave4, latest: touch({ wbraid: 'TEST-CHANGED' }) },
   ]) assert.equal(eligible({ ...saved, wave4 }), false);

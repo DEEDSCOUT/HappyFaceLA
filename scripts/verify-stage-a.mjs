@@ -7,6 +7,7 @@ const suites = [
   'tests/api/phase2a-intake.mjs',
   'tests/api/p0-email-only.mjs',
   'tests/api/consent-intake.mjs',
+  'tests/api/offline-conversions.mjs',
   'tests/api/intake-callback.mjs',
   'tests/api/intake-maintenance.mjs',
   'tests/api/intake-proof.mjs',

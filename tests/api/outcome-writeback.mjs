@@ -89,14 +89,15 @@ function test(name, fn) {
 }
 
 function canonicalLead(overrides = {}) {
+  const createdAt = '2026-07-07T15:05:11.677Z';
   return {
     wave4: {
       consent: syntheticGrant,
       first: null,
-      latest: { at: Date.now() - 500, params: { gclid: overrides.gclid === null ? null : 'CjwK-test-gclid' } },
+      latest: { at: Date.parse(createdAt) - 500, params: { gclid: overrides.gclid === null ? null : 'CjwK-test-gclid' } },
     },
     leadId: 'lead_a810f5a4a912428aa748b24d25ba',
-    createdAt: '2026-07-07T15:05:11.677Z',
+    createdAt,
     sourceConfidence: 'gclid',
     gclid: 'CjwK-test-gclid',
     gbraid: null,
