@@ -75,7 +75,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
   );
 ---
 
-<section class="relative isolate min-h-[440px] overflow-hidden bg-slate-950 text-white sm:min-h-[520px]">
+<section id="lookbook-hero" class="relative isolate min-h-[440px] overflow-hidden bg-slate-950 text-white sm:min-h-[520px]">
   <picture>
     <source type="image/avif" srcset={srcset(hero.image.avif)} sizes="100vw" />
     <source type="image/webp" srcset={srcset(hero.image.webp)} sizes="100vw" />
@@ -96,28 +96,28 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
     <p class="text-sm font-semibold uppercase tracking-[0.18em] text-orange-200">Happy Faces LA</p>
     <h1 class="mt-3 max-w-3xl text-4xl font-bold leading-tight sm:text-6xl">Party Lookbook</h1>
     <p class="mt-4 max-w-2xl text-base leading-7 text-white/90 sm:text-lg">
-      Browse real Happy Faces LA designs and choose inspiration for your party. We'll help match the look,
-      guest count, and time window to the right party plan.
+      Save up to six designs to share with us when you request a custom quote.
     </p>
     <div class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
       <a
         href="#lookbook-gallery"
         class="inline-flex min-h-12 items-center justify-center rounded-lg bg-orange-500 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-slate-950/20 transition hover:bg-orange-600 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-slate-950"
       >
-        Build my inspiration board
+        Browse designs
       </a>
       <a
         href="/plan-my-party/"
         class="inline-flex min-h-12 items-center justify-center rounded-lg border border-white/70 px-5 py-3 text-sm font-bold text-white transition hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-slate-950"
         data-track-event="hfla_gallery_to_wizard"
       >
-        Start my party plan
+        Request a quote
       </a>
     </div>
   </div>
 </section>
 
-<section class="bg-white">
+<details id="lookbook-guide" class="bg-white">
+  <summary>Compare design styles and timing</summary>
   <div class="mx-auto grid w-full max-w-6xl gap-5 px-4 py-8 md:grid-cols-3">
     <div class="rounded-lg border border-orange-100 bg-orange-50 p-5">
       <h2 class="text-lg font-bold text-slate-950">Quick Designs</h2>
@@ -134,25 +134,25 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       </p>
     </div>
   </div>
-</section>
+</details>
 
 <section id="lookbook-gallery" class="bg-slate-50 py-8 pb-40 sm:py-12 sm:pb-36">
   <div class="mx-auto w-full max-w-6xl px-4">
     <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
       <div>
         <p class="text-sm font-semibold uppercase tracking-[0.14em] text-orange-600">Party inspiration board</p>
-        <h2 class="mt-2 text-2xl font-bold text-slate-950 sm:text-3xl">Choose a few looks your child may like</h2>
+        <h2 class="mt-2 text-2xl font-bold text-slate-950 sm:text-3xl">Choose your favorite looks</h2>
       </div>
       <p id="lookbook-count" class="text-sm font-medium text-slate-600" aria-live="polite">
         {items.length} looks shown
       </p>
     </div>
 
-    <div class="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-slate-800">
-      <strong>Not sure what to choose?</strong> Pick a few looks your child may like. We'll use them as inspiration
-      and help match the design style to your guest count and party time. Choose up to 3-4 favorites for the
-      clearest party plan.
-    </div>
+    <details id="lookbook-filters">
+      <summary>Filter by service, style or category</summary>
+      <p class="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-slate-800">
+        <strong>Not sure what to choose?</strong> Start with a few favorites. We’ll match the style to your guest count and party time.
+      </p>
 
     <div class="mt-5 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
       <div class="flex flex-col gap-3">
@@ -256,6 +256,8 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
         </label>
       </div>
     </div>
+
+    </details>
 
     <p id="lookbook-board-message" class="mt-4 hidden rounded-lg border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-orange-800" role="status" aria-live="polite"></p>
 
@@ -409,7 +411,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
 <div id="lookbook-board-tray" class="pointer-events-none fixed inset-x-0 bottom-20 z-40 hidden px-3 sm:bottom-5 sm:px-5">
   <div class="pointer-events-auto mx-auto flex w-full max-w-5xl flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between">
     <div class="min-w-0">
-      <p id="lookbook-board-count" class="text-sm font-bold text-slate-950">0 looks selected</p>
+      <p id="lookbook-board-count" aria-live="polite" class="text-sm font-bold text-slate-950">0 looks selected</p>
       <p class="text-xs leading-5 text-slate-600">
         These looks are inspiration examples. Final designs may vary by party size, time, and artist availability.
       </p>
@@ -465,6 +467,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
         recommendation.
       </p>
       <div class="mt-auto flex flex-col gap-2">
+        <p id="lookbook-modal-message" role="status"></p>
         <button
           id="lookbook-modal-add"
           type="button"
@@ -487,7 +490,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
           </button>
         </div>
         <a
-          id="lookbook-modal-cta"
+          id="lookbook-modal-cta" role="link" tabindex="0"
           href="/plan-my-party/"
           class="inline-flex min-h-12 items-center justify-center rounded-lg border border-slate-300 px-5 py-3 text-sm font-bold text-slate-800 transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-2"
         >
@@ -497,6 +500,47 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
     </div>
   </div>
 </dialog>
+
+<style is:inline>
+  #lookbook-guide > summary, #lookbook-filters > summary {
+    cursor: pointer;
+    padding: .75rem 1rem;
+    font-weight: 700;
+    color: #9a3412;
+    max-width: 72rem;
+    margin: auto;
+  }
+  #lookbook-filters > summary {
+    margin-top: .5rem;
+    border: 1px solid #cbd5e1;
+    border-radius: .6rem;
+    background: white;
+  }
+  #lookbook-modal-message:empty { display: none; }
+  #lookbook-modal-cta[aria-disabled] { opacity: .6; cursor: default; }
+  #lookbook-board-tray { bottom: 1.25rem; }
+  #lookbook-grid { scroll-margin-top: 1rem; }
+  #lookbook-board-tray > div { max-height: 50dvh; overflow-y: auto; }
+  #lookbook-board-thumbs { min-width: 0; }
+  #lookbook-board-tray a, #lookbook-board-tray button { min-height: 44px; }
+  @media (width < 48rem) {
+    #lookbook-board-tray { bottom: calc(var(--actions-height, 69px) + .5rem); }
+    #lookbook-board-tray > div { gap: .4rem; padding: .5rem; }
+    #lookbook-board-tray p + p { display: none; }
+    #lookbook-board-tray a { flex: 1; padding: .35rem; }
+    #lookbook-board-thumbs img { width: 2rem; height: 2rem; }
+    #lookbook-hero, #lookbook-hero > div:last-child { min-height: 0; }
+    #lookbook-hero > div:last-child { padding-block: 1.5rem; }
+    #lookbook-hero h1 { margin-top: .25rem; font-size: 2rem; }
+    #lookbook-hero h1 + p { margin-top: .35rem; line-height: 1.4; }
+    #lookbook-hero > div:last-child > div { flex-direction: row; gap: .5rem; margin-top: .875rem; }
+    #lookbook-hero a { flex: 1; padding: .5rem; }
+    #lookbook-gallery { padding-top: .875rem; }
+    #lookbook-gallery > div > div:first-child { gap: .25rem; }
+    #lookbook-gallery h2 { font-size: 1.2rem; margin-top: 0; }
+    #lookbook-grid { margin-top: .75rem; }
+  }
+</style>
 
 <script is:inline define:vars={{ totalItems: items.length }}>
   (function () {
@@ -515,6 +559,9 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
     var trayCount = document.getElementById("lookbook-board-count");
     var trayThumbs = document.getElementById("lookbook-board-thumbs");
     var trayCta = document.getElementById("lookbook-board-cta");
+    var modalMessage = document.getElementById("lookbook-modal-message");
+    var plannerLinks = [];
+    var limitMessage = "6 looks selected. Remove one before adding another.";
     var modal = document.getElementById("lookbook-modal");
     var currentModalSlug = "";
     var lastTrigger = null;
@@ -569,36 +616,13 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       };
     }
 
-    function isValidBoardItem(item) {
-      return (
-        item &&
-        /^[a-z0-9-]+$/.test(item.publicLookSlug || "") &&
-        ["face-painting", "balloon-twisting", "face-gems"].indexOf(item.service) !== -1 &&
-        typeof item.thumbnailSrc === "string" &&
-        item.thumbnailSrc.indexOf("/images/party-lookbook/") === 0 &&
-        item.thumbnailSrc.indexOf("..") === -1
-      );
-    }
-
-    function sanitizeBoardItem(raw) {
-      var item = {
-        publicLookSlug: safeText(raw && raw.publicLookSlug, 80),
-        publicTitle: safeText(raw && raw.publicTitle, 120),
-        service: safeText(raw && raw.service, 40),
-        serviceLabel: safeText(raw && raw.serviceLabel, 40),
-        designStyle: safeText(raw && raw.designStyle, 40),
-        designStyleLabel: safeText(raw && raw.designStyleLabel, 60),
-        category: safeText(raw && raw.category, 80),
-        thumbnailSrc: safeText(raw && raw.thumbnailSrc, 160),
-      };
-      return isValidBoardItem(item) ? item : null;
-    }
-
     function loadBoard() {
       try {
         var parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "[]");
         if (Array.isArray(parsed)) {
-          selected = parsed.map(sanitizeBoardItem).filter(Boolean).slice(0, MAX_SELECTION);
+          // Restore only distinct designs from the current public catalog.
+          var slugs = new Set(parsed.map(function (item) { return item?.publicLookSlug; }));
+          selected = Array.from(slugs).map(getCard).filter(Boolean).slice(0, MAX_SELECTION).map(itemFromCard);
         }
       } catch {
         selected = [];
@@ -612,13 +636,13 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       } catch {}
     }
 
-    function boardUrl() {
-      if (!selected.length) return "/plan-my-party/";
+    function boardUrl(items = selected) {
+      if (!items.length) return "/plan-my-party/";
       var params = new URLSearchParams();
       params.set("inspiration_board", "1");
       params.set(
         "inspirations",
-        selected
+        items
           .map(function (item) {
             return item.publicLookSlug;
           })
@@ -637,7 +661,14 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       }, 3600);
     }
 
+    function syncPlannerLinks() {
+      var url = boardUrl();
+      plannerLinks.forEach(function (link) { link.setAttribute("href", url); });
+    }
+
     function updateBoardUI() {
+      boardMessage.classList.add("hidden");
+      modalMessage.textContent = "";
       var slugs = selected.map(function (item) {
         return item.publicLookSlug;
       });
@@ -666,7 +697,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
           trayThumbs.appendChild(img);
         });
       }
-      if (trayCta) trayCta.setAttribute("href", boardUrl());
+      syncPlannerLinks();
       updateModalSelection();
     }
 
@@ -676,7 +707,8 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
         return true;
       }
       if (selected.length >= MAX_SELECTION) {
-        showBoardMessage("To keep your party plan clear, choose up to 6 inspiration looks.");
+        if (modal.open) modalMessage.textContent = limitMessage;
+        else trayCount.textContent = limitMessage;
         return false;
       }
       var card = getCard(slug);
@@ -704,7 +736,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
 
     function prepareBoardCta() {
       saveBoard();
-      if (trayCta) trayCta.setAttribute("href", boardUrl());
+      syncPlannerLinks();
       track("hfla_gallery_to_wizard", {
         selected_count: selected.length,
         public_look_slugs: selected.map(function (item) { return item.publicLookSlug; }).join(","),
@@ -837,6 +869,7 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       var card = getCard(slug);
       if (!card) return;
       currentModalSlug = slug;
+      modalMessage.textContent = "";
       lastTrigger = trigger;
 
       var title = card.getAttribute("data-title") || "";
@@ -893,7 +926,20 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
         selectedState.classList.toggle("grid", isSelected);
       }
       if (remove) remove.setAttribute("data-slug", currentModalSlug);
-      if (cta) cta.setAttribute("href", boardUrl());
+      if (cta) {
+        var full = !isSelected && selected.length >= MAX_SELECTION;
+        cta.removeAttribute("aria-disabled");
+        cta.removeAttribute("aria-describedby");
+        if (full) {
+          cta.setAttribute("aria-disabled", "true");
+          cta.setAttribute("aria-describedby", "lookbook-modal-message");
+          cta.removeAttribute("href");
+          modalMessage.textContent = limitMessage;
+        } else {
+          var items = isSelected ? selected : selected.concat(itemFromCard(getCard(currentModalSlug)));
+          cta.setAttribute("href", boardUrl(items));
+        }
+      }
     }
 
     document.querySelectorAll(".lookbook-open").forEach(function (trigger) {
@@ -920,11 +966,12 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       trayCta.addEventListener("click", prepareBoardCta);
     }
 
-    document.getElementById("lookbook-modal-cta")?.addEventListener("click", function () {
-      if (currentModalSlug) addToBoard(currentModalSlug);
+    document.getElementById("lookbook-modal-cta")?.addEventListener("click", function (event) {
+      if (!currentModalSlug || !addToBoard(currentModalSlug)) {
+        event.preventDefault();
+        return;
+      }
       saveBoard();
-      var cta = document.getElementById("lookbook-modal-cta");
-      if (cta) cta.setAttribute("href", boardUrl());
       track("hfla_gallery_to_wizard", { public_look_slug: currentModalSlug, selected_count: selected.length });
     });
 
@@ -949,6 +996,21 @@ const isCostumeStyleDemo = (item: LookbookItem) =>
       });
     });
 
+    // The footer and sticky bar are rendered after this component.
+    document.addEventListener("DOMContentLoaded", function () {
+      plannerLinks = document.querySelectorAll('a[href="/plan-my-party/"]:not(#lookbook-modal-cta)');
+      syncPlannerLinks();
+      var actions = document.querySelector("[data-mobile-actions]");
+      if (actions && tray) {
+        new ResizeObserver(function () {
+          tray.style.setProperty("--actions-height", actions.offsetHeight + "px");
+        }).observe(actions);
+      }
+    });
+    if (matchMedia("(min-width: 48rem)").matches) {
+      document.getElementById("lookbook-guide").open = true;
+      document.getElementById("lookbook-filters").open = true;
+    }
     updateStyleGroups();
     applyFilters();
     loadBoard();
