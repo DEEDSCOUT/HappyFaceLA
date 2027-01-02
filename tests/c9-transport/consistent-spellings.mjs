@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { asJson, flags, origin, site } from '../wave4-browser-fixture.mjs';
+import { explicitChoicePolicy } from './measurement-policy-fixture.mjs';
 import { measurementBuild } from '../../src/measurement/destination.mjs';
 import { buildOutcomeMeasurementBrowserPayload } from '../../src/lib/outcome-measurement/browser-route.ts';
 
@@ -26,12 +27,12 @@ function visit(fields, stored) {
     this.state = state;
     if (url) location.href = new URL(url, location).href;
   } };
-  const window = { location, history, navigator: {}, localStorage, sessionStorage,
+  const window = { location, history, navigator: {}, localStorage, sessionStorage, fetch: explicitChoicePolicy,
     addEventListener() {}, clearTimeout() {}, setTimeout: () => 1 };
   const document = { currentScript: { dataset: { ...active, cpfMode: active.mode, pagePath: location.pathname } },
     defaultView: window, cookie: '', addEventListener() {}, getElementById: () => null,
     createElement: () => ({ remove() {} }), head: { appendChild(script) { scripts.push(script); } } };
-  runInNewContext(inline, { ...window, window, document, URL });
+  runInNewContext(inline, { ...window, window, document, URL }, { microtaskMode: 'afterEvaluate' });
   for (const node of scripts) node.onload({ target: node, isTrusted: true });
   const queue = window[active.queue] ?? [];
   const wave4 = window.hflaMeasure.snapshot();

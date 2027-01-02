@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { measurementBuild } from '../../src/measurement/destination.mjs';
 import { asJson, flags, origin, site } from '../wave4-browser-fixture.mjs';
+import { explicitChoicePolicy } from '../c9-transport/measurement-policy-fixture.mjs';
 
 const source = ['google-transport.js', 'consent.js'].map(file =>
   readFileSync(new URL('../../src/measurement/' + file, import.meta.url), 'utf8')).join('\n');
@@ -33,7 +34,7 @@ function browser(protectedCapture, pair, consent = flags('granted')) {
       this.state = state;
       if (next) location.href = new URL(next, location).href;
     } };
-    const window = { location, history, localStorage, sessionStorage, navigator: {},
+    const window = { location, history, localStorage, sessionStorage, fetch: explicitChoicePolicy, navigator: {},
       addEventListener() {}, clearTimeout() {}, setTimeout: () => 1 };
     const dataset = { ...build, cpfMode: build.mode, pagePath: location.pathname,
       ...(protectedCapture ? { captureProfile: '2' } : {}) };
@@ -41,7 +42,7 @@ function browser(protectedCapture, pair, consent = flags('granted')) {
       getElementById: () => null, addEventListener(name, fn) { events[name] = fn; },
       createElement: () => ({ remove() {} }), head: { appendChild(node) { scripts.push(node); } } };
     runInNewContext(source, { ...window, window, document, URL, AbortController, Response,
-      Date: class extends Date { static now() { return tick + elapsed; } } });
+      Date: class extends Date { static now() { return tick + elapsed; } } }, { microtaskMode: 'afterEvaluate' });
     events.DOMContentLoaded();
     const m = window.hflaMeasure;
     return { snapshot: asJson(m.snapshot()), paths: asJson(m.landingPaths()),

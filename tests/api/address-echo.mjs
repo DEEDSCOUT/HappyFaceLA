@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {measurementBuild} from '../../src/measurement/destination.mjs';
 import {flags,origin} from '../wave4-browser-fixture.mjs';
+import {explicitChoicePolicy} from '../c9-transport/measurement-policy-fixture.mjs';
 
 const inline=['google-transport.js','consent.js'].map(f=>
   readFileSync(new URL('../../src/measurement/'+f,import.meta.url),'utf8')).join('\n');
@@ -16,7 +17,7 @@ function visit(query,{host=origin,saved=true,rows=new Map(),gpc=false,referrer='
   if(saved)rows.set(pref,JSON.stringify({at:Date.now(),consent:flags('granted')}));
   const storage=map=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)});
   const listeners={},buttons={},scripts=[],reads=[];
-  const window={location,localStorage:storage(rows),sessionStorage:storage(new Map()),navigator:{globalPrivacyControl:gpc},
+  const window={location,fetch:explicitChoicePolicy,localStorage:storage(rows),sessionStorage:storage(new Map()),navigator:{globalPrivacyControl:gpc},
     history:{state,replaceState(next,_,url){this.state=next;if(url)location.href=new URL(url,location).href}},
     addEventListener(){},setTimeout:()=>1,clearTimeout(){}};
   const panel={querySelector:key=>({addEventListener:(_,fn)=>{buttons[key]=fn}}),querySelectorAll:()=>[]};
@@ -24,7 +25,7 @@ function visit(query,{host=origin,saved=true,rows=new Map(),gpc=false,referrer='
     querySelector:()=>null,getElementById:k=>k==='hfla-choice'?panel:null,addEventListener:(type,fn)=>{listeners[type]=fn},
     createElement:()=>({remove(){this.isConnected=false}}),
     head:{appendChild(node){reads.push(location.href);scripts.push(node);node.isConnected=true}}};
-  runInNewContext(inline,{...window,window,document,URL,AbortController,Response});
+  runInNewContext(inline,{...window,window,document,URL,AbortController,Response},{microtaskMode:'afterEvaluate'});
   listeners.DOMContentLoaded();
   return {location,reads,rows,history:window.history,m:window.hflaMeasure,queue:()=>window[build.queue]??[],
     accept:()=>buttons['[data-accept]'](),reject:()=>buttons['[data-reject]'](),

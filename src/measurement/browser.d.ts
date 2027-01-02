@@ -6,6 +6,11 @@ type HflaAction =
   | 'hfla_gallery_to_wizard' | 'hfla_gallery_view' | 'hfla_gallery_filter'
   | 'hfla_gallery_inspiration_select' | 'hfla_gallery_image_open' | 'pricing_view' | 'testimonial_form_submit';
 type HflaConversion = 'hfla_quote_submit' | 'generate_lead' | 'hire_face_painter_form_submit';
+// Ephemeral digest fields are never part of a general-purpose signal or snapshot.
+type HflaAdsMatch = Readonly<{
+  sha256_email_address?: string;
+  sha256_phone_number?: string;
+}>;
 type HflaDiagnostic = 'hfla_planner_step' | 'hfla_planner_error' | 'hfla_planner_exit' | 'hfla_planner_accepted';
 type HflaPlannerError = 'validation' | 'consent' | 'past_date' | 'turnstile' | 'edge_challenge' | 'rate_limit' |
   'network' | 'timeout' | 'server' | 'invalid_receipt' | 'eligibility';
@@ -37,15 +42,15 @@ type HflaPolicy = Readonly<{
   urlPassthrough: false;
   automaticPageViews: false;
   signals: false;
-  personalization: false;
-  enhancedConversions: false;
+  personalization: boolean;
+  enhancedConversions: boolean;
 }>;
 
 // Implemented only by an independently approved host. See docs/measurement-transport.md.
 interface HflaMeasurementTransport {
   readonly version: 1;
   readonly configure: (policy: HflaPolicy) => boolean;
-  readonly send: (signal: HflaSignal) => boolean;
+  readonly send: (signal: HflaSignal, match?: HflaAdsMatch) => boolean;
   readonly stop: () => void;
 }
 
@@ -53,11 +58,13 @@ interface Window {
   readonly hflaMeasurementTransport?: HflaMeasurementTransport;
   hflaMeasure?: Readonly<{
     event: (name: string) => boolean;
-    finish: (route: string, result: unknown, name: string, snapshot?: unknown) => Promise<boolean>;
+    finish: (route: string, result: unknown, name: string, snapshot?: unknown, match?: Promise<HflaAdsMatch | undefined>) => Promise<boolean>;
+    canMatch: (snapshot: unknown, result: unknown) => boolean;
     currentSubmission: (snapshot: unknown) => boolean;
     protectedSubmission: (snapshot: unknown) => boolean;
     snapshot: (purpose?: 'interaction') => HflaAttribution;
-    diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number>>;
+    diagnostics: () => Readonly<Record<'acceptance' | 'eligibility' | 'permit' | 'claim' | 'dispatch', number> &
+      { missing_protected_evidence?: number }>;
     landingPaths: () => { landing_page?: string; first_landing_page?: string; submit_landing_page?: string };
     plannerDiagnostics: () => readonly HflaStep[];
     planner: (name: HflaDiagnostic, detail: HflaStep) => boolean;

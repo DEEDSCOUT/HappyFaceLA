@@ -12,7 +12,7 @@ const totals = n => '# tests ' + n + '\n# pass ' + n +
   '\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
 
 for (const [file, count, digest] of [
-  ['tests/c9-transport/consistent-spellings.mjs', 24, '9EfdmfzDN9n//5RBBhgCLLW5zz4Tr9R53Y+LDNFx/1I='],
+  ['tests/c9-transport/consistent-spellings.mjs', 24, 'd0glDKPVjeSq9VryHpgxi8pB/jKia5B4iA0JWGxoJDY='],
   ['tests/api/receipt-projection-ownership.mjs', 44, 'Kyl9XmQG+MNx/YDzKSLbAGAv9Uh2PuKgotJ4bbyuXbs='],
   ['tests/api/receipt-projection-prefix.mjs', 10, 'X1KILgCOGuIcGbyRUm/8ZWJIaPCk00LY9TZvBXeChpY='],
 ]) {
@@ -30,7 +30,7 @@ for (const [file, count, digest] of [
 }
 
 test('both engines must execute the pinned recovery driver and assert the full matrix', () => {
-  pin('tests/api/safe-retry.py', '2GYZsnwixI8gA+vKMJGzVVVVhYez1bL24WqXiJujiw8=');
+  pin('tests/api/safe-retry.py', 'tI7Dy/5EEJM1XaVUXK1zenSsgXrwPNPfRGjwfs3ku+M=');
   pin('tests/api/safe-retry-d1.mjs', 'poYw6J+leF/7O55o9BrbCTHvZdatSygGdSY3zl+uLIU=');
   pin('tests/api/safe-retry-local.py', '7lvl2ESAYFVmObscdAtfMmhmttv339nHuIRs3vBf5jo=');
   pin('tests/api/recovery-assets.mjs', 'SKUDPK+yVJ0+Y9bT6al3xVLZaeKYxZJAQXYCkDMcPcg=');

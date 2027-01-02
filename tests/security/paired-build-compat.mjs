@@ -15,7 +15,7 @@ const patch = readFileSync('scripts/guarded-interface.patch');
 const reviewed = {
   'src/components/intake/IntakeV2.astro': Buffer.from('HPlOSyJy79Ccedexgj/NY4u0kml5yvsLQFUyeHI+KF8=', 'base64').toString('hex'),
   'src/components/intake/intake-v2.css': Buffer.from('mBX+rMXHKUXsVWC1Qp0AGD0Zf+lea467gAAtmvzmszA=', 'base64').toString('hex'),
-  'src/layouts/BaseLayout.astro': Buffer.from('TLJS9C20AaCR/mqY8aiwmeCTWuXuARTKCllLOnxXxt8=', 'base64').toString('hex'),
+  'src/layouts/BaseLayout.astro': Buffer.from('eTi1emNlMPRpzzJxx51h12vBKRlusKR+o+r0Eggbp2g=', 'base64').toString('hex'),
   'src/styles/global.css': Buffer.from('851aKD+pQ0imFJChE6lWoJ+zRYL60oQ+Z6DFz9uOv4c=', 'base64').toString('hex'),
 };
 const tracked = [...Object.keys(reviewed), 'package-lock.json', 'src/components/intake/mount.ts',

@@ -10,22 +10,22 @@ const suite = [
   ['tests/api/receipt-conflicts.mjs', 60, 'gPwvbZsU87H5gWOLKXrsA0WF3+FjJ7D5nhJAVnJ81pk='],
   ['tests/api/receipt-compound-echo.mjs', 20, 'PHvp/Tro+a89uhJy5jePrJiO8F75u2ToyF1f+gaVPyg='],
   ['tests/api/receipt-final-admission.mjs', 74, '3HPcM8iYBnyY1VtPJT/H75uYLRjh0falrlABfiVrl6Y='],
-  ['tests/api/structured-attribution.mjs', 39, 'AYyTW5ifFQyJsjW8pjJiObyIY4iPpMPstRsWs6qgROw='],
+  ['tests/api/structured-attribution.mjs', 39, 'eF/eZ4ymmylBDa61oiZUoqaKd5lLNxv4Q+kq2zWIN1c='],
   ['tests/api/browser-ambiguity.mjs', 30, 'OMJZ7nXXyyXso+RQeSG7Ut45PB0zfVX/32VNeZWlmG4='],
   ['tests/api/preview-click-alias.mjs', 16, 'r+fJVebyMOaDJYiaO6DCN85n+eNmIy8RLdcn9Oj8n88='],
   ['tests/api/preview-binding-regression.mjs', 4, 'b99BJSKxvmaRABA1OaVWGR2dJ8cLjG/O6m/kWEvgYUo='],
   ['tests/api/selector-roles.mjs', 49, 'yNQxmWoEP57XAH8gPHwmriiyWrP5qmncwXeGbYTE4gE='],
-  ['tests/api/address-echo.mjs', 44, 'GPdjUiyTzps6xVXizICNCPS15KqWfBs213L3lwPCISU='],
-  ['tests/api/stored-address.mjs', 47, 'slaydNXBSxDP8jJVhtIPCQ44LKyLKcAqndeA2ivYmrQ='],
+  ['tests/api/address-echo.mjs', 44, 'DaHr7qUyMghMQUzHwqHk9aJkuVmMCbDrCPYvHzEwy8U='],
+  ['tests/api/stored-address.mjs', 47, 'm+bv272WfqdrzefEe+neJCQz3fBSl0OdxRoXHePNc54='],
   ['tests/c9-transport/consent-period.mjs', 11, 'GPAhJSkKWsCMpbYyp/MWW82Jz7p5ZDDdxspbjszGbac='],
   ['tests/c9-transport/consent-restoration.mjs', 5, '5S2LbLNuhZi23O5YoGeIBcCRPNq1bJMwWdFkrnXGF/w='],
   ['tests/c9-transport/consent-duplicates.mjs', 12, 'jNTu0AdTeZ9EKmXQXs7MWzO/yGxqfKfocewn7HA3B2I='],
-  ['tests/api/history-privacy.mjs', 31, 'XT2krfADc26MaW6ebUvtv3+KGc2Twck2AwdRyKjqBp4='],
+  ['tests/api/history-privacy.mjs', 31, '8fSDNCFP0jlNKg8AddjlD1wQnUfZ0xGkSm/zTt1kfWQ='],
 ];
 const recovery = [
-  ['tests/api/intake-recovery.py', 'vRWWfkSyBMzTLxfX2de5P/zzVNwDU2mtsIVpSjor4gY='],
+  ['tests/api/intake-recovery.py', '03p+6HeJpGOox8y2Ym73BZjEp+B1G25WvrzhuoVUW54='],
   ['tests/api/recovery-handler.mjs', 'FUzz0KfJUGfyMy7ohtmCnpOI9PfxSC9f7MkeqljaC54='],
-  ['tests/api/recovery-webkit.py', '4KNPOf2lLt2I4cphgJzFWQhNPST+nXTbAbZ6eAV0CHI='],
+  ['tests/api/recovery-webkit.py', 'ArRcX3lGZMpw4TtlyYKhB4VlF1oWV7IPRoGVWStzb7M='],
 ];
 const plan = releasePlan();
 const step = name => plan.find(row => row.id === name);

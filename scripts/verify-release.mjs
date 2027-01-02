@@ -19,7 +19,7 @@ const identity = () => ({
 });
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const scanner = 'scripts/scan-outcome-measurement-slice1-security.mjs';
-const scannerDigest = 'd7b844a1b0b2b436e248b113d5758a51d31f03554f0cd8bec9d85c68bedcc741';
+const scannerDigest = Buffer.from('Gwdas3RywoSaRThgtII8uYE3VmAQECWPorUrl5YA9vE=', 'base64').toString('hex');
 const start = identity();
 const verifyCheckout = () => {
   checkIdentity(start, identity(), process.env);

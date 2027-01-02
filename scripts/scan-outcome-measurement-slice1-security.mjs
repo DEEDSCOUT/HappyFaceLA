@@ -90,6 +90,11 @@ const reviewed = new Map(Object.entries({
     1,
     "x2LvdCrHxYOERlp8aE0kVXwsSpX1fa25lXjj8RJVCms="
   ],
+  "src/measurement/google-transport.js": [
+    "approved Ads destination ID and tag host consent check",
+    2,
+    "P7NZWIjQfJm6pr4O1To5mp1ycaP0njvpkKrwLF3rIuY="
+  ],
   "tests/api/intake-v2.mjs": [
     "literal redaction fixture",
     1,
@@ -118,12 +123,32 @@ const reviewed = new Map(Object.entries({
   "tests/c9-transport/consent.mjs": [
     "approved campaign ID",
     2,
-    "hOvxW3r57RB5NJzXaj/R24pCXyRKqK3jA9dFs1Tq878="
+    "NKdJNzgMV9gImpAhCRFnuqNNw/XM/fklOqMmn6nkrUM="
+  ],
+  "tests/c9-transport/measurement-policy-fixture.mjs": [
+    "approved Ads destination ID in the offline policy fixture",
+    1,
+    "vrhEtXxVb+mod0shqjpi+WGZVfBZ+V5lZv9+dhwTn/4="
+  ],
+  "tests/c9consent/option_a.py": [
+    "approved Ads destination ID in the offline browser test",
+    1,
+    "v0131ST441FRFEso1xyzRsnX4/RI1HIWoq6cQH3dTKY="
+  ],
+  "tests/c9consent/production.py": [
+    "approved Ads destination ID and tag host in offline CSP expectations",
+    2,
+    "XEY2K2zKHe5DJzh0QRqKcCIND5CcCYVYHn9H9ZSnjZ4="
   ],
   "tests/private-attribution.mjs": [
     "literal redaction fixture",
     1,
     "vahiOZJLV3Y/t2k5mLYe2RZ1qe67+F4NWWSpNEMc7qQ="
+  ],
+  "tests/security/preserve-policy.mjs": [
+    "approved tag host in the production CSP expectation",
+    1,
+    "p2SaN6gmxpJdDDH9h+KXOIv0bEwtfgjGR5HrFpO5K58="
   ]
 }));
 const reviewable = new Set(['non_fixture_phone_literal','non_synthetic_click_id_literal','unauthorized_analytics_addition']);

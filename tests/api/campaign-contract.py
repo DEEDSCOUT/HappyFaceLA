@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from playwright.sync_api import sync_playwright
 import planner_parent as pp
+from c9consent import production
 
 # Positive fixtures use a real supported channel name with fictional identifiers.
 # The former synthetic source, medium and platform are separate adverse inputs.
@@ -57,6 +58,7 @@ def walk(browser, marker, name, fields, target, document):
             return route.abort("blockedbyclient")
 
     ctx.route("**/*", serve)
+    production.install_policy(ctx)
     ctx.route_web_socket("**/*", lambda ws: (errors.append("socket"), ws.close()))
     ctx.on("weberror", lambda _: errors.append("script"))
     ctx.on("requestfailed", lambda _: errors.append("request"))
@@ -80,7 +82,17 @@ def walk(browser, marker, name, fields, target, document):
             pp.require(touch["params"] == expected if allowed else touch is None, "attribution")
         commands = page.evaluate("q=>Array.from(window[q]||[],c=>Array.from(c))", target["queue"])
         if allowed:
+            v2 = b"data-intake-v2" in html
+            configs = [c for c in commands if c[0] == "config"]
+            pp.require(commands[5][:2] == ["config", target["measurement"]]
+                       and configs == [commands[5]] + ([production.ads_config(pp.PLANNER)] if v2 else []),
+                       "destination-config")
+            pp.require(all(c[0] == "event" and c[2]["send_to"] == target["measurement"]
+                           and c[1] != "conversion" and "user_data" not in c[2]
+                           for c in commands[6 + int(v2):]), "pre-conversion")
             cfg = commands[5][2]
+            pp.require(cfg["allow_ad_personalization_signals"] is v2
+                       and cfg["allow_enhanced_conversions"] is False, "destination-privacy")
             if name == "approved":
                 pp.require(cfg.get("campaign_source") == "google" and cfg.get("campaign_medium") == "cpc",
                            "approved-channel")
@@ -102,7 +114,7 @@ def walk(browser, marker, name, fields, target, document):
 def main():
     pp.require(__debug__ and sys.argv[1:] in (["legacy-consent"], ["current"]), "build")
     target = pp.destination()
-    document = pp.documents(target)[pp.PLANNER]
+    document = production.documents(target)[pp.PLANNER]
     pp.require(("data-intake-v2" in document[0].decode()) == (sys.argv[1] == "current"), "wrong-build")
     with socket.socket() as sink, sync_playwright() as pw:
         sink.bind(("127.0.0.1", 0))

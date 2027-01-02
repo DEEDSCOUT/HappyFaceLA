@@ -20,7 +20,7 @@ import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSu
 import { readSubmissionJson } from '../forms/submission-json.ts';
 import { bodyErrorStatus } from '../forms/bounded-body.ts';
 import { business } from '../../data/business.ts';
-import { captureCompatible } from '../outcome-measurement/conversion-handoff.ts';
+import { captureIncompatibility, recordCaptureDecision } from '../outcome-measurement/conversion-handoff.ts';
 import { filterSubmissionMarketing, legacyDisplayFields } from '../outcome-measurement/marketing-fields.ts';
 import type {
   AttributionCaptureInput,
@@ -700,8 +700,9 @@ export async function handleQuoteRequest(
   }
 
   if (!raw || Array.isArray(raw) || typeof raw !== 'object' || raw.honeypot) return intakeFailure(400);
-  const compatible = captureCompatible(request, env);
-  const filtered = filterSubmissionMarketing(raw, wire, compatible);
+  const issue = captureIncompatibility(request, env);
+  const missingSnapshot = raw.wave4 == null;
+  const filtered = filterSubmissionMarketing(raw, wire, issue === null);
   raw = filtered.fields;
   const verified = formSource(raw, request);
   const sourcePage = verified || (raw.sourcePage || raw.source_page ? '/unverified-source/' : null);
@@ -738,8 +739,10 @@ export async function handleQuoteRequest(
     clientKey: raw.quoteRequestIdempotencyKey,
     canonical,
     onStored: async () => {
-      if (!compatible || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
-          || !canonical.wave4 || !measurementAllowed(canonical.wave4.consent)) return;
+      const skipped = issue !== null || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+          || !canonical.wave4 || !measurementAllowed(canonical.wave4.consent);
+      if (v2) recordCaptureDecision(env, issue, missingSnapshot, skipped);
+      if (skipped) return;
       const measurement = buildQuoteAttributionCaptureInput(canonical);
       const capture = captureAttributionBestEffort(env, measurement, { discardedOptionalFields: filtered.discarded });
       if (execution) execution.waitUntil(capture);

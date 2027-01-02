@@ -91,6 +91,9 @@ def run(browser, source, destination, case):
     def intercept(route):
         request = route.request
         path = urlsplit(request.url).path
+        if (request.method == "GET" and request.url == ORIGIN + "/api/measurement-policy"
+                and request.resource_type == "fetch" and "referer" not in request.headers and request.post_data is None):
+            return route.fulfill(json={"california": False, "gpc": False}, headers={"cache-control": "no-store"})
         if request.url == "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit":
             return route.fulfill(body=WIDGET, content_type="application/javascript")
         if request.method == "GET" and request.url.startswith(ORIGIN + "/"):

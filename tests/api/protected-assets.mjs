@@ -97,6 +97,9 @@ const current = checkout('active', 'HFLA_ACTIVE_BUILD_ROOT');
 const fallback = checkout('recovery', 'HFLA_RECOVERY_BUILD_ROOT');
 const hosts = [current, fallback];
 const expected = reviewedUnion(hosts);
+// Keep the historical policy and scanner exclusive to the original replay.
+const originalPair = current.revision === 'f033d3bf4291ef9f347f119dbafe3f67d21272d1' &&
+  fallback.revision === '267869d293fbaf58639c707ca9f02dd2f0aec109';
 
 test('the 37-file recovery checks, navigation tracer and policy compiler stay pinned', () => {
   for (const host of hosts) {
@@ -104,8 +107,12 @@ test('the 37-file recovery checks, navigation tracer and policy compiler stay pi
       ['tests/api/recovery-assets.mjs', 'SKUDPK+yVJ0+Y9bT6al3xVLZaeKYxZJAQXYCkDMcPcg='],
       ['tests/api/recovery-pins.mjs', 'lKHEk5TLvYXxHE+EbfBCzygYYNKT1837e7ZiGdjSxXo='],
       ['tests/api/current-continuity.mjs', '+tBcngm33bhZ8GwO9drCbUv2q7nHItYVipOSAYnurEw='],
-      ['scripts/compile-csp.mjs', 'oRB5LoisDEfzcwj8J/yhziXUwEPJH9i99aKTa6zdXGs='],
-      ['scripts/scan-outcome-measurement-slice1-security.mjs', '17hEobCytDbiSLET1XWKUdMfA1VPDNi+ydhcaL7cx0E='],
+      ['scripts/compile-csp.mjs', originalPair
+        ? 'oRB5LoisDEfzcwj8J/yhziXUwEPJH9i99aKTa6zdXGs='
+        : '0N9aJ+Jc308nNRX+YvV4qmkiXtdYgR9KD0D+oiXk9ck='],
+      ['scripts/scan-outcome-measurement-slice1-security.mjs', originalPair
+        ? '17hEobCytDbiSLET1XWKUdMfA1VPDNi+ydhcaL7cx0E='
+        : 'Gwdas3RywoSaRThgtII8uYE3VmAQECWPorUrl5YA9vE='],
       ['public/_headers', 'bp/WwwgXY6VEnaihVhioPcOy7e3v9odjADzsW9VOdWc='],
     ]) assert.equal(sha(read(host.root, file), 'base64'), digest, file);
   }

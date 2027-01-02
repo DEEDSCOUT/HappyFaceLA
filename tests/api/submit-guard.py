@@ -106,6 +106,9 @@ class Replay:
         req = route.request
         path = urlsplit(req.url).path
         if req.method == "GET":
+            if (req.url == ORIGIN + "/api/measurement-policy" and req.resource_type == "fetch"
+                    and "referer" not in req.headers and req.post_data is None):
+                return route.fulfill(json={"california": False, "gpc": False}, headers={"cache-control": "no-store"})
             if req.url == WIDGET_URL and req.resource_type == "script":
                 return route.fulfill(body=WIDGET, content_type=MIME[".js"])
             if req.url == ORIGIN + self.path and req.resource_type == "document":
