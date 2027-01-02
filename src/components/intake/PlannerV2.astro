@@ -22,15 +22,15 @@ interface Props { planner?: boolean; title?: string }
       .v2-title { margin-bottom: .75rem; }
       .v2-title h1 { font-size: 1.65rem; line-height: 1.15; margin: 0; }
       .v2-title span { font-size: .9rem; }
-      .iv2[data-planner]:has([data-panel="1"]:not([hidden])) { padding: .75rem; }
+      .iv2[data-planner]:has([data-panel='1']:not([hidden])) { padding: .75rem; }
       [data-planner] .iv-guide ol { margin: .25rem 0 .5rem; }
-      [data-planner] [data-panel="1"] { gap: .55rem; }
+      [data-planner] [data-panel='1'] { gap: .55rem; }
       [data-planner] .iv-services { gap: .375rem; }
       [data-planner] .iv-tile { min-height: 46px; padding: .35rem .5rem; gap: .375rem; }
       [data-planner] .iv-tile small { display: none; }
-      [data-planner] [data-panel="1"]:not(:has([value="face-gems"]:checked)) .iv-help { display: none; }
-      [data-planner] [data-panel="1"] .iv-help { padding: .45rem .65rem; font-size: .875rem; line-height: 1.3; }
-      [data-planner]:has([data-panel="1"]:not([hidden])) .iv-actions { margin-top: .6rem; }
+      [data-planner] [data-panel='1']:not(:has([value="face-gems"]:checked)) .iv-help { display: none; }
+      [data-planner] [data-panel='1'] .iv-help { padding: .45rem .65rem; font-size: .875rem; line-height: 1.3; }
+      [data-planner]:has([data-panel='1']:not([hidden])) .iv-actions { margin-top: .6rem; }
       .v2-quick { margin: .2rem auto .75rem; }
       .v2-quick summary { margin: 0; padding: .625rem 0; }
     }
