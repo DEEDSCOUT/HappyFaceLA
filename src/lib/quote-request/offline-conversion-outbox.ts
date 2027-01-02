@@ -1,5 +1,5 @@
 import type { D1Database, D1Value } from '../booking/availability-types.ts';
-import { adsAllowed, sanitizeSubmissionAttribution } from '../outcome-measurement/submission-attribution.ts';
+import { adsAllowed, sanitizeSubmissionAttribution, TOUCH_TTL_MS } from '../outcome-measurement/submission-attribution.ts';
 import type { CanonicalPlanMyPartyLead } from './canonical-lead.ts';
 
 export type OfflineConversionEventName = 'qualified_lead' | 'quote_sent' | 'booked_event';
@@ -42,18 +42,52 @@ export function makeOfflineOrderId(leadId: string, eventName: OfflineConversionE
   return `hfla:${leadId}:${eventName}`.slice(0, 140);
 }
 
-function selectedClickId(lead: CanonicalPlanMyPartyLead) {
-  const { consent, latest } = sanitizeSubmissionAttribution(lead.wave4);
+type ClickReceipt = Pick<CanonicalPlanMyPartyLead, 'createdAt' | 'wave4' | 'sourceConfidence'
+  | 'gclid' | 'gbraid' | 'wbraid' | 'submitGclid' | 'submitGbraid' | 'submitWbraid'>;
+
+// Validate the original touch as of submission. The destination's upload
+// deadline is a separate decision made by the private exporter.
+export function selectedClickId(lead: ClickReceipt, supportsBraid = true) {
+  const submitted = Date.parse(lead.createdAt);
+  if (!Number.isFinite(submitted) || new Date(submitted).toISOString() !== lead.createdAt) {
+    return { reason: 'invalid_receipt_time' } as const;
+  }
+  const { consent, first, latest, attributionConflict } = sanitizeSubmissionAttribution(lead.wave4, submitted);
   if (!adsAllowed(consent)) return { reason: 'missing_ad_consent' } as const;
+  if (attributionConflict || lead.sourceConfidence === 'manual_review') return { reason: 'attribution_conflict' } as const;
+  const raw = lead.wave4?.latest;
+  if (raw && (!Number.isSafeInteger(raw.at) || raw.at > submitted || submitted - raw.at >= TOUCH_TTL_MS)) {
+    return { reason: 'invalid_touch_time' } as const;
+  }
+  const keys = ['gclid', 'gbraid', 'wbraid'] as const;
+  if (keys.some(key => (raw?.params?.[key] ?? null) !== (latest?.params[key] ?? null)) ||
+      (first && latest && first.at === latest.at && keys.some(key => first.params[key] !== latest.params[key]))) {
+    return { reason: 'click_snapshot_conflict' } as const;
+  }
   const { gclid = null, gbraid = null, wbraid = null } = latest?.params ?? {};
-  const count = [gclid, gbraid, wbraid].filter(Boolean).length;
-  if (count === 0) return { reason: 'missing_google_click_id' } as const;
-  if (count !== 1) return { reason: 'ambiguous_google_click_id' } as const;
+  if (!latest || !(gclid || gbraid || wbraid)) return { reason: 'missing_google_click_id' } as const;
+  if (wbraid && (gclid || gbraid)) return { reason: 'mixed_wbraid' } as const;
+  if (gclid && gclid === gbraid) return { reason: 'identical_click_ids' } as const;
+  if ([gclid, gbraid, wbraid].some(id => id && (id.length < 8 ||
+      /^(?:present|redacted|google_marker|undefined|not_provided|placeholder|unknown)$/i.test(id)))) {
+    return { reason: 'invalid_click_id' } as const;
+  }
+  const { utm_source, utm_medium, utm_source_platform } = latest.params;
+  if ((utm_source && !/^google$/i.test(utm_source)) ||
+      (utm_medium && !/^(?:cpc|paid|paid_search|ppc|sem)$/i.test(utm_medium)) ||
+      (utm_source_platform && !/^google(?:[ _-]?ads)?$/i.test(utm_source_platform))) {
+    return { reason: 'attribution_conflict' } as const;
+  }
   if (gclid !== lead.gclid || gbraid !== lead.gbraid || wbraid !== lead.wbraid
     || gclid !== lead.submitGclid || gbraid !== lead.submitGbraid || wbraid !== lead.submitWbraid) {
     return { reason: 'click_snapshot_conflict' } as const;
   }
-  return { gclid, gbraid, wbraid } as const;
+  if ((gbraid || wbraid) && !supportsBraid) return { reason: 'braid_unsupported' } as const;
+  // Revisiting with an already captured ID cannot renew its upload clock.
+  // Never take a missing identifier from the earlier visit.
+  const repeated = keys.some(key => latest.params[key] && latest.params[key] === lead.wave4?.first?.params?.[key]);
+  if (repeated && !first) return { reason: 'invalid_touch_time' } as const;
+  return { gclid, gbraid, wbraid, at: repeated && first ? first.at : latest.at, consent } as const;
 }
 
 function eventValueCents(lead: CanonicalPlanMyPartyLead, eventName: OfflineConversionEventName, outcome: OfflineConversionOutcomeInput): number | null {
@@ -140,6 +174,9 @@ export async function queueOfflineConversionOutboxEvent(
 
   const clickId = selectedClickId(lead);
   if (clickId.reason) return { queued: false, eventName, reason: clickId.reason };
+  // The legacy CHECK admits one ID only. Never split or truncate a valid
+  // pair. The offline operator projects it directly from both receipts.
+  if (clickId.gclid && clickId.gbraid) return { queued: false, eventName, reason: 'paired_ids_require_private_export' };
   const orderId = makeOfflineOrderId(lead.leadId, eventName);
   const timestamp = nowIso();
   const valueCents = eventValueCents(lead, eventName, outcome);
