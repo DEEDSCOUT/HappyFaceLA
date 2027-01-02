@@ -1,18 +1,19 @@
-<button id="hfla-manage" class="block mx-auto underline p-4 text-sm" type="button" aria-controls="hfla-choice" aria-expanded="false">Privacy choices</button>
+<button id="hfla-manage" class="block mx-auto underline p-4 text-sm" type="button" aria-controls="hfla-choice" aria-expanded="false">Your Privacy Choices / Opt Out</button>
 <aside id="hfla-choice" aria-labelledby="hfla-title" hidden>
   <h2 tabindex="-1" id="hfla-title">Your privacy choices</h2>
-  <p>Optional Google measurement helps us understand which visits lead to quotes. You can decline and still request a quote. <a href="/privacy-policy/">Privacy policy</a></p>
-  <p id="hfla-gpc" hidden>Global Privacy Control is on. Optional measurement stays off.</p>
+  <p>In California, we use optional analytics and advertising unless you opt out. You can decline and still request a quote. <a href="/privacy-policy/">Privacy policy</a></p>
+  <p>To opt out of the sale or sharing of your personal information and stop optional measurement on this browser, choose “Opt out”. You can also save each choice separately.</p>
+  <p id="hfla-gpc" role="status" hidden>Global Privacy Control is on. Optional measurement stays off.</p>
   <details>
     <summary>Choose by purpose</summary>
     <label><input type="checkbox" name="analytics_storage" /> Analytics storage</label>
     <label><input type="checkbox" name="ad_storage" /> Advertising storage</label>
-    <label><input type="checkbox" name="ad_user_data" /> Share data with Google for ad measurement</label>
+    <label><input type="checkbox" name="ad_user_data" /> Share ad clicks and hashed contact information with Google Ads to measure quotes</label>
     <label><input type="checkbox" name="ad_personalization" /> Personalized advertising</label>
     <button type="button" data-save>Save choices</button>
   </details>
   <div>
-    <button type="button" data-reject>Decline optional</button>
+    <button type="button" data-reject>Opt out</button>
     <button type="button" data-accept>Allow all</button>
   </div>
 </aside>

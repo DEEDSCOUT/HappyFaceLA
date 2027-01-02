@@ -14,6 +14,7 @@ from playwright.sync_api import sync_playwright
 from planner_parent import (GRANTED, MIME, ORIGIN, PLANNER, ROOT, approved_file,
                             destination, require, wait_javascript)
 from c9consent.offline import offline_policy
+from c9consent import production
 
 SIZES = ((1440, 960), (390, 844), (360, 800))
 S = 'service=painting'
@@ -47,7 +48,7 @@ OBSERVER = """window.__cleanRead = [location.href,document.referrer].every(value
 SNAPSHOT = """queue => {
     const commands=Array.from(window[queue] || [], row=>Array.from(row));
     return {
-        reads:window.__cleanRead, configs:commands.filter(c=>c[0]==='config').length,
+        reads:window.__cleanRead, configs:commands.filter(c=>c[0]==='config').map(c=>c[1]),
         private:/test-(current|first|third)/i.test(JSON.stringify(commands)),
         events:commands.filter(c=>c[0]==='event').map(c=>c[1]),
         online:navigator.onLine, blocked:window.__policyViolation,
@@ -90,6 +91,8 @@ def exercise(browser, target, view, origin, queries, safe, preselected=False, gp
 
     try:
         ctx.route('**/*', intercept)
+        if origin == ORIGIN and b'data-cpf-mode="production"' in data:
+            production.install_policy(ctx)
         ctx.route_web_socket('**/*', lambda ws: (issues.append('socket'), ws.close()))
         ctx.add_init_script("document.addEventListener('securitypolicyviolation',()=>window.__policyViolation=true)")
         if preselected:
@@ -117,7 +120,8 @@ def exercise(browser, target, view, origin, queries, safe, preselected=False, gp
             require(not snap['online'] and not snap.get('blocked') and snap['form'] and
                     snap['service'] == 'painting', 'page-health')
             require(not snap['private'] and snap.get('reads') is not False, 'identifier-visible')
-            require(snap['configs'] == counts['loader'] == int(expected) and
+            require(snap['configs'] == ([target['measurement'], production.ADS] if expected else []) and
+                    counts['loader'] == int(expected) and
                     (snap.get('reads') is True) == expected, 'loader-count')
             require(snap['events'] == (['page_view'] if expected else []), 'passive-page')
     finally:

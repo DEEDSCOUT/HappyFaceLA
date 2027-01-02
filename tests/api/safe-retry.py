@@ -59,6 +59,10 @@ def trial(browser, locked, old, current, older_first, case):
         req = route.request
         routed.append((req.method, req.url))
         sample = pages[req.frame.page]
+        if (req.method == "GET" and req.url == origin + "/api/measurement-policy" and req.resource_type == "fetch"
+                and "referer" not in req.headers and req.post_data is None):
+            return route.fulfill(json={"california": False, "gpc": req.headers.get("sec-gpc") == "1"},
+                                 headers={"cache-control": "no-store"})
         if req.method == "GET" and req.url == "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit":
             return route.fulfill(body=locked["WIDGET"], content_type="application/javascript")
         if req.method == "GET" and req.url.startswith(origin + "/"):

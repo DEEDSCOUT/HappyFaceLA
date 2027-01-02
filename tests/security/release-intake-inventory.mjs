@@ -8,7 +8,7 @@ const pins = [
   ['tests/api/transition-ownership.mjs', '95851dc27cf6eb98b792a6e8b6320dcdd6c0ebba87c456ffcb49e091c0261a10'],
   ['tests/api/cutover-cross-form.mjs', 'b2421c445cb30269b291837184b2f7df57362e1762c49585acf38f10ec6e3010'],
   ['tests/api/cutover-effect-recovery.mjs', '7c75dbe81c605476d1749d24aff08bbc6100199cf32f763b790591473b6e7a6c'],
-  ['tests/api/address-clock.mjs', '647119a2460b0b320817e558e72697c332bacdae05e937d84ad6ce9c65f255d9'],
+  ['tests/api/address-clock.mjs', 'c4cd5b18264c4fce5bb6b4ed537dc2642325ba947d839f3b76e2435a2cfcfe1e'],
   ['tests/api/continuity-admission.mjs', '3a2a46f3f05074705a067f705587e868893be0145257676b08bdd15461385515'],
   ['tests/security/miniflare-ws.mjs', '611c7f8a26c3fd0f741abb59da76327e1458aff7792e1afa57c6c9af2f7f4e96'],
   ['tests/security/release-diagnostics.mjs', '1b08a37d80783674cd4e2772b8cd09e5fb8f4d226d7e1adb94b61a7867e1784a'],

@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {measurementBuild} from '../../src/measurement/destination.mjs';
 import {flags,origin} from '../wave4-browser-fixture.mjs';
+import {explicitChoicePolicy} from '../c9-transport/measurement-policy-fixture.mjs';
 
 const source=['google-transport.js','consent.js'].map(file=>
   readFileSync(new URL('../../src/measurement/'+file,import.meta.url),'utf8')).join('\n');
@@ -17,7 +18,7 @@ function open(url,{rows=new Map(),state={step:2},gpc=false,referrer=''}={}){
   const location=new URL(url,origin), scripts=[], actions={};
   const store=map=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)});
   const history={state,replaceState(next,_,url){this.state=next;if(url)location.href=new URL(url,location).href}};
-  const window={history,location,localStorage:store(rows),sessionStorage:store(new Map()),
+  const window={history,location,fetch:explicitChoicePolicy,localStorage:store(rows),sessionStorage:store(new Map()),
     navigator:{globalPrivacyControl:gpc},addEventListener(){},setTimeout:()=>1,clearTimeout(){}};
   const panel={querySelector:k=>({addEventListener:(_,fn)=>{actions[k]=fn}}),querySelectorAll:()=>[]};
   const document={cookie:'',referrer,defaultView:window,
@@ -25,7 +26,7 @@ function open(url,{rows=new Map(),state={step:2},gpc=false,referrer=''}={}){
     getElementById:k=>k==='hfla-choice'?panel:null,querySelector:()=>null,
     addEventListener:(k,fn)=>{actions[k]=fn},createElement:()=>({remove(){this.isConnected=false}}),
     head:{appendChild:script=>{scripts.push(script);script.isConnected=true}}};
-  runInNewContext(source,{...window,window,document,URL,AbortController,Response});
+  runInNewContext(source,{...window,window,document,URL,AbortController,Response},{microtaskMode:'afterEvaluate'});
   actions.DOMContentLoaded();
   return {rows,location,history,m:window.hflaMeasure,
     accept:()=>actions['[data-accept]'](),deny:()=>actions['[data-reject]'](),
@@ -86,7 +87,12 @@ for(const decision of ['unselected','refused','gpc']){
       assert.deepEqual(p.observe(),[0,0]);
       assert.equal(p.history.state.step,2);
       assert.doesNotMatch(JSON.stringify(p.history.state),/test-current|filter|service|painting/i);
-      assert.deepEqual([...p.rows.keys()],decision==='refused'?[choice]:[]);
+      assert.deepEqual([...p.rows.keys()],decision==='unselected'?[]:[choice]);
+      if(decision==='gpc'){
+        const rejected=JSON.parse(p.rows.get(choice));
+        assert.deepEqual(rejected.consent,flags());
+        assert.equal(rejected.defaultCalifornia,undefined);
+      }
       const reload=p.reload();
       reload.accept();
       assert.deepEqual(reload.observe(),unsafe?[0,0]:[1,1]);

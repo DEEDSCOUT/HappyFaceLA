@@ -48,8 +48,8 @@ test('all supplemental defenses belong to the same required run', () => {
 // just the data substitution in memory to prove all prior test logic is intact.
 test('original assertions, privacy conditions and diagnostic framing remain intact', () => {
   for (const [file, q, sha] of [
-    ['tests/api/stage_a_preview.py', "'", 'gbth8qedX2a4Drsfyma14JE6WxssP6vNeFQhAix0Ry8='],
-    ['tests/api/planner_parent.py', '"', 'EZaaos0vhOSQcxfbWlkdh1PTX2XDq3oZFcgmvs6mp9Q='],
+    ['tests/api/stage_a_preview.py', "'", 'PXFhdnau4BDPEI1LbWYUTzIRcjOYAFMZp5YGeAoIKjI='],
+    ['tests/api/planner_parent.py', '"', 'zLE0IYtRr4JpkuZHIS4zYtaprtVrLSLjUxVd0m8ukDw='],
   ]) {
     const pair = (src, med) => 'utm_source=' + q + src + q + ', utm_medium=' + q + med + q;
     const input = source(file);

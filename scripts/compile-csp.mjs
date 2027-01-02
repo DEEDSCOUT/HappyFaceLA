@@ -14,16 +14,17 @@ let reviewed;
 export function policyForHtml(html) {
   const scripts = new Set(["'self'"]), styles = new Set(["'self'"]), connections = new Set(["'self'"]);
   const tree = parse(String(html));
+  const frames = new Set(), images = new Set(["'self'", 'data:']);
   let mode;
-  let hasChallenge = false, visualDemo = false;
+  let visualDemo = false;
   function visit(node, inV2Form = false) {
     const attrs = Object.fromEntries((node.attrs || []).map(a => [a.name,a.value]));
     if (Object.keys(attrs).some(k=>/^on[a-z]+$/i.test(k))) throw Error('Inline listener is not permitted');
     if (node.tagName === 'form') inV2Form = 'data-intake-v2' in attrs;
     if (inV2Form && node.tagName === 'form' && 'data-demo' in attrs) visualDemo = true;
     if (inV2Form && node.tagName === 'div' && 'data-challenge' in attrs && attrs['data-sitekey']?.trim()) {
-      hasChallenge = true;
       scripts.add(challenges);
+      frames.add(challenges);
     }
     if (node.tagName === 'script' || node.tagName === 'style') {
       if ('data-cpf-mode' in attrs) {
@@ -33,13 +34,19 @@ export function policyForHtml(html) {
           const target = reviewed ??= approvedDestination();
           if (attrs['data-script'] !== target.script || attrs['data-queue'] !== target.queue ||
               attrs['data-measurement'] !== target.measurement) throw Error('Wrong destination');
-          scripts.add(new URL(target.script).origin);
-          // Only the observed GA collection paths. No script, frame or image permissions.
+          const manager = new URL(target.script).origin;
+          const ads = 'https://www.googleadservices.com', google = 'https://www.google.com';
+          for (const origin of [manager, ads, google]) scripts.add(origin);
+          frames.add(manager);
           connections.add(target.collector + '/g/collect');
           connections.add('https://analytics.google.com/g/collect');
           connections.add('https://stats.g.doubleclick.net/g/collect');
-          connections.add('https://www.google.com/g/collect');
-          connections.add('https://www.google.com/measurement/conversion');
+          for (const origin of [manager, ads, google, 'https://googleads.g.doubleclick.net',
+            'https://pagead2.googlesyndication.com']) {
+            connections.add(origin);
+            images.add(origin);
+          }
+          connections.add('https://ad.doubleclick.net');
         } else if (!['off','capture'].includes(mode) || attrs['data-script'] || attrs['data-queue']) {
           throw Error('Unexpected external bootstrap');
         }
@@ -55,7 +62,8 @@ export function policyForHtml(html) {
   visit(tree);
   return [
     "default-src 'self'", "base-uri 'none'", "object-src 'none'", visualDemo ? "form-action 'none'" : "form-action 'self'",
-    "frame-ancestors 'none'", "frame-src " + (hasChallenge ? challenges : "'none'"), "img-src 'self' data:",
+    "frame-ancestors 'none'", "frame-src " + (frames.size ? [...frames].join(' ') : "'none'"),
+    "img-src " + [...images].join(' '),
     "style-src " + [...styles].join(' '), "style-src-attr 'unsafe-inline'",
     "script-src " + [...scripts].join(' '), "script-src-attr 'none'",
     "connect-src " + [...connections].join(' '),

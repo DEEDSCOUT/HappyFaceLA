@@ -13,9 +13,9 @@ const frozen = [
   ['tests/security/builder-manual-review.py', 'QlGieixa/B+c2qKKbz3SPrxor/iI+UlYmPycODk7pek='],
   ['tests/security/builder-proposal-only.py', 'WQpaZz2ccZpy40GZ2/Jl5dytS8CNae8bsWe9ePbTsqg='],
   ['tests/security/release-packaged-catalog.mjs', 'FYhdvXKzQGt0XXAssYr0z6tUdi+Pc7heJusGxbOpMQs='],
-  ['tests/security/release-cutover-inventory.mjs', 'nYu3N4+BVsZMUrcy4vFJSZhewQ9YRoGa/1jN9eaaiUg='],
+  ['tests/security/release-cutover-inventory.mjs', 'zWAGc72rcSuwzNksuE4bUxrp50Q1sqcmKIEXo6wIX1M='],
   ['tests/recovery/protected-pages.test.mjs', 'Hv1mLVLDNF7vUx05WNIw9xX1LX93B805s9RmF6TlqhU='],
-  ['tests/recovery/guarded-pages.test.mjs', '5r57QSKgmtXinYWmoRdCkf+WWxc5VKY/q6HXBTkU4Dg='],
+  ['tests/recovery/guarded-pages.test.mjs', 'rAuVdXG189vTEYroyPElGuSQ4I4EE7W/whkT0hNCTxU='],
   ['tests/recovery/guarded-assets.sha256', 'hYDgMU6YtosLFd7YpV0pkJfdMuL4Qg5DWnTbe5PrTfU='],
 ];
 

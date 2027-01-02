@@ -17,6 +17,61 @@ import { submitOutcomeMeasurementBrowserRoute, type OutcomeMeasurementBrowserRou
 import { plannerFunnel } from '../../utils/plannerFunnel.ts';
 import { currentMeasurement, measurementSnapshot } from '../../utils/submissionMeasurement.ts';
 
+function normalizedEmail(input: unknown) {
+  const email = typeof input === 'string' ? input.trim().toLowerCase() : '';
+  if (!validIntakeEmail(email)) return;
+  const [local, domain] = email.split('@');
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return email;
+  const name = local.replace(/\./g, '');
+  if (name) return name + '@' + domain;
+}
+
+function normalizedPhone(input: unknown) {
+  const phone = typeof input === 'string' ? input.trim() : '';
+  if (!validIntakePhone(phone)) return;
+  const digits = phone.replace(/\D/g, '');
+  // Use a US country code only for a complete domestic number. Omit
+  // ambiguous local numbers, extensions and incomplete country codes.
+  if (phone.startsWith('+')) {
+    if (/^(?:1\d{10}|[2-9]\d{10,14})$/.test(digits)) return '+' + digits;
+  } else if (/^1?\d{10}$/.test(digits)) {
+    return digits.length === 10 ? '+1' + digits : '+' + digits;
+  }
+}
+
+function digest(input?: string) {
+  if (!input) return;
+  const bytes = new TextEncoder().encode(input);
+  try {
+    return crypto.subtle.digest('SHA-256', bytes)
+      .then(buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join(''))
+      .catch(() => undefined);
+  } finally {
+    // Web Crypto copies its input synchronously.
+    bytes.fill(0);
+  }
+}
+
+// Start both digests before reset using the submitted values, never live DOM
+// fields. Only the digest promise crosses into the one-use receipt handoff.
+function prepareAdsMatch(snapshot: unknown, result: unknown, email: unknown, phone: unknown) {
+  try {
+    if (!currentMeasurement(snapshot)?.canMatch(snapshot, result)) return;
+    // Google Ads web matching accepts a phone only alongside another key.
+    const address = normalizedEmail(email);
+    if (!address) return;
+    return Promise.all([digest(address), digest(normalizedPhone(phone))])
+      .then(([mail, mobile]) => mail ? Object.freeze({
+        sha256_email_address: mail,
+        ...(mobile && { sha256_phone_number: mobile }),
+      }) : undefined)
+      .catch(() => undefined);
+  } catch {
+    // Optional matching cannot delay receipt feedback or block ordinary measurement.
+    return;
+  }
+}
+
 export function mountIntake(form:HTMLFormElement) {
   if (form.dataset.mounted) return;
   form.dataset.mounted='true';
@@ -299,13 +354,14 @@ export function mountIntake(form:HTMLFormElement) {
       if (versionChanged) {versionDialog=true;return}
       const result=await response.json().catch(()=>null);
       if(response.status===200&&!response.redirected&&validReceipt(result)) {
+        const match=general?undefined:prepareAdsMatch(payload.wave4,result,payload.email,payload.phone);
         done(general?'Your question was received. Thank you!':'Your request was received. We’ll confirm availability in your custom quote. Your date is not reserved yet.',guard);
         if(!general)try {
           const measurement=currentMeasurement(payload.wave4);
           funnel?.complete(result,!!measurement);
           if(measurement){
             const event=planner?'hfla_quote_submit':route==='HIRE_FACE_PAINTER'?'hire_face_painter_form_submit':'generate_lead';
-            void measurement.finish(route,result,event,payload.wave4).catch(()=>false);
+            void measurement.finish(route,result,event,payload.wave4,match).catch(()=>false);
           }
         } catch { /* The receipt remains authoritative. */ }
         return;

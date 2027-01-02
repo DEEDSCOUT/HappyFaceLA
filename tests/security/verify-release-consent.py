@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from c9consent import offline
+from c9consent import offline, production
 
 original_check = offline.verify_queue
 
@@ -109,6 +109,7 @@ def main():
 
     def goto(page, url, *args, **kwargs):
         if urlsplit(url).path == offline.SERVICE:
+            production.install_policy(page)
             pending[page] = ServiceAssets()
             pending[page].watch(page)
         elif urlsplit(url).path == offline.PLANNER:
@@ -119,7 +120,8 @@ def main():
     offline.require(__debug__, "optimized-interpreter")
     offline.require(offline.CAMPAIGN == "gclid=TEST-GCLID&utm_source=google", "fixture")
     report = {"cases": []}
-    with patch.object(offline, "verify_queue", verify_queue), patch.object(Page, "goto", goto):
+    with (patch.object(offline, "verify_queue", verify_queue), patch.object(Page, "goto", goto),
+          patch.object(offline, "documents", production.documents)):
         offline.run(report)
     offline.require(len(verified) == 12 and not pending, "gallery-cases")
     cases = report["cases"]

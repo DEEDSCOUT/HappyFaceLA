@@ -2,7 +2,7 @@
 const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   'use strict';
   // Snapshot the build-verified attributes once. The DOM dataset itself is mutable.
-  const {measurement:id, cpfMode, script, queue:queueName} = document.currentScript?.dataset || {};
+  const {measurement:id, cpfMode, script, queue:queueName, captureProfile} = document.currentScript?.dataset || {};
   if (id !== 'G-7NH6RY78TK') return;
   const stage = cpfMode === 'capture' && /^https:\/\/[0-9a-f]{8}\.hfla-staging-preview\.pages\.dev$/.test(location.origin);
   const origin = location.origin;
@@ -17,11 +17,11 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
   const page = typeof path === 'string' && /^\/(?:[a-z0-9-]+\/)*$/.test(path) &&
     !/(?:payment|checkout|receipt|booking-confirmed|\/api\/)/.test(path) ? path : '/';
   const safety = Object.freeze({
-    send_page_view:false, allow_google_signals:false, allow_ad_personalization_signals:false,
-    allow_enhanced_conversions:false, page_location:'https://happyfacesla.com'+page, page_referrer:'', page_title:''
+    send_page_view:false, allow_google_signals:false,
+    page_location:'https://happyfacesla.com'+page, page_referrer:'', page_title:''
   });
   const settings = Object.freeze({allowedPage, onStop, campaign, id, script, queueName, cpfMode,
-    stage, live, disabled, denied, safety, origin:location.origin});
+    stage, live, disabled, denied, safety, origin, v2:captureProfile === '2'});
   return createGooglePeriod(settings);
 };
 
@@ -30,7 +30,15 @@ const createGoogleAdapter = (allowedPage, onStop, campaign) => {
 const createGooglePeriod = (settings, frame) => {
   'use strict';
   const {allowedPage, onStop, campaign, id, script, queueName, cpfMode, stage, live, disabled,
-    denied, safety, origin} = settings;
+    denied, safety, origin, v2} = settings;
+  // Reviewed secondary destination. Neither page data nor the receipt can
+  // supply a destination ID, conversion label or additional event fields.
+  const adsId = 'AW-18170675198';
+  const sendTo = adsId + '/mVU0CNSwhewcEP7_udhD';
+  const permitsAds = choice => choice?.analytics_storage === 'granted' &&
+    choice.ad_storage === 'granted' && choice.ad_user_data === 'granted';
+  const nativeAds = () => live && v2 && permitsAds(granted);
+  let personalize = false, enhance = false;
   const destination = frame ? frame.contentWindow : window;
   const target = frame ? frame.contentDocument : document;
   const agent = frame ? destination.navigator : navigator;
@@ -102,8 +110,8 @@ const createGooglePeriod = (settings, frame) => {
     try {
       const saved = JSON.parse(localStorage.getItem('hfla_measurement_preference_v4'));
       const now = Date.now();
-      return location.origin === origin && attached() && navigator.globalPrivacyControl !== true &&
-        agent.globalPrivacyControl !== true && (!allowedPage || allowedPage()) &&
+      return location.origin === origin && attached() && (!allowedPage || allowedPage()) &&
+        navigator.globalPrivacyControl !== true && agent.globalPrivacyControl !== true &&
         (!live || (!destination[disabled] && Object.getOwnPropertyDescriptor(destination,queueName)?.value === queue &&
           typeof queue.push === 'function' && Object.isExtensible(queue) && (!loader || loader.src === script))) &&
         Number.isSafeInteger(saved?.at) && saved.at <= now && now < expiresAt &&
@@ -127,10 +135,23 @@ const createGooglePeriod = (settings, frame) => {
       try {
         dest = new URL(typeof input === 'object' && input?.url ? input.url : input, location.origin);
       } catch { return true; } // Native API handles malformed input.
-      if (dest.origin === location.origin || !['/g/collect','/measurement/conversion'].includes(dest.pathname)) return true;
+      if (dest.origin === location.origin) return true;
+      const gaPath = ['/g/collect','/measurement/conversion'].includes(dest.pathname);
+      if (v2 && dest.hostname === 'www.googletagmanager.com') {
+        if (!valid() || dest.protocol !== 'https:') return false;
+        return dest.searchParams.getAll('id').every(target => target === id || (target === adsId && nativeAds()));
+      }
+      if (v2 && (['www.googleadservices.com','googleads.g.doubleclick.net','pagead2.googlesyndication.com',
+          'ad.doubleclick.net'].includes(dest.hostname) || (dest.hostname === 'www.google.com' && !gaPath))) {
+        if (!valid() || !nativeAds() || dest.protocol !== 'https:') return false;
+        const conversion = /^\/pagead\/(?:1p-|viewthrough)?conversion\/([^/]+)/.exec(dest.pathname);
+        return (!conversion || 'AW-' + conversion[1] === adsId) &&
+          dest.searchParams.getAll('label').every(label => adsId + '/' + label === sendTo);
+      }
+      if (!gaPath) return true;
       if (!valid() || dest.searchParams.getAll('tid').length !== 1 || dest.searchParams.get('tid') !== id) return false;
       const adRequest = dest.pathname === '/measurement/conversion' || dest.hostname === 'stats.g.doubleclick.net';
-      return !adRequest || (granted.ad_storage === 'granted' && granted.ad_user_data === 'granted');
+      return !adRequest || permitsAds(granted);
     };
     if (typeof nativeFetch === 'function' && nativeFetch !== guardedFetch) {
       guardedFetch = destination.fetch = function(input, init){
@@ -152,8 +173,10 @@ const createGooglePeriod = (settings, frame) => {
   const command = (...args) => valid() && sink(...args) === true;
   // Fixed destination fields only. No click identifiers, passthrough URLs,
   // response fields or arbitrary query keys in the provider command stream.
-  function config(){
-    const fields = {...safety};
+  function config(ads = false){
+    const fields = {...safety, allow_ad_personalization_signals:personalize,
+      allow_enhanced_conversions:ads && enhance};
+    if (ads) return Object.freeze(fields);
     const labels = campaign?.() ?? {};
     for (const [key,field] of Object.entries({
       utm_source:'campaign_source', utm_medium:'campaign_medium', utm_campaign:'campaign_name',
@@ -163,9 +186,11 @@ const createGooglePeriod = (settings, frame) => {
     }
     return Object.freeze(fields);
   }
+  function destinations(){
+    return command('config', id, config()) && (!nativeAds() || command('config', adsId, config(true)));
+  }
   function start(){
-    if (!command('consent','update',granted) || !command('js',new Date()) ||
-        !command('config',id,config())) return false;
+    if (!command('consent','update',granted) || !command('js',new Date()) || !destinations()) return false;
     for (const args of pending) if (!command(...args)) return false;
     pending.length = 0;
     ready = valid();
@@ -188,9 +213,12 @@ const createGooglePeriod = (settings, frame) => {
     timer = setTimeout(watch, Math.min(86400000, expiresAt - Date.now()));
   }
   function configure(policy){
+    const eligible = live && v2 && permitsAds(policy.consent);
     if (closed || navigator.globalPrivacyControl === true || policy.consent?.analytics_storage !== 'granted' ||
        !Object.keys(denied).every(k => policy.defaults[k] === 'denied') ||
-       policy.automaticPageViews || policy.personalization || policy.signals || policy.enhancedConversions ||
+       policy.automaticPageViews || policy.signals ||
+       (policy.personalization && (!eligible || policy.consent.ad_personalization !== 'granted')) ||
+       (policy.enhancedConversions && !eligible) ||
        !policy.redactAdsData || policy.urlPassthrough) return false;
     const starting = !active;
     if (starting && stage) {
@@ -205,7 +233,11 @@ const createGooglePeriod = (settings, frame) => {
       destination[queueName] = queue;
       sink = function () { queue.push(arguments); return true; };
     }
+    const changed = nativeAds() !== eligible || personalize !== (policy.personalization === true) ||
+      enhance !== (policy.enhancedConversions === true);
     granted = policy.consent;
+    personalize = policy.personalization === true;
+    enhance = policy.enhancedConversions === true;
     period = policy.period ?? 0;
     expiresAt = policy.expiresAt;
     active = true;
@@ -213,7 +245,7 @@ const createGooglePeriod = (settings, frame) => {
     if (starting && (!command('consent','default',denied) ||
         !command('set','ads_data_redaction',true) || !command('set','url_passthrough',false))) return false;
     // Never expose a grant, initialization or event to a still-loading script.
-    if (ready && !command('consent','update',granted)) return false;
+    if (ready && (!command('consent','update',granted) || (changed && !destinations()))) return false;
     if (starting) {
       if (stage && !start()) return false;
       if (live) {
@@ -233,21 +265,34 @@ const createGooglePeriod = (settings, frame) => {
     watch();
     return valid();
   }
-  function send(signal){
+  function send(signal, match){
     if (!valid() || !Object.isFrozen(signal)) return false;
     const {name,lead_id,event_id,transaction_id} = signal;
     // A page view or action must never be promoted by a reserved key name.
     // Only the receipt path supplies all three matching identifiers.
     const quote = ['hfla_quote_submit','generate_lead','hire_face_painter_form_submit'].includes(name);
-    if (quote !== (lead_id !== undefined) || /^ads_conversion_/i.test(name)) return false;
+    if (quote !== (lead_id !== undefined) || /^(?:ads_conversion_|conversion$)/i.test(name)) return false;
     const params = {send_to:id};
     if (lead_id !== undefined) {
-      if (!ready || granted.ad_storage !== 'granted' || granted.ad_user_data !== 'granted' ||
+      if (!ready || !permitsAds(granted) ||
           seen.has(lead_id) || event_id !== lead_id || transaction_id !== lead_id) return false;
       seen.add(lead_id);
       Object.assign(params,{lead_id,event_id,transaction_id});
       if (signal.click_evidence) params.click_evidence = signal.click_evidence;
-      return command('event','hfla_quote_submit',Object.freeze(params));
+      if (!command('event','hfla_quote_submit',Object.freeze(params))) return false;
+      if (!nativeAds()) return true;
+      // Scope the digests to this one Ads conversion. Do not use a global
+      // user_data setting, a GA4 parameter or an automatic form listener.
+      const conversion = {send_to:sendTo, transaction_id};
+      if (enhance && match) {
+        const hashes = {};
+        for (const key of ['sha256_email_address','sha256_phone_number']) {
+          const value = Object.getOwnPropertyDescriptor(match,key)?.value;
+          if (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) hashes[key] = value;
+        }
+        if (Object.hasOwn(hashes,'sha256_email_address')) conversion.user_data = Object.freeze(hashes);
+      }
+      return command('event','conversion',Object.freeze(conversion));
     }
     if ('planner_step' in signal) {
       const {planner_step,planner_steps,viewport_group,click_evidence} = signal;

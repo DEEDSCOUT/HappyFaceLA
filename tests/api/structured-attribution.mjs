@@ -5,6 +5,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {asJson, flags, origin, site} from '../wave4-browser-fixture.mjs';
 import {measurementBuild} from '../../src/measurement/destination.mjs';
+import {explicitChoicePolicy} from '../c9-transport/measurement-policy-fixture.mjs';
 
 const pair='gclid=TEST-Current&gbraid=TEST-Companion';
 const click='gclid=TEST-Current';
@@ -125,12 +126,12 @@ function replay(host,replace,gpc=false) {
   const scripts=[], listeners={};
   const rows=new Map([['hfla_measurement_preference_v4',JSON.stringify({at:Date.now(),consent:flags('granted')})]]);
   const localStorage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),removeItem:k=>rows.delete(k)};
-  const window={location,navigator,localStorage,sessionStorage:localStorage,setTimeout:()=>1,clearTimeout(){},
+  const window={location,navigator,fetch:explicitChoicePolicy,localStorage,sessionStorage:localStorage,setTimeout:()=>1,clearTimeout(){},
     history:{replaceState:(_,__,url)=>replace(location,url)},addEventListener(){}};
   const document={defaultView:window,currentScript:{dataset:{...live,cpfMode:'production',pagePath:'/contact/'}},
     cookie:'',getElementById:()=>null,querySelector:()=>null,createElement:()=>({remove(){}}),
     addEventListener:(type,fn)=>{listeners[type]=fn},head:{appendChild:node=>scripts.push(node)}};
-  runInNewContext(inline,{...window,window,document,URL,Response,AbortController});
+  runInNewContext(inline,{...window,window,document,URL,Response,AbortController},{microtaskMode:'afterEvaluate'});
   listeners.DOMContentLoaded();
   if(scripts.length)scripts[0].onload({isTrusted:true,target:scripts[0]});
   return {window,scripts,queue:window[live.queue]??[]};

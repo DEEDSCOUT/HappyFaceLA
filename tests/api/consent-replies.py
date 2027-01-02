@@ -7,8 +7,9 @@ import socket
 import sys
 
 from playwright.sync_api import sync_playwright
-from planner_parent import CHECK, MIME, ORIGIN, PLANNER, QUOTE, approved_file, destination, documents, require
+from planner_parent import CHECK, MIME, ORIGIN, PLANNER, QUOTE, approved_file, destination, require
 from c9consent.offline import complete_planner, wait_javascript
+from c9consent import production
 
 v2 = import_module("v2-conversion")
 
@@ -44,6 +45,7 @@ def exercise(context, version, phase, target, html, policy):
             return route.abort()
 
     context.route("**/*", intercept)
+    production.install_policy(context)
     context.route_web_socket("**/*", lambda ws: (issues.append("socket"), ws.close()))
     context.on("weberror", lambda _: issues.append("script"))
     context.add_init_script("document.addEventListener('securitypolicyviolation', () => window.__policyError = true)")
@@ -90,14 +92,15 @@ def exercise(context, version, phase, target, html, policy):
     commands = page.evaluate("""q => [window,...Array.from(window.frames)].flatMap(w=>
         Array.from(w[q] || [], row=>row[1]))""", target["queue"])
     diagnostics = page.evaluate("hflaMeasure.plannerDiagnostics()")
-    require("hfla_quote_submit" not in commands and "hfla_planner_accepted" not in commands, "invalid-acceptance")
+    require(not {"hfla_quote_submit", "hfla_planner_accepted", "conversion"}.intersection(commands),
+            "invalid-acceptance")
     require(commands.count("hfla_planner_error") == int(not stale) and len(diagnostics) == int(not stale),
             "stale-error")
 
 
 def main(version):
     target = destination()
-    html, policy = documents(target)[PLANNER]
+    html, policy = production.documents(target)[PLANNER]
     require(version in ("v1", "v2") and (b"data-intake-v2" in html) == (version == "v2"), "wrong-build")
     failures = 0
     with socket.socket() as sink, sync_playwright() as pw:

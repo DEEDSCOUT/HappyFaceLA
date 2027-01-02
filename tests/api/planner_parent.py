@@ -21,7 +21,8 @@ from urllib.parse import urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from c9consent.offline import (DENIED, EVENT, FINISH, GRANTED, MIME, ORIGIN, PLANNER, ROOT, SERVICE,
-                               approved_file, destination, documents, require, wait_javascript)
+                               approved_file, destination, require, wait_javascript)
+from c9consent.production import documents, install_policy
 
 LOCATION = ORIGIN + PLANNER
 TOUCH = dict(gclid="TEST-PLANNER", utm_source="Google", utm_medium="cpc", utm_campaign="testparty")
@@ -293,6 +294,7 @@ def walkthrough(ctx, send, target, files, *, read_asset=None, mobile=True, count
         issues.append("console")
 
     ctx.route("**/*", intercept)
+    install_policy(ctx)
     ctx.route_web_socket("**/*", lambda socket: (issues.append("socket"), socket.close()))
     ctx.on("weberror", lambda _: issues.append("script"))
     ctx.on("requestfailed", lambda _: issues.append("network"))

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 import planner_parent as pp
+from c9consent import production
 from planner_parent import ORIGIN, PLANNER, ROOT, SERVICE, require
 
 TAG = re.compile(rb'<script\b[^>]*\bdata-cpf-mode="([^"]+)"[^>]*>(.*?)</script>', re.S)
@@ -78,7 +79,7 @@ class Bundle:
         return raw
 
     def documents(self, target):
-        docs = pp.documents(target)
+        docs = production.documents(target)
         if not self.origin:
             return docs
         for path, (local, policy) in docs.items():

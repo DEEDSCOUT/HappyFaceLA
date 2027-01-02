@@ -3,9 +3,11 @@ import { sha256Hex } from './attribution-store.ts';
 
 export const PAGES_CAPTURE_PROTOCOL = '2';
 const pagesRequest = Symbol('protected Pages request');
+const incompatibleMarker = Symbol('incompatible Pages middleware');
 
 export type ConversionHandoffEnv = {
   [pagesRequest]?: true;
+  [incompatibleMarker]?: boolean;
   HFLA_CAPTURE_CUTOVER?: string;
   QUOTE_REQUESTS_D1?: D1Database;
   AVAILABILITY_D1?: D1Database;
@@ -15,6 +17,18 @@ export type ConversionHandoffEnv = {
 };
 
 const stage = 'web-lead-received';
+
+// Read-only diagnostics for an issuance cohort [start, end) in Unix seconds.
+// Pending includes expired unclaimed permits. A claim clears the digest, so
+// COUNT(permit_sha256) would undercount issuance. Never run on the intake path.
+export const handoffSummarySql = `
+  SELECT COUNT(*) AS issued,
+    COUNT(*) FILTER (WHERE accepted_at IS NULL AND permit_sha256 IS NOT NULL) AS pending,
+    COUNT(*) FILTER (WHERE accepted_at IS NOT NULL AND permit_sha256 IS NULL) AS accepted,
+    COUNT(*) FILTER (WHERE accepted_at IS NULL AND permit_sha256 IS NOT NULL
+      AND issued_at + 300 <= unixepoch()) AS expired
+  FROM web_conversion_handoffs_v1
+  WHERE conversion_stage = 'web-lead-received' AND issued_at >= ? AND issued_at < ?`;
 
 // Pages provides a fresh data object for each chain. The marker authenticates
 // the middleware version only. Activation comes exclusively from server env.
@@ -27,7 +41,8 @@ export function captureBindings<T extends ConversionHandoffEnv>(context: {
     return configured === flag ? context.env : { ...context.env, HFLA_CAPTURE_CUTOVER: flag };
   }
   const trusted = context.data.hflaCaptureCutover === PAGES_CAPTURE_PROTOCOL;
-  return { ...context.env, [pagesRequest]: true, HFLA_CAPTURE_CUTOVER: trusted ? flag : 'unknown' };
+  return { ...context.env, [pagesRequest]: true, [incompatibleMarker]: !trusted,
+    HFLA_CAPTURE_CUTOVER: trusted ? flag : 'unknown' };
 }
 
 // Expand and rollback must retain the same protections against stale writers,
@@ -38,9 +53,33 @@ export function protectedReceipts(env: ConversionHandoffEnv) {
 
 // Compatibility can withhold optional evidence. It cannot replace consent,
 // a valid snapshot, the receipt, or possession of the single-use permit.
+export function captureIncompatibility(request: Request, env: ConversionHandoffEnv) {
+  if (env[incompatibleMarker]) return 'incompatible_middleware_marker';
+  if (env.HFLA_CAPTURE_CUTOVER !== undefined && env.HFLA_CAPTURE_CUTOVER !== '2') return 'incompatible_cutover';
+  if (protectedReceipts(env) && request.headers.get('content-type') !== 'application/json; hfla-capture=2') {
+    return 'incompatible_media_type';
+  }
+  return null;
+}
+
 export function captureCompatible(request: Request, env: ConversionHandoffEnv) {
-  if (env.HFLA_CAPTURE_CUTOVER !== undefined && env.HFLA_CAPTURE_CUTOVER !== '2') return false;
-  return !protectedReceipts(env) || request.headers.get('content-type') === 'application/json; hfla-capture=2';
+  return captureIncompatibility(request, env) === null;
+}
+
+// One decision per newly stored protected V2 submission. Reason counts can
+// overlap. Only the browser can verify its local protected evidence record.
+type CaptureIssue = ReturnType<typeof captureIncompatibility>;
+type CaptureOutcome = NonNullable<CaptureIssue> | 'missing_snapshot' | 'capture_skipped' | 'capture_attempted';
+export function recordCaptureDecision(env: ConversionHandoffEnv, issue: CaptureIssue,
+  missingSnapshot: boolean, skipped: boolean) {
+  if (!protectedReceipts(env)) return;
+  function count(outcome: CaptureOutcome) {
+    try { console.info('hfla_capture_v2', { outcome, count: 1 }); } catch { /* best effort */ }
+  }
+  if (missingSnapshot) count('missing_snapshot');
+  if (issue === 'incompatible_middleware_marker' || issue === 'incompatible_cutover' ||
+      issue === 'incompatible_media_type') count(issue);
+  count(skipped ? 'capture_skipped' : 'capture_attempted');
 }
 
 // The expansion deployment must accept neither legacy nor activated permits.

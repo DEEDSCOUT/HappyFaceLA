@@ -10,7 +10,7 @@ import {
     captureAttributionBestEffort,
     isOutcomeMeasurementCaptureEnabled,
 } from '../../src/lib/outcome-measurement/attribution-store.ts';
-import { captureBindings, captureCompatible, withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
+import { captureBindings, captureIncompatibility, recordCaptureDecision, withConversionPermit } from '../../src/lib/outcome-measurement/conversion-handoff.ts';
 import { attributionFields, formPath, formSource, measurementAllowed, sanitizeSubmissionAttribution,
     type SubmissionAttribution } from '../../src/lib/outcome-measurement/submission-attribution.ts';
 import { readSubmissionJson } from '../../src/lib/forms/submission-json.ts';
@@ -336,8 +336,9 @@ async function handleLead(request: Request, context: LeadContext, env: Env): Pro
         return intakeFailure(400);
     }
 
-    const compatible = captureCompatible(request, env);
-    const filtered = filterSubmissionMarketing(input, wire, compatible);
+    const issue = captureIncompatibility(request, env);
+    const missingSnapshot = input.wave4 == null;
+    const filtered = filterSubmissionMarketing(input, wire, issue === null);
     input = filtered.fields;
     const parsedAttribution = parseLeadAttributionRequest(input, request);
 
@@ -362,9 +363,11 @@ async function handleLead(request: Request, context: LeadContext, env: Env): Pro
         canary: canaryPermit(request),
         canonical,
         onStored: async () => {
-            if (!compatible || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
+            const skipped = issue !== null || !isOutcomeMeasurementCaptureEnabled(env) || canonical.isInternalTest
                 || canonical.intakeV2?.inquiryType === 'general'
-                || !measurementAllowed(parsedAttribution.wave4.consent)) return;
+                || !measurementAllowed(parsedAttribution.wave4.consent);
+            if (v2) recordCaptureDecision(env, issue, missingSnapshot, skipped);
+            if (skipped) return;
             const capture = captureAttributionBestEffort(env, buildLeadAttributionCaptureInput({
                 sourceLeadId: leadId,
                 submittedAt,

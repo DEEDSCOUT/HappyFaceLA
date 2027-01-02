@@ -12,14 +12,14 @@ const reviewed = {
   'tests/api/cutover-old-writer.mjs': 'u1nItRFWQnpbqBJEbPtEUv0FhewVY3DaeYa+K3WwkbQ=',
   'tests/api/cutover-receiver.mjs': 'J9Qwa7ZkBg6N3w/B5an6IR+tZwboLoEfhNFR9zY07nQ=',
   'tests/api/protected-asset-pins.mjs': 'F7KJm31O+HiPKkhjYKspatoEnKhuEuOqM5GIfiCaRL8=',
-  'tests/api/protected-assets.mjs': 'K/SaUQAgKbQjsrOFoIC70Hdc5OXIv8DRHojTrRfYxEY=',
+  'tests/api/protected-assets.mjs': 'MFfS+YuXKPW+ku/s5yDC4K1Gd1cQsDozTQCEgtupA+Q=',
   'tests/api/protected-capture.mjs': 'C6qSvR1e9uqXOXu4Dc8j7RgwkG50XJpXv5ILxl4CNQU=',
   'tests/api/protected-fixture.mjs': 'x4z3U/zfPZXuDBSAzbLGO7dsOIbUomEXOPKtTwlhfuM=',
   'tests/api/protected-keys.mjs': 'wooK1CFz4ojRFjngmkaM9tw+F2M1ajdrmXC761w2ODQ=',
   'tests/api/protected-pages.mjs': 'vWSEhWg5e6chMR9GtJlj2Jsi7stvV1CMV56kIyREGcw=',
-  'tests/api/submit-guard.py': 'LhqQl1vBnczFJdVdTGIgxc3aqlbU31ceQeVJ+wTOH/Y=',
-  'tests/c9-transport/period-cutover.mjs': 'mZTYIVoBIrlHeutyOxdO5HJ/tubDl5+wt6EDc2/7TrE=',
-  'tests/security/release-inventory.mjs': 'aHXkKM+i66zWNsosfNfYhOKkSINMjDgHYhPutte553M=',
+  'tests/api/submit-guard.py': 'Yr1vNQ8YaGABxqHzjeCsnKuHqK287UQQ73J2utCboY8=',
+  'tests/c9-transport/period-cutover.mjs': 'b9+6wO4XIzr/F+IB0G0gbU/wvDq0xBN5cx7LZRNt2p4=',
+  'tests/security/release-inventory.mjs': 'OQpGEe1uWnvWZEzBDiTGb8I3bIWgWeSWKFUGZBXgK20=',
 };
 const plan = releasePlan();
 const totals = n => ['# tests ' + n, '# pass ' + n, '# fail 0',

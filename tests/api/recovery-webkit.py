@@ -71,7 +71,7 @@ def main():
     here = Path(__file__).resolve().parent
     test = here / "intake-recovery.py"
     handler = here / "recovery-handler.mjs"
-    assert hashlib.sha256(test.read_bytes()).hexdigest() == "bd15967e44b204ccd32f17d7d9d7b93ffcf354dc035369adb085694a3a2be206"
+    assert hashlib.sha256(test.read_bytes()).hexdigest() == "d37a7ee87789a463a8c7ccb6626ef70598c4a7e0751b6e56bebce1ba85545b9e"
     assert hashlib.sha256(handler.read_bytes()).hexdigest() == "154cf3d0a7c95067f2332ee886d9829e9388f4f7f1482f5fecc91eaa58da0b9e"
     locked = runpy.run_path(str(test))
     current = Path("dist").resolve()

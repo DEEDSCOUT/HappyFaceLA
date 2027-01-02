@@ -14,6 +14,7 @@ from playwright.sync_api import sync_playwright
 
 from planner_parent import CLAIM, EVENT, MIME, ORIGIN, PLANNER, QUOTE, ROOT, approved_file, destination, require
 from c9consent.offline import DENIED, GRANTED
+from c9consent import production
 from cpf.hosted import RECEIPT, offline_policy
 
 v2 = import_module("v2-conversion")
@@ -80,6 +81,7 @@ def exercise(ctx, target, mode, phase):
             return handle.abort()
 
     ctx.route("**/*", intercept)
+    production.install_policy(ctx)
     ctx.route_web_socket("**/*", lambda ws: (errors.append("socket"), ws.close()))
     ctx.on("weberror", lambda _: errors.append("script"))
     ctx.on("console", lambda msg: errors.append("console") if msg.type == "error" else None)
@@ -136,7 +138,13 @@ def exercise(ctx, target, mode, phase):
     require(not any(c[1] == "hfla_planner_accepted" for c in commands if phase == "late"), "late-planner")
     quotes = [c for c in commands if c[1] == EVENT]
     require(len(quotes) == int(eligible), "quote-count")
+    conversions = [c for c in commands if c[1] == "conversion"]
+    require(conversions == [production.ads_conversion(RECEIPT["lead_id"])] * int(eligible), "ads-count")
+    require(all("user_data" not in c[2] for c in commands if len(c) == 3 and isinstance(c[2], dict)
+                and c[1] != "conversion"), "ads-data-scope")
     if eligible:
+        require([c for c in commands if c[:2] == ["config", production.ADS]]
+                == [production.ads_config(path, phase != "partial")], "ads-config")
         require(quotes[0][2]["click_evidence"] == "unknown", "direct")
         require(all(quotes[0][2][key] == RECEIPT["lead_id"] for key in ("lead_id", "event_id", "transaction_id")),
                 "identity")

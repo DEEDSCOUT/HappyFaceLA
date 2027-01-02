@@ -106,7 +106,9 @@ test('preserve the protected active receivers and all supporting logic in recove
   }
   for(const host of Object.values(hosts)) {
     apiProfile(files(join(host.root,'functions','api')),!originalPair);
-    assert.equal(git(host.root,'rev-parse','HEAD:scripts/compile-csp.mjs'),'1dc19c1e79194a6de85cf8fd26be67ed9ecef7ce');
+    assert.equal(git(host.root,'rev-parse','HEAD:scripts/compile-csp.mjs'),originalPair
+      ? '1dc19c1e79194a6de85cf8fd26be67ed9ecef7ce'
+      : '5f97ca02ab089f7ec422fe329653a4999476e466');
     assert.equal(git(host.root,'rev-parse','HEAD:public/_redirects'),'26bfb2815e8db0c23388c2cbbaa7bac102d3e0dd');
     assert.equal(git(host.root,'rev-parse','HEAD:public/_headers'),'4625c3d759a840cf6b363a72f263f572d273d5d2');
     assert(!git(host.root,'ls-files','--others','--exclude-standard','--','functions'),'untracked handler');

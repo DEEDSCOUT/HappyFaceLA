@@ -6,6 +6,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {measurementBuild} from '../../src/measurement/destination.mjs';
 import {flags, origin} from '../wave4-browser-fixture.mjs';
+import {explicitChoicePolicy} from '../c9-transport/measurement-policy-fixture.mjs';
 
 const inline=['google-transport.js','consent.js'].map(file=>
   readFileSync(new URL('../../src/measurement/'+file,import.meta.url),'utf8')).join('\n');
@@ -26,7 +27,7 @@ function visit(url,initialState,rows=new Map(),stateWrite='normal'){
       if(href!==undefined)location.href=new URL(href,location).href;
     }
   };
-  const window={history,location,localStorage:store(rows),sessionStorage:store(new Map()),navigator:{},
+  const window={history,location,fetch:explicitChoicePolicy,localStorage:store(rows),sessionStorage:store(new Map()),navigator:{},
     addEventListener(){},setTimeout:()=>1,clearTimeout(){}};
   const panel={querySelector:k=>({addEventListener:(_,fn)=>{handlers[k]=fn}}),querySelectorAll:()=>[]};
   const document={cookie:'',defaultView:window,
@@ -34,7 +35,7 @@ function visit(url,initialState,rows=new Map(),stateWrite='normal'){
     getElementById:k=>k==='hfla-choice'?panel:null,querySelector:()=>null,
     addEventListener:(k,fn)=>{handlers[k]=fn},createElement:()=>({remove(){this.isConnected=false}}),
     head:{appendChild:s=>{scripts.push(s);s.isConnected=true}}};
-  runInNewContext(inline,{...window,window,document,URL,AbortController,Response});
+  runInNewContext(inline,{...window,window,document,URL,AbortController,Response},{microtaskMode:'afterEvaluate'});
   handlers.DOMContentLoaded();
   return {history,location,rows,
     reload:()=>visit(location.href,history.state,rows,stateWrite),

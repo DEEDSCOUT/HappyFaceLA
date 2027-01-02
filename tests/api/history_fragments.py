@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 from address_isolation import (MIME, OBSERVER, ORIGIN, PLANNER, ROOT, SIZES, SNAPSHOT,
                                T, WIDGET, approved_file, destination, offline_policy, require, wait_javascript)
+from c9consent import production
 
 CASES = (
     ('functional-anchor', '&filter=west', 'availability', True),
@@ -43,6 +44,7 @@ def exercise(browser, target, view, tail, anchor, safe):
 
     try:
         ctx.route('**/*', route)
+        production.install_policy(ctx)
         ctx.route_web_socket('**/*', lambda ws: (issues.append('socket'), ws.close()))
         page = ctx.new_page()
         page.on('pageerror', lambda _: issues.append('script-error'))
@@ -64,7 +66,8 @@ def exercise(browser, target, view, tail, anchor, safe):
         snap = page.evaluate(SNAPSHOT, target['queue'])
         require(not issues and not snap['online'] and snap['form'] and snap['service'] == 'painting', 'page-health')
         require(not snap['private'] and snap.get('reads') is not False, 'identifier-visible')
-        require(len(reads) == snap['configs'] == int(safe), 'loader-count')
+        require(len(reads) == int(safe) and
+                snap['configs'] == ([target['measurement'], production.ADS] if safe else []), 'loader-count')
     finally:
         ctx.close()
 

@@ -6,6 +6,7 @@ import sys
 from playwright.sync_api import sync_playwright
 from planner_parent import CHECK, CLAIM, MIME, ORIGIN, PLANNER, QUOTE, ROOT, approved_file, destination, require
 from c9consent.offline import DENIED, complete_planner, wait_javascript
+from c9consent import production
 from cpf.hosted import RECEIPT, offline_policy
 
 legacy = import_module("consent-legacy")
@@ -78,6 +79,7 @@ def exercise(context, version, mode, stale, target):
             return route.abort()
 
     context.route("**/*", intercept)
+    production.install_policy(context)
     context.route_web_socket("**/*", lambda ws: (issues.append("socket"), ws.close()))
     context.on("weberror", lambda _: issues.append("script"))
     context.add_init_script("document.addEventListener('securitypolicyviolation', () => window.__policyError = true)")
